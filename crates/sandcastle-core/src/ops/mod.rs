@@ -13,7 +13,8 @@ use crate::{
     faults::Faults,
     providers::{
         Builder, Documents, Executor, GitHub, HookDeliveries, Images, IssueComments, NoDocuments,
-        NoSecrets, Registry, Remover, RepoTokens, Secrets, StateBackend,
+        NoSecrets, NoSharedStates, Registry, Remover, RepoTokens, Secrets, SharedStates,
+        StateBackend,
     },
     store::Store,
 };
@@ -136,6 +137,10 @@ pub struct Ops {
     /// `approve-config` judge for a pending config's `env_secrets`
     /// ([`Ops::with_secrets`]); by default none.
     pub secrets: Arc<dyn Secrets>,
+    /// The shared states the instance reaches, whose reach each pass and
+    /// each `approve-config` judge for a pending config's `read_state`
+    /// ([`Ops::with_states`]); by default none.
+    pub states: Arc<dyn SharedStates>,
 }
 
 /// The variable of `serve`'s environment that names the approvers: GitHub
@@ -206,6 +211,21 @@ impl Ops {
             remover: None,
             installations: None,
             secrets: Arc::new(NoSecrets),
+            states: Arc::new(NoSharedStates),
+        }
+    }
+
+    /// The same, judging the reach of a config's `read_state` in `states`.
+    #[must_use]
+    pub fn with_states(self, states: Arc<dyn SharedStates>) -> Self {
+        Self { states, ..self }
+    }
+
+    /// What this instance reaches, as a config's reach is judged.
+    pub(crate) fn reached(&self) -> crate::control::Reached<'_> {
+        crate::control::Reached {
+            secrets: &*self.secrets,
+            states: &*self.states,
         }
     }
 

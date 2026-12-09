@@ -26,7 +26,7 @@ use crate::{
     config::{self, Config, Configs, CurrentConfig, PendingConfig, Settings},
     faults::{Faults, fault},
     ops::OpError,
-    providers::{GitHub, Secrets},
+    providers::{GitHub, Secrets, SharedStates},
     store::{Store, StoreError},
     trust,
 };
@@ -82,15 +82,23 @@ struct Pending {
 }
 
 impl Pending {
-    /// Its problems with those of its reach in `secrets` judged now: a
-    /// secret removed or restored changes them while its bytes stay.
-    async fn judged(&mut self, secrets: &dyn Secrets) {
+    /// Its problems with those of its reach in `reached` judged now: a
+    /// secret or a shared state removed or restored changes them while its
+    /// bytes stay.
+    async fn judged(&mut self, reached: Reached<'_>) {
         let mut problems = self.offline.clone();
         if let Some(config) = (self.content.as_deref()).and_then(|c| Config::from_yaml(c).ok()) {
-            problems.extend(reach(secrets, &config).await);
+            problems.extend(reach(reached, &config).await);
         }
         self.view.problems = problems;
     }
+}
+
+/// What the instance reaches: its secrets and its shared states.
+#[derive(Clone, Copy)]
+pub struct Reached<'a> {
+    pub secrets: &'a dyn Secrets,
+    pub states: &'a dyn SharedStates,
 }
 
 /// The problems of `config`'s reach.
@@ -98,8 +106,10 @@ impl Pending {
 /// Each secret of its `env_secrets` and each source of its `build_secrets`
 /// the instance does not reach in `secrets`, named with its variable or id
 /// and why,
-/// judged from what `secrets` tells without a value (PRD §12).
-pub async fn reach(secrets: &dyn Secrets, config: &Config) -> Vec<String> {
+/// judged from what `secrets` tells without a value; and each problem of a
+/// source of its `read_state` in `states`, naming it (PRD §12).
+pub async fn reach(reached: Reached<'_>, config: &Config) -> Vec<String> {
+    let Reached { secrets, states } = reached;
     let mut problems = Vec::new();
     for (var, secret) in &config.env_secrets {
         if let Err(e) = secrets.reach(secret).await {
@@ -110,6 +120,10 @@ pub async fn reach(secrets: &dyn Secrets, config: &Config) -> Vec<String> {
         if let Err(e) = secrets.reach_build(source).await {
             problems.push(format!("build_secrets.{id}: {e:#}"));
         }
+    }
+    for source in &config.read_state {
+        let found = states.reach(source).await;
+        problems.extend(found.into_iter().map(|p| format!("read_state: {p}")));
     }
     problems
 }
@@ -230,7 +244,7 @@ pub async fn read(
     github: &dyn GitHub,
     clock: &dyn Clock,
     settings: &Settings,
-    secrets: &dyn Secrets,
+    reached: Reached<'_>,
 ) -> anyhow::Result<Option<String>> {
     let control = &settings.control;
     loop {
@@ -257,7 +271,7 @@ pub async fn read(
             })
         } else if let Some(pending) = record.pending.as_mut().filter(|p| p.view.id == id) {
             let before = pending.view.problems.clone();
-            pending.judged(secrets).await;
+            pending.judged(reached).await;
             let n = pending.view.problems.len();
             (pending.view.problems != before).then(|| {
                 format!(
@@ -288,7 +302,7 @@ pub async fn read(
                 offline,
                 content,
             };
-            pending.judged(secrets).await;
+            pending.judged(reached).await;
             let n = pending.view.problems.len();
             record.pending = Some(pending);
             Some(format!(
@@ -341,7 +355,7 @@ fn has_problems(id: &str, problems: &[String]) -> OpError {
 pub async fn approve(
     store: &dyn Store,
     faults: &Faults,
-    secrets: &dyn Secrets,
+    reached: Reached<'_>,
     id: &str,
 ) -> Result<Current, OpError> {
     let _ = faults; // its point exists only in test builds
@@ -375,7 +389,7 @@ pub async fn approve(
         // judged now, whatever the last pass found: a secret removed or
         // restored since changes them while the config's bytes stay
         let config = Config::from_yaml(&content).map_err(|e| refused("internal", e.to_string()))?;
-        let reach = reach(secrets, &config).await;
+        let reach = reach(reached, &config).await;
         if !reach.is_empty() {
             return Err(has_problems(id, &reach));
         }

@@ -8,10 +8,10 @@ use sandcastle_core::{
     binaries::Binaries,
     config::Settings,
     ops::{Converge, Ops, Providers},
-    providers::{GitHub, Secrets},
+    providers::{GitHub, Secrets, SharedStates},
     staging::ResultBlock,
 };
-use sandcastle_local::{adapters::DockerRemnants, env_file::EnvFile};
+use sandcastle_local::{adapters::DockerRemnants, env_file::EnvFile, read_state::LocalStates};
 use serde_json::Value;
 
 use super::{APPROVER, DockerCli, Harness, IacAs, KEY, WEBHOOK_SECRET, saying};
@@ -51,6 +51,7 @@ impl Harness {
             }),
             jobs: self.jobs.clone(),
             secrets: env_secrets(self.data.path()),
+            states: shared_states(&self.settings, self.data.path()),
             remnants: Arc::new(DockerRemnants {
                 launcher: Arc::new(DockerCli {
                     docker: self.docker.clone(),
@@ -161,6 +162,7 @@ impl Harness {
             .with_comments(self.comments.clone())
             .with_approvers(vec![APPROVER.into()])
             .with_secrets(env_secrets(self.data.path()))
+            .with_states(shared_states(&self.settings, self.data.path()))
             .saying(saying(&self.said));
         sandcastle_server::router(Arc::new(ops), key, None, Some(WEBHOOK_SECRET))
     }
@@ -187,6 +189,7 @@ impl Harness {
             .with_comments(self.comments.clone())
             .with_approvers(vec![APPROVER.into()])
             .with_secrets(env_secrets(self.data.path()))
+            .with_states(shared_states(&self.settings, self.data.path()))
             .saying(saying(&self.said))
     }
 }
@@ -195,6 +198,17 @@ impl Harness {
 pub fn env_secrets(data: &std::path::Path) -> Arc<dyn Secrets> {
     Arc::new(EnvFile {
         path: data.join(ENV_FILE),
+    })
+}
+
+/// The shared states of `settings` (`cloud.local.read_state`) on the
+/// data directory `data`, whose `state/` is the stagings' state.
+pub fn shared_states(settings: &Settings, data: &std::path::Path) -> Arc<dyn SharedStates> {
+    let local = settings.cloud.local.as_ref();
+    Arc::new(LocalStates {
+        listed: local.map(|l| l.read_state.clone()).unwrap_or_default(),
+        data: data.into(),
+        state_dir: data.join("state"),
     })
 }
 

@@ -230,14 +230,16 @@ impl Run<'_> {
             self.check()?;
             Some((built, files))
         };
-        // The assets pulled and unpacked, then the binary, before anything
-        // of the apply: an asset the unpacking refuses stops the run before
-        // any IaC command. A create's binary as the config names it, a
+        // The assets pulled and unpacked, the shared states read, then the
+        // binary, before anything of the apply: an asset the unpacking
+        // refuses, or a listed state that cannot be read, stops the run
+        // before any IaC command. A create's binary as the config names it, a
         // replay's as its pending bundle recorded it, its assets held first.
-        let (resolved, assets) = if let Some((built, _)) = &built {
+        let (resolved, assets, read) = if let Some((built, _)) = &built {
             let prepared = async {
                 let assets = self.pull_assets(&built.assets).await?;
-                Ok((self.configured().await?, assets))
+                let read = self.read_shared(&self.config.read_state).await?;
+                Ok((self.configured().await?, assets, read))
             };
             self.step("iac", None, prepared).await?
         } else {
@@ -251,13 +253,14 @@ impl Run<'_> {
                 let bundle = bundles::read(&*self.c.store, &self.inc(), digest)?;
                 self.hold_replayed(&bundle).await?;
                 let assets = self.pull_assets(&bundle.inputs.assets).await?;
-                Ok((self.exact(digest, &bundle).await?, assets))
+                let read = self.read_shared(&bundle.read_state).await?;
+                Ok((self.exact(digest, &bundle).await?, assets, read))
             };
             self.step("iac", None, exact).await?
         };
         self.check()?;
         let lock = self.hold("apply").await?;
-        let applied = self.apply(built, resolved, &assets);
+        let applied = self.apply(built, resolved, &assets, &read);
         let output = self.step("apply", None, applied).await;
         self.unhold(&lock).await?;
         let output = output?.map_err(|outside| Stop::Attention(Why::Outside(outside)))?;

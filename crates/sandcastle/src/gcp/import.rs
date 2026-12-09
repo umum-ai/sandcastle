@@ -16,7 +16,10 @@
 //! bundle's inputs (its images by reference, its assets as those
 //! directories) and environment, each secret of its `env_secrets` read
 //! again from Secret Manager with the caller's own credential (it needs
-//! `secretAccessor` on them). No execution's directory is read.
+//! `secretAccessor` on them), and the outputs of each state of its
+//! `read_state` read again with that credential into `<dir>/read_state`
+//! (one that cannot be read stops it, naming it, before any binary runs).
+//! No execution's directory is read.
 
 use std::path::Path;
 
@@ -25,7 +28,7 @@ use sandcastle_core::{
     assets::pull_into,
     bundles,
     config::{Iac, Settings},
-    providers::{ApplyRequest, Builder, read_env_secrets},
+    providers::{ApplyRequest, Builder, read_env_secrets, write_outputs},
     staging::{Journal, journal_key},
 };
 
@@ -76,6 +79,11 @@ pub async fn import(
             .with_context(|| format!("pulling the asset bundle of {svc}"))?;
         *asset = dest.display().to_string();
     }
+    // each shared state of the bundle read again with the caller's own
+    // credential (no check of its permissions: they are a human's), before
+    // any binary runs: one that cannot be read stops the import, naming it
+    let states = world.states(&gcp, false);
+    let read = write_outputs(&states, &bundle.read_state, &dir.join("read_state")).await?;
     // the bundle's binary at its version, built for this host: the bundle's
     // checksum is of the converge job's platform (amd64), which a host of
     // another (an aarch64 workstation) cannot run
@@ -105,6 +113,7 @@ pub async fn import(
         inputs,
         env: bundle.env.clone(),
         secrets,
+        read_state: read,
         bundle: digest.into(),
     };
     runner.import(&request, address, id).await

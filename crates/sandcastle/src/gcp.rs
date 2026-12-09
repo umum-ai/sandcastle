@@ -39,6 +39,7 @@ use sandcastle_gcp::{
     executor::CloudRun,
     images::{ArtifactImages, PACKAGE},
     process::Process,
+    read_state::GcsStates,
     secrets::SecretManager,
     state::GcsState,
     storage::GcsStore,
@@ -202,6 +203,22 @@ impl World {
         }
     }
 
+    /// The shared states of `gcp` (`cloud.gcp.read_state`), read with this
+    /// process's identity; `check`: each read first asks Google for its own
+    /// write permissions on the bucket (the instance's identities, not a
+    /// human's `sandcastle import`).
+    #[must_use]
+    pub fn states(&self, gcp: &GcpCloud, check: bool) -> GcsStates {
+        GcsStates {
+            base: self.apis.storage.clone(),
+            listed: gcp.read_state.clone(),
+            state_bucket: gcp.state_bucket.clone(),
+            written: vec![gcp.store_bucket.clone(), gcp.source_bucket.clone()],
+            credentials: self.credentials.clone(),
+            check,
+        }
+    }
+
     /// The lock records on the state bucket of `gcp`.
     fn state(&self, gcp: &GcpCloud) -> GcsState {
         GcsState {
@@ -276,7 +293,8 @@ pub fn start(settings: Settings, world: &World) -> anyhow::Result<Started> {
     Ok(Started {
         ops: (ops.with_hooks(http.clone()).with_remover(executor))
             .with_installations(http.clone())
-            .with_secrets(Arc::new(world.secrets(&gcp))),
+            .with_secrets(Arc::new(world.secrets(&gcp)))
+            .with_states(Arc::new(world.states(&gcp, true))),
         settings,
         http,
         secrets,

@@ -9,6 +9,7 @@ use crate::{
     faults::{during, fault},
     providers::{
         ApplyRequest, Labelled, StackInputs, StackOutput, StateLock, Took, read_env_secrets,
+        write_outputs,
     },
     staging::{Lock, Outside, Pending},
     store::StoreError,
@@ -76,6 +77,7 @@ impl Run<'_> {
         };
         let env = self.config.env.clone();
         let env_secrets = self.config.env_secrets.clone();
+        let read_state = self.config.read_state.clone();
         let (files, path, modules, overrides, empty) = bundles::layout(
             &closures.entry,
             closures.stack,
@@ -91,6 +93,7 @@ impl Run<'_> {
             inputs,
             env,
             env_secrets,
+            read_state,
             iac: resolved.iac.clone(),
         }
     }
@@ -129,16 +132,31 @@ impl Run<'_> {
         Ok(dirs)
     }
 
+    /// Each shared state of `sources` read now and written, outputs only,
+    /// into this run's `read_state` directory ([`write_outputs`]): the
+    /// files, in order. Run within the step `iac`, which a source that
+    /// cannot be read fails, naming it.
+    pub(super) async fn read_shared(
+        &self,
+        sources: &[String],
+    ) -> anyhow::Result<Vec<std::path::PathBuf>> {
+        let dir = self.work.join("read_state");
+        write_outputs(&*self.c.states, sources, &dir).await
+    }
+
     /// The request that runs `bundle`, its files materialised into this
     /// run's `stack` directory, the stack given `assets`, the directories
-    /// [`Run::pull_assets`] made of the digests the bundle names; `binary`
-    /// is the verified executable of the bundle's binary; each secret of
-    /// the bundle's `env_secrets` is read again now ([`read_env_secrets`]).
+    /// [`Run::pull_assets`] made of the digests the bundle names, and
+    /// `read`, the files [`Run::read_shared`] wrote of its `read_state`;
+    /// `binary` is the verified executable of the bundle's binary; each
+    /// secret of the bundle's `env_secrets` is read again now
+    /// ([`read_env_secrets`]).
     pub(super) async fn request(
         &self,
         bundle: &Bundle,
         binary: &Path,
         assets: &BTreeMap<String, String>,
+        read: &[std::path::PathBuf],
     ) -> anyhow::Result<ApplyRequest> {
         let mut inputs = bundle.inputs.clone();
         // The bundle keeps the digest; only the request holds the reference.
@@ -155,6 +173,7 @@ impl Run<'_> {
             inputs,
             env: bundle.env.clone(),
             secrets,
+            read_state: read.to_vec(),
             bundle: bundle.digest(),
         })
     }
@@ -187,6 +206,7 @@ impl Run<'_> {
         built: Option<(Built, Closures)>,
         resolved: Resolved,
         assets: &BTreeMap<String, String>,
+        read: &[std::path::PathBuf],
     ) -> anyhow::Result<Result<StackOutput, Vec<Outside>>> {
         let (store, name) = (&*self.c.store, self.name());
         let (digest, bundle, replay) = if let Some((built, files)) = built {
@@ -214,7 +234,7 @@ impl Run<'_> {
             let bundle = bundles::read(store, &self.inc(), &pending.bundle)?;
             (pending.bundle.clone(), bundle, true)
         };
-        let request = self.request(&bundle, &resolved.path, assets).await?;
+        let request = self.request(&bundle, &resolved.path, assets, read).await?;
         // The request's directory, which the import commands name, stays
         // under this run's work directory until a destroy removes the
         // staging's.

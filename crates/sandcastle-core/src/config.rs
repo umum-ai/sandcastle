@@ -22,10 +22,12 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Deserializer};
 
 pub use head::{Configs, CurrentConfig, Head, PendingConfig, config_id, file_link, head};
+pub use read_state::state_source;
 pub use secrets::{BUILDER_ACCESS_TOKEN, PROVIDER_CREDENTIALS, reaches_iac, secret_name};
 pub use settings::{Control, GcpCloud, Settings};
 
 mod head;
+mod read_state;
 mod secrets;
 mod settings;
 
@@ -53,6 +55,11 @@ pub struct Config {
     /// no value is kept, and none is part of a build key.
     #[serde(default)]
     pub build_secrets: BTreeMap<String, String>,
+    /// The long-lived states the stack reads the outputs of (PRD §12), in
+    /// order: each a source the instance settings list. A run gets a file
+    /// of each one's outputs only; nothing a run does reaches the source.
+    #[serde(default)]
+    pub read_state: Vec<String>,
     pub stack: Stack,
     pub services: BTreeMap<String, Service>,
     #[serde(default)]
@@ -177,6 +184,10 @@ pub struct LocalCloud {
     /// of the settings file. Unset: the instance reaches none.
     #[serde(default)]
     pub env_file: Option<String>,
+    /// The state files a config's `read_state` may name, by absolute
+    /// path: shared states the instance reads and never writes.
+    #[serde(default)]
+    pub read_state: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -409,6 +420,7 @@ impl Config {
             }
         }
         problems.extend(secrets::problems(&config));
+        problems.extend(read_state::problems(&config));
         // repos is everything Sandcastle may fetch (PRD §12): the stack's
         // and the services' own repositories too
         let stack = std::iter::once((config.stack.repo.as_str(), "the stack's".to_owned()));

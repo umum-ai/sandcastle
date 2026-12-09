@@ -139,4 +139,10 @@ pub struct GcpCloud {
     /// when the build ends.
     #[serde(default)]
     pub build_token_secret: Option<String>,
+    /// The shared states a config's `read_state` may name, each
+    /// `gs://<bucket>/<prefix>` (the `gcs` backend's
+    /// `<prefix>/default.tfstate`), on which `bootstrap/gcp` granted read
+    /// to `serve` and the deployer, and nothing more.
+    #[serde(default)]
+    pub read_state: Vec<String>,
 }

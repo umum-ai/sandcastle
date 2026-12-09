@@ -153,7 +153,7 @@ impl Ops {
             &*self.github,
             &*self.clock,
             &self.settings,
-            &*self.secrets,
+            self.reached(),
         )
         .await
         {

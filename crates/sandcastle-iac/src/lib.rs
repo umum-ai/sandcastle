@@ -18,7 +18,7 @@ use async_trait::async_trait;
 pub use sandcastle_core::config::parse_duration;
 use sandcastle_core::{
     process::{Cmd, Launcher, ToolFailed},
-    providers::{ApplyRequest, IacRunner, Labelled, Logged, Probe, StackOutput},
+    providers::{ApplyRequest, IacRunner, Labelled, Logged, Probe, StackOutput, read_state},
     staging::{ADDRESS, Outside},
 };
 use serde_json::Value;
@@ -56,7 +56,8 @@ impl Tofu {
         }
     }
 
-    /// A command of the request's binary, its env secrets' values in its
+    /// A command of the request's binary, its env secrets' values and its
+    /// run-local shared states (`TF_VAR_read_state`, a JSON list) in its
     /// environment. The cache is set explicitly, over any
     /// `TF_PLUGIN_CACHE_DIR` of the host or of the config's `env`.
     #[must_use]
@@ -73,6 +74,18 @@ impl Tofu {
         let secrets = request.secrets.iter();
         cmd.env
             .extend(secrets.map(|(var, s)| (var.clone(), s.value.clone())));
+        if !request.read_state.is_empty() {
+            // the run-local files only: no listed state's address reaches
+            // the run, over any value of the config's `env`
+            let paths: Vec<_> = request
+                .read_state
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect();
+            let list = serde_json::to_string(&paths).expect("a list of strings serializes");
+            cmd.env
+                .insert(format!("TF_VAR_{}", read_state::VARIABLE), list);
+        }
         cmd
     }
 

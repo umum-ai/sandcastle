@@ -88,6 +88,7 @@ async fn the_local_import_reads_the_bundles_secrets_again() {
     let import = Import {
         store: h.store.clone(),
         secrets: Arc::new(EnvFile { path: h.env_file() }),
+        states: Arc::new(sandcastle_core::providers::NoSharedStates),
         registry: h.registry.clone(),
         builder: h.builder.clone(),
         binaries: Binaries {

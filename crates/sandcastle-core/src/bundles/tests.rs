@@ -30,6 +30,7 @@ fn files_round_trip_bytes_and_exec_bits() {
         },
         env: BTreeMap::new(),
         env_secrets: BTreeMap::new(),
+        read_state: Vec::new(),
         iac: IacBinary {
             binary: "tofu".into(),
             version: "1.13.0".into(),
@@ -100,6 +101,7 @@ fn a_layout_links_each_module_beside_the_stack() {
         },
         env: BTreeMap::new(),
         env_secrets: BTreeMap::new(),
+        read_state: Vec::new(),
         iac: IacBinary {
             binary: "tofu".into(),
             version: "1.13.11".into(),
@@ -185,6 +187,7 @@ fn a_reached_directory_with_no_file_is_materialised_empty() {
         },
         env: BTreeMap::new(),
         env_secrets: BTreeMap::new(),
+        read_state: Vec::new(),
         iac: IacBinary {
             binary: "terraform".into(),
             version: "1.17.3".into(),
@@ -217,6 +220,7 @@ fn the_override_file_avoids_an_empty_directory_of_its_name() {
         },
         env: BTreeMap::new(),
         env_secrets: BTreeMap::new(),
+        read_state: Vec::new(),
         iac: IacBinary {
             binary: "terraform".into(),
             version: "1.17.3".into(),

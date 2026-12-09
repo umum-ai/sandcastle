@@ -54,6 +54,7 @@ pub async fn converge(
     let work = &world.work;
     let converge = Converge {
         secrets: Arc::new(world.secrets(&gcp)),
+        states: Arc::new(world.states(&gcp, true)),
         registry: Arc::new(world.assets(&gcp)),
         builder: Arc::new(world.builder(&gcp)),
         jobs: Arc::new(CloudRunJobs::new(

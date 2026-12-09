@@ -215,7 +215,8 @@ impl Harness {
             .with_documents(documents.clone())
             .with_comments(comments.clone())
             .with_approvers(vec![APPROVER.into()])
-            .with_secrets(processes::env_secrets(data.path()));
+            .with_secrets(processes::env_secrets(data.path()))
+            .with_states(processes::shared_states(&settings, data.path()));
         let ops = Arc::new(ops.saying(saying(&said)));
         let targets = Arc::new(FakeTargets {
             clock: clock.clone(),

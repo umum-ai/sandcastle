@@ -99,6 +99,7 @@ fn request() -> ApplyRequest {
         },
         env: BTreeMap::from([("TF_VAR_instance".into(), "epic-a".into())]),
         secrets: BTreeMap::new(),
+        read_state: Vec::new(),
         bundle: "b1".repeat(32),
     }
 }

@@ -117,7 +117,10 @@ async fn the_pending_configs_link_shows_its_bytes_at_its_commit_after_the_branch
             &github,
             &clock,
             &settings,
-            &sandcastle_core::providers::NoSecrets,
+            control::Reached {
+                secrets: &sandcastle_core::providers::NoSecrets,
+                states: &sandcastle_core::providers::NoSharedStates,
+            },
         )
         .await
         .unwrap();

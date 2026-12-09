@@ -90,6 +90,7 @@ fn world() -> World {
         },
         env: BTreeMap::new(),
         secrets: BTreeMap::new(),
+        read_state: Vec::new(),
         bundle: "b1".repeat(32),
     };
     World {

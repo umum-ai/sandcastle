@@ -12,7 +12,9 @@
 //! instance's env file, then runs `init` and `import` on the staging's own
 //! state file with the bundle's inputs and environment. A secret's value
 //! goes to the `IaC` process's environment alone; one that cannot be read
-//! stops the import, naming it, before any binary runs.
+//! stops the import, naming it, before any binary runs. So does a state of
+//! its `read_state`, each judged again and read, outputs only, into
+//! `<dir>/read_state`.
 
 use std::{path::Path, sync::Arc};
 
@@ -21,7 +23,9 @@ use sandcastle_core::{
     assets::pull_into,
     binaries::Binaries,
     bundles,
-    providers::{ApplyRequest, Builder, Registry, Secrets, read_env_secrets},
+    providers::{
+        ApplyRequest, Builder, Registry, Secrets, SharedStates, read_env_secrets, write_outputs,
+    },
     staging::{Journal, journal_key},
     store::Store,
 };
@@ -31,6 +35,8 @@ use sandcastle_iac::Tofu;
 pub struct Import {
     pub store: Arc<dyn Store>,
     pub secrets: Arc<dyn Secrets>,
+    /// The instance's shared states, judged again at each read.
+    pub states: Arc<dyn SharedStates>,
     pub registry: Arc<dyn Registry>,
     pub builder: Arc<dyn Builder>,
     pub binaries: Binaries,
@@ -79,6 +85,10 @@ impl Import {
         for image in inputs.images.values_mut() {
             *image = self.builder.reference(image);
         }
+        // each judged and read again now, before any binary runs: one that
+        // cannot be read, or is refused, stops the import, naming it
+        let read =
+            write_outputs(&*self.states, &bundle.read_state, &dir.join("read_state")).await?;
         let resolved = self.binaries.exact(digest, &bundle.iac).await?;
         // read again now: a value changed since the apply is the one
         // imported with
@@ -93,6 +103,7 @@ impl Import {
             inputs,
             env: bundle.env.clone(),
             secrets,
+            read_state: read,
             bundle: digest.into(),
         };
         self.tofu.import(&request, address, id).await

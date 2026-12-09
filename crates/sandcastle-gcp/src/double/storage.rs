@@ -18,6 +18,17 @@ use serde_json::json;
 
 use super::{Google, Inner, Shared, error};
 
+/// One call of Cloud Storage's objects: its method (`GET` a download or
+/// metadata, `LIST`, `POST` an upload, `DELETE`), bucket, object (empty for
+/// a list) and caller (its identity, else its token).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageCall {
+    pub method: String,
+    pub bucket: String,
+    pub object: String,
+    pub caller: String,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Conditions {
@@ -96,6 +107,48 @@ impl Google {
         Some(generation)
     }
 
+    /// Every call of Cloud Storage's objects so far, in order.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn storage_calls(&self) -> Vec<StorageCall> {
+        self.state.lock().unwrap().calls.clone()
+    }
+
+    /// Grants the identity `caller` (an email, or a token given to
+    /// [`Google::accept`]) the permissions `permissions` on `bucket`, as
+    /// `buckets.testIamPermissions` reports them to that caller alone.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn grant_bucket(&self, bucket: &str, caller: &str, permissions: &[&str]) {
+        let mut state = self.state.lock().unwrap();
+        let held = state.grants.entry((bucket.into(), caller.into()));
+        held.or_default()
+            .extend(permissions.iter().map(|p| (*p).to_owned()));
+    }
+
+    /// Makes `buckets.testIamPermissions` on `bucket` answer 503 (no answer).
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn silence_bucket(&self, bucket: &str) {
+        self.state.lock().unwrap().silent.insert(bucket.into());
+    }
+
+    fn record(&self, method: &str, bucket: &str, object: &str, headers: &HeaderMap) {
+        let caller = self.caller(headers).unwrap_or_default();
+        self.state.lock().unwrap().calls.push(StorageCall {
+            method: method.into(),
+            bucket: bucket.into(),
+            object: object.into(),
+            caller,
+        });
+    }
+
     /// Deletes the object `name` of `bucket`, if it is there.
     ///
     /// # Panics
@@ -111,6 +164,10 @@ pub(super) fn routes() -> Router<Arc<Google>> {
     Router::new()
         .route("/storage/v1/b", get(buckets))
         .route("/storage/v1/b/{bucket}", routing::delete(drop_bucket))
+        .route(
+            "/storage/v1/b/{bucket}/iam/testPermissions",
+            get(test_permissions),
+        )
         .route("/storage/v1/b/{bucket}/o", get(list))
         .route(
             "/storage/v1/b/{bucket}/o/{object}",
@@ -128,6 +185,7 @@ async fn download(
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
+    google.record("GET", &bucket, &object, &headers);
     let found = google
         .state
         .lock()
@@ -159,6 +217,7 @@ async fn upload(
     let Some(name) = q.name else {
         return error(StatusCode::BAD_REQUEST, "Required parameter: name");
     };
+    google.record("POST", &bucket, &name, &headers);
     let Some(generation) = google.put(&bucket, &name, &body, q.if_generation_match) else {
         return error(
             StatusCode::PRECONDITION_FAILED,
@@ -178,6 +237,7 @@ async fn delete(
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
+    google.record("DELETE", &bucket, &object, &headers);
     let mut state = google.state.lock().unwrap();
     let key = (bucket, object);
     let Some((generation, _)) = state.objects.get(&key) else {
@@ -207,6 +267,7 @@ async fn list(
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
+    google.record("LIST", &bucket, "", &headers);
     let state = google.state.lock().unwrap();
     let prefix = q.prefix.unwrap_or_default();
     let after = q.page_token.unwrap_or_default();
@@ -281,4 +342,39 @@ async fn drop_bucket(
     state.buckets.remove(&bucket);
     drop(state);
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// `buckets.testIamPermissions`: of the `permissions` asked (repeated), those
+/// the caller holds on the bucket ([`Google::grant_bucket`]); the field is
+/// absent when it holds none, as Google answers.
+async fn test_permissions(
+    State(google): Shared,
+    Path(bucket): Path<String>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let Some(caller) = google.caller(&headers) else {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    };
+    let state = google.state.lock().unwrap();
+    if state.silent.contains(&bucket) {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Backend Error");
+    }
+    let held = state
+        .grants
+        .get(&(bucket, caller))
+        .cloned()
+        .unwrap_or_default();
+    drop(state);
+    let query = query.unwrap_or_default();
+    let asked = url::form_urlencoded::parse(query.as_bytes()).filter(|(k, _)| k == "permissions");
+    let permissions: Vec<_> = asked
+        .map(|(_, v)| v.into_owned())
+        .filter(|p| held.contains(p))
+        .collect();
+    let mut body = json!({"kind": "storage#testIamPermissionsResponse"});
+    if !permissions.is_empty() {
+        body["permissions"] = json!(permissions);
+    }
+    Json(body).into_response()
 }

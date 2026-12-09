@@ -121,7 +121,7 @@ impl Ops {
                 self.one_installation(&**app, id, &config.repos).await?;
             }
         }
-        let current = control::approve(&*self.store, &self.faults, &*self.secrets, id).await?;
+        let current = control::approve(&*self.store, &self.faults, self.reached(), id).await?;
         self.approved.notify_waiters();
         Ok(CurrentConfig {
             id: current.id,

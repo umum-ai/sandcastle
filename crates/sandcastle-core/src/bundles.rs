@@ -60,6 +60,11 @@ pub struct Bundle {
     /// expiry, replay, `sandcastle import`) reads each secret again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env_secrets: BTreeMap<String, String>,
+    /// The config's `read_state` the apply read, in order: sources by name,
+    /// never their content; every run of the bundle reads each again within
+    /// the instance's reach at that time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_state: Vec<String>,
     pub iac: IacBinary,
 }
 

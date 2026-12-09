@@ -40,7 +40,7 @@ pub mod logging;
 pub mod run;
 pub mod secrets;
 pub mod services;
-mod storage;
+pub mod storage;
 
 pub struct Google {
     state: Mutex<Inner>,
@@ -93,6 +93,13 @@ struct Inner {
     refresh: BTreeSet<String>,
     /// The largest page a list answers (else Cloud Storage's 1000).
     page: Option<usize>,
+    /// Every call of Cloud Storage's objects, in order.
+    calls: Vec<storage::StorageCall>,
+    /// The permissions each identity holds on each bucket, by (bucket,
+    /// identity): what `buckets.testIamPermissions` answers its caller.
+    grants: BTreeMap<(String, String), BTreeSet<String>>,
+    /// The buckets whose `testIamPermissions` gets no answer (503).
+    silent: BTreeSet<String>,
 }
 
 type Shared = State<Arc<Google>>;

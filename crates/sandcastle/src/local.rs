@@ -19,7 +19,7 @@ use sandcastle_core::{
     config::Settings,
     ops::{Ops, Providers},
     process::Launcher,
-    providers::{GitHub, NoSecrets, Secrets},
+    providers::{GitHub, NoSecrets, Secrets, SharedStates},
     store::Store,
 };
 use sandcastle_github::{Bot, HttpGitHub};
@@ -29,6 +29,7 @@ use sandcastle_local::{
     env_file::EnvFile,
     gate::RegistryGate,
     process::{SystemLauncher, identity},
+    read_state::LocalStates,
     registry::OciRegistry,
     secrets::{GITHUB_APP_SECRET, app_credentials, secret},
     store::FsStore,
@@ -138,7 +139,7 @@ impl Local {
         let registry = self.oci_registry();
         let builder = self.buildx();
         let hooks = self.http.clone();
-        let secrets = self.env_secrets();
+        let (secrets, states) = (self.env_secrets(), self.states());
         let ops = Ops::new(
             Providers {
                 settings: self.settings,
@@ -155,7 +156,10 @@ impl Local {
             },
             identity(std::process::id())?,
         );
-        Ok(ops.with_hooks(hooks).with_secrets(secrets))
+        Ok(ops
+            .with_hooks(hooks)
+            .with_secrets(secrets)
+            .with_states(states))
     }
 
     /// The builder of images and asset bundles.
@@ -210,10 +214,23 @@ impl Local {
         Ok(import::Import {
             store: self.store.clone(),
             secrets: self.env_secrets(),
+            states: self.states(),
             registry: Arc::new(self.oci_registry()),
             builder: Arc::new(self.buildx()),
             binaries: self.binaries()?,
             tofu: self.tofu(settings),
+        })
+    }
+
+    /// The instance's shared states: the state files
+    /// `cloud.local.read_state` lists.
+    #[must_use]
+    pub fn states(&self) -> Arc<dyn SharedStates> {
+        let local = self.settings.cloud.local.as_ref();
+        Arc::new(LocalStates {
+            listed: local.map(|l| l.read_state.clone()).unwrap_or_default(),
+            data: self.data.clone(),
+            state_dir: self.data.join("state"),
         })
     }
 

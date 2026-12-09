@@ -323,6 +323,7 @@ async fn converge(settings: &Path, name: &str, seq: u64, launch: String) -> anyh
     let instance = local.instance();
     let converge = Converge {
         secrets: local.env_secrets(),
+        states: local.states(),
         registry: Arc::new(local.oci_registry()),
         builder: Arc::new(builder),
         jobs: Arc::new(DockerJobs {

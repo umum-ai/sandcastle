@@ -17,7 +17,7 @@ use crate::{
     faults::{Faults, fault},
     providers::{
         Builder, Executor, GitHub, IacRunner, Jobs, Prober, Registry, Remnants, Secrets,
-        StateBackend,
+        SharedStates, StateBackend,
     },
     staging::{
         Attention, Cause, HeldLock, Journal, Lock, Op, Outside, RESULT_VERSION, ResultBlock,
@@ -91,6 +91,9 @@ pub struct Converge {
     pub jobs: Arc<dyn Jobs>,
     /// The secrets each `IaC` run reads its bundle's `env_secrets` from.
     pub secrets: Arc<dyn Secrets>,
+    /// The shared states each `IaC` run reads its bundle's `read_state`
+    /// from, before its step `iac`.
+    pub states: Arc<dyn SharedStates>,
     pub remnants: Arc<dyn Remnants>,
     pub prober: Arc<dyn Prober>,
     pub clock: Arc<dyn Clock>,
@@ -189,7 +192,7 @@ impl Converge {
     /// Each seq's sources (the stack, `repos`, the services) are those of
     /// the config it was admitted under, which its pins were resolved
     /// against (recorded in the journal); its runtime settings (`env`,
-    /// `env_secrets`, `iac`) are those of the config current when this execution starts,
+    /// `env_secrets`, `read_state`, `iac`) are those of the config current when this execution starts,
     /// read once before any step and kept across its handoffs to newer
     /// seqs: it finishes on them. An apply replayed or a destroy runs from
     /// its recorded bundle.
@@ -254,6 +257,7 @@ impl Converge {
             if let Some(now) = &runtime {
                 (config.env, config.iac) = (now.env.clone(), now.iac.clone());
                 config.env_secrets.clone_from(&now.env_secrets);
+                config.read_state.clone_from(&now.read_state);
             }
             if !self.enter(name, seq)? {
                 return Err(lost());
