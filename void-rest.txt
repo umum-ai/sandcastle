@@ -1,0 +1,3 @@
+$ POST /v1/plan-sets/83ceb198c3b4e676/apply (Authorization: Bearer ***)
+{"code":"void_plan_set","message":"the plan set 83ceb198c3b4e676 is void: a newer plan set of demo/platform#2 was published; apply a set its reply shows under its current approval"}
+HTTP 409

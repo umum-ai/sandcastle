@@ -1,0 +1,25 @@
+$ approver-cli roots demo/platform#1
+basis: demo/platform#1
+head: 0053ef047098df47a6383c48165e74e65108bc66
+base: main
+base_sha: 6d194059bcf83e7db0628da78a25284172d0be71
+approval: b72c486b9e34d06b
+approved: false
+approved_by: null
+roots:
+- root: network
+  state: applied_unmerged
+  set: 168cfbff3b7709d1
+  merge_commit: de4eaca5629f7b538a36a48e31cfe4d2469b0b28
+sets:
+- id: 579627944b41dae3
+  state: void
+  roots: []
+- id: 168cfbff3b7709d1
+  state: void
+  roots: []
+merge_commit: null
+merged: false
+github:
+  merged: false
+  base_tip: 6d194059bcf83e7db0628da78a25284172d0be71
