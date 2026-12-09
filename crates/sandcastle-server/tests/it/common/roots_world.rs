@@ -70,6 +70,34 @@ pub struct Branch<'a> {
     pub files: &'a [(&'a str, &'a str)],
 }
 
+/// A request of `serve` the gateway holds once: the first whose method and
+/// path are those armed, told when reached and let go when released.
+#[derive(Default)]
+pub struct Gate {
+    armed: Mutex<Option<(String, String)>>,
+    pub reached: tokio::sync::Notify,
+    pub release: tokio::sync::Notify,
+}
+
+impl Gate {
+    /// Holds the next request `method path`.
+    pub fn arm(&self, method: &str, path: &str) {
+        *self.armed.lock().unwrap() = Some((method.into(), path.into()));
+    }
+
+    /// Whether `method path` is the request armed, disarming it.
+    fn take(&self, method: &str, path: &str) -> bool {
+        let mut armed = self.armed.lock().unwrap();
+        let hit = armed
+            .as_ref()
+            .is_some_and(|(m, p)| m == method && p == path);
+        if hit {
+            *armed = None;
+        }
+        hit
+    }
+}
+
 pub struct RootsWorld {
     pub h: Harness,
     /// The instance's public URL, the audience of its access tokens.
@@ -77,6 +105,7 @@ pub struct RootsWorld {
     pub f: OnFake,
     /// Every request `serve` (and reconcile) made of the fake, in order.
     pub seen: Arc<Mutex<Vec<Seen>>>,
+    pub gate: Arc<Gate>,
 }
 
 /// Writes `files` (path, text) of `branch` of `repo` under `dir`.
@@ -135,6 +164,7 @@ impl RootsWorld {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let seen = Arc::<Mutex<Vec<Seen>>>::default();
+        let gate = Arc::<Gate>::default();
         let extra = Extra {
             config: Some(Box::new(|text: String| {
                 let text = text
@@ -147,9 +177,10 @@ impl RootsWorld {
             })),
             repos: Some(dir),
             gateway: Some(Box::new({
-                let seen = seen.clone();
+                let (seen, gate) = (seen.clone(), gate.clone());
                 move |fake: Router| {
                     fake.layer(from_fn(move |r: Request, next: Next| {
+                        let gate = gate.clone();
                         let token = r.headers().get("authorization");
                         let token = token.and_then(|t| t.to_str().ok()).unwrap_or_default();
                         let token = token.rsplit(' ').next().unwrap_or_default().to_owned();
@@ -158,13 +189,25 @@ impl RootsWorld {
                             path: r.uri().path().to_owned(),
                             token,
                         });
-                        next.run(r)
+                        async move {
+                            if gate.take(r.method().as_str(), r.uri().path()) {
+                                gate.reached.notify_one();
+                                gate.release.notified().await;
+                            }
+                            next.run(r).await
+                        }
                     }))
                 }
             })),
         };
         let f = OnFake::serve_with(&h, settings(&h, &url, gcp), listener, extra).await;
-        Self { h, url, f, seen }
+        Self {
+            h,
+            url,
+            f,
+            seen,
+            gate,
+        }
     }
 
     /// An access token of the instance for the demo account `user`.

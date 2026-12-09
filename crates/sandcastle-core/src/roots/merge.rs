@@ -10,7 +10,8 @@
 //! computed yet, or a test merge whose parents are not the approved base
 //! commit and head (GitHub lags behind a move), is waited for: a later pass
 //! takes the PR up again, and the pass goes on meanwhile. An unmergeable PR
-//! is recorded so. Else Sandcastle creates its own commit of the test
+//! is recorded so. Else, the PR's record and its live head and base read
+//! again unchanged after those reads, Sandcastle creates its own commit of the test
 //! merge's tree with those two parents and records its SHA: no branch
 //! moves.
 
@@ -123,6 +124,17 @@ impl Ops {
             // a test merge of an older base or head: GitHub lags behind
             return Ok(Done::Nothing);
         };
+        // the reads above took time: a push delivered or made meanwhile
+        // voids the id, so the record and the live PR are read again just
+        // before the create (what lands between the two, the conditional
+        // write below still keeps off the record)
+        let now = read(&*self.store, basis)?.map(|(g, _)| g);
+        let live = self.snapshot(basis).await?;
+        let same = live
+            .is_some_and(|(r, sha)| r.head == pr.head && r.base == pr.base && sha == parents[0]);
+        if now != Some(generation) || !same {
+            return Ok(Done::Nothing);
+        }
         let message = format!(
             "Merge {} onto {} ({shown}, approval {id})",
             pr.head, pr.base

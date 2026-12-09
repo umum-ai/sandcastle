@@ -130,4 +130,34 @@ async fn roots_push_after_approval_asks_again() {
         "Waiting for an approver's approval under the id `{new}`"
     )));
     assert!(pushes::shows_void(&body, &old), "{body}");
+
+    // the new id approved, computed this time: a push delivered while the
+    // pass reads the test merge's commit leaves it nothing to create
+    let again = approve(&mut w, n).await;
+    assert_eq!(again, new);
+    let test = w.pull(n).await["merge_commit_sha"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let read = format!("/repos/{PLATFORM}/git/commits/{test}");
+    w.gate.arm("GET", &read);
+    let ops = w.f.ops.clone();
+    let pass = tokio::spawn(async move { sandcastle_server::reconcile(&ops).await });
+    w.gate.reached.notified().await;
+    let last = w.push_delivered(n).await;
+    w.gate.release.notify_one();
+    pass.await.unwrap();
+    assert_eq!(w.created().await, [] as [Value; 0]);
+    let create = format!("/repos/{PLATFORM}/git/commits");
+    let seen = w.seen.lock().unwrap().clone();
+    assert!(seen.iter().any(|s| s.path == read), "{seen:?}");
+    assert!(
+        !seen.iter().any(|s| s.method == "POST" && s.path == create),
+        "{seen:?}"
+    );
+    let pr = w.record(n);
+    assert!(
+        pr.head == last && pr.void.contains(&new) && pr.approved.is_none(),
+        "{pr:?}"
+    );
 }
