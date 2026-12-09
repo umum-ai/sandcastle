@@ -43,10 +43,22 @@ fn secret_var(n: usize) -> String {
 }
 
 /// `text` with each value of `secrets` replaced by [`REPLACED`]: these
-/// literal values alone.
+/// literal values alone. A value that [`REPLACED`] holds is replaced by
+/// nothing, and so is a value the replacing joined anew, until none is
+/// left (each pass of that shortens the text).
 fn replaced(mut text: String, secrets: &[EnvSecret]) -> String {
-    for secret in secrets.iter().filter(|s| !s.value.is_empty()) {
-        text = text.replace(&secret.value, REPLACED);
+    let values = secrets.iter().map(|s| s.value.as_str());
+    let values: Vec<&str> = values.filter(|v| !v.is_empty()).collect();
+    let marker = if values.iter().any(|v| REPLACED.contains(v)) {
+        ""
+    } else {
+        REPLACED
+    };
+    for value in &values {
+        text = text.replace(value, marker);
+    }
+    while let Some(value) = values.iter().find(|v| text.contains(**v)) {
+        text = text.replace(value, "");
     }
     text
 }
@@ -148,9 +160,11 @@ impl Builder for Buildx {
         let iidfile = Self::iidfile(request);
         let secrets = self.read_secrets(request).await?;
         let out = self.launcher.run(&self.command(request, &secrets)).await?;
+        // replaced in the output kept whole, so that no value spans its
+        // two streams' join
         let out = process::Output {
-            stdout: replaced(out.stdout, &secrets),
-            stderr: replaced(out.stderr, &secrets),
+            stdout: replaced(out.combined(), &secrets),
+            stderr: String::new(),
             ..out
         };
         let out = out.check("buildx build")?;

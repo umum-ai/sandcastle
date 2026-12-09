@@ -50,7 +50,10 @@ instance's env file when the build runs (a name it lost fails `build`,
 naming it) and gives `buildx` `--secret id=<id>,env=<var>`, the value in that
 process's environment alone; before the output is kept (a success's log behind
 its link, a failure's log and excerpt), each supplied value is replaced by
-`[build secret]`: these literal values only, no general masking. On Google
+`[build secret]` (by nothing when that marker holds a value, and so is a
+value the replacing joins anew, until none is left), in the output whole, so
+that no value spans its two streams: these literal values only, no general
+masking. On Google
 Cloud the build fetches each secret itself ([gcp secrets](gcp-secrets.md)).
 A source the instance does not reach is a problem of the config on every pass
 and at approval ([trust](trust.md#config-approval)). What Sandcastle cannot

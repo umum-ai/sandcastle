@@ -203,3 +203,50 @@ async fn build_secrets_failures_name_the_lost_source() {
     }
     assert_eq!(h.buildx.builds().len(), before);
 }
+
+/// A value the replacing marker holds (`build secret` in `[build secret]`)
+/// is replaced by nothing: a success's linked log, a failure's log and
+/// excerpt, and the replies on the commands' basis hold none of it.
+#[tokio::test]
+async fn build_secrets_local_replace_a_value_the_marker_holds() {
+    const HELD: &str = "build secret";
+    let config = config(common::CONFIG, "hello", "pkg_token", "pkg_token: demo-pkg");
+    let h = Harness::with_buildx("test", &config);
+    h.write_env_file(&format!("demo-pkg={HELD}\n"));
+    *h.buildx.prints.lock().unwrap() = true;
+    h.github
+        .issues
+        .lock()
+        .unwrap()
+        .insert(("demo/hello".into(), 1));
+    h.comments.permit("demo/hello", "demo-agent", "read");
+    let command = |id: &str, overrides| json!({"basis": "demo/hello#1", "overrides": overrides, "request_id": id});
+    let created = h.call("create_staging", command("m1", json!({}))).await;
+    let created = h
+        .run("hello-1", created.unwrap()["seq"].as_u64().unwrap())
+        .await;
+    assert_eq!(created.status, Status::Ready, "{:?}", created.error);
+    let log = full(&h, &created.builds["hello"].link).await;
+    assert!(log.contains("#4 echo \n"), "{log}");
+
+    *h.builder.fail.lock().unwrap() = Some("#3 ERROR: exit code 1\n".into());
+    let failed = command("m2", json!({"hello": "feature"}));
+    let failed = h.call("create_staging", failed).await;
+    let failed = h
+        .run("hello-1", failed.unwrap()["seq"].as_u64().unwrap())
+        .await;
+    assert_eq!(failed.status, Status::Failed);
+    let error = failed.error.unwrap();
+    assert_eq!(error.step, "build", "{error:?}");
+    assert!(error.excerpt.ends_with("#4 echo"), "{}", error.excerpt);
+    h.ops.publish().await;
+    let replies = h.comments.on("demo/hello", 1);
+    assert_eq!(replies.len(), 2, "{replies:#?}");
+    let mut shown: Vec<String> = replies.into_iter().map(|c| c.body).collect();
+    shown.extend([log, error.excerpt.clone(), full(&h, &error.links[0]).await]);
+    shown.push(h.get("hello-1").await.unwrap().to_string());
+    for shown in shown {
+        assert!(!shown.contains(HELD), "{shown}");
+    }
+    assert_eq!(holding(&h, HELD), [] as [String; 0]);
+}
