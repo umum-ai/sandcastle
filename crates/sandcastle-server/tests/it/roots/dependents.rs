@@ -32,18 +32,18 @@ const NET_APP_CACHE: Branch = Branch {
     ],
 };
 
-/// The root the run of `start` plans, alone in its set.
-fn root_of(w: &RootsWorld, start: &crate::common::root_plans::RootStart) -> String {
+/// The roots the run of `start` plans, in `depends_on` order.
+fn roots_of(w: &RootsWorld, start: &crate::common::root_plans::RootStart) -> Vec<String> {
     let run = sandcastle_core::roots::run_read(&*w.h.store, &start.run);
     let run = run.unwrap().unwrap().1;
-    let [root] = run.plan.as_slice() else {
-        panic!("{run:?}")
-    };
-    root.name.clone()
+    run.plan.iter().map(|r| r.name.clone()).collect()
 }
 
+/// `app` and `cache`, both following `network`, become ready together once
+/// `network` is applied: one root run plans them in one set, on the same
+/// merge commit, which voids `network`'s set.
 #[tokio::test]
-async fn dependent_roots_planned_in_own_sets() {
+async fn dependent_roots_ready_together_planned_in_one_set() {
     let mut w = RootsWorld::new_with(&[NET_APP_CACHE], false, MORE).await;
     let plans = FakePlans::new();
     let (n, first) = planned(&mut w, NET_APP_CACHE.name, &plans).await;
@@ -55,46 +55,29 @@ async fn dependent_roots_planned_in_own_sets() {
         );
     }
     applied(&mut w, n, &first, &plans).await;
-    // the pass that published network's apply started a run of each
-    let runs = starts(&w)[1..].to_vec();
-    assert_eq!(runs.len(), 2, "{runs:#?}");
-    assert_ne!(runs[0].run, runs[1].run);
-    let approval = w.id(n);
-    let mut by_root = std::collections::BTreeMap::new();
-    for start in &runs {
-        assert_eq!(approval_of(&w, start), approval);
-        by_root.insert(root_of(&w, start), start.clone());
-    }
-    // app's run held while cache's plans
-    let release = plans.hold();
-    let holding = {
-        let run = w.f.root_run(&w.h, &by_root["app"], PLATFORM, &plans);
-        let set = by_root["app"].run.clone();
-        tokio::spawn(async move { run.run(&set).await.unwrap() })
-    };
-    plans.held.notified().await;
-    assert!(run(&w, &by_root["cache"], &plans).await.is_some());
-    release.send(()).unwrap();
-    assert!(holding.await.unwrap().is_some());
-    assert_eq!(starts(&w).len(), 3);
+    // the pass that published network's apply started one run of both
+    let [_, wave] = starts(&w).try_into().unwrap();
+    assert_eq!(approval_of(&w, &wave), w.id(n));
+    assert_eq!(roots_of(&w, &wave), ["app", "cache"]);
+    assert!(run(&w, &wave, &plans).await.is_some());
     let body = published(&w, n).await;
-    let offered_ids = offered(&body);
-    let (app, cache) = (by_root["app"].run.clone(), by_root["cache"].run.clone());
-    assert_eq!(offered_ids, [app.clone(), cache.clone()], "{body}");
+    assert_eq!(offered(&body), std::slice::from_ref(&wave.run), "{body}");
+    assert!(body.contains(&format!("Plan set ~~`{first}`~~")), "{body}");
     let merge = w.record(n).approved.unwrap().merge.unwrap();
     for set in w.record(n).approved.unwrap().sets {
         assert_eq!(set.merge, merge);
     }
 
-    // B's set applied by the id from the reply: C's still offered
-    let body = applied(&mut w, n, &offered_ids[0], &plans).await;
-    assert_eq!(offered(&body), std::slice::from_ref(&cache), "{body}");
-    assert!(applying::shows(&body, "app", "applied"), "{body}");
-    let body = applied(&mut w, n, &cache, &plans).await;
-    assert!(applying::shows(&body, "cache", "applied"), "{body}");
-    assert!(body.contains("Every selected root is applied"), "{body}");
+    let body = applied(&mut w, n, &wave.run, &plans).await;
+    for root in ["network", "app", "cache"] {
+        assert!(applying::shows(&body, root, "applied"), "{root}: {body}");
+    }
     // each apply was given its own root's saved bytes
-    let sets = [(first, "network"), (app, "app"), (cache, "cache")];
+    let sets = [
+        (&first, "network"),
+        (&wave.run, "app"),
+        (&wave.run, "cache"),
+    ];
     let done = plans.applies();
     assert_eq!(done.len(), 3);
     for (set, root) in sets {
@@ -108,7 +91,7 @@ async fn dependent_roots_planned_in_own_sets() {
             .find(|a| a.request.dir.ends_with(format!("roots/{root}")));
         assert_eq!(one.unwrap().plan, saved.value, "{root}");
     }
-    assert_eq!(starts(&w).len(), 3);
+    assert_eq!(starts(&w).len(), 2);
 }
 
 #[tokio::test]
@@ -171,8 +154,8 @@ async fn dependent_plan_of_moved_pr_not_started() {
         "{body}"
     );
 
-    // a base moved while the pass starts the first of two dependent roots:
-    // the second is not started under the old approval
+    // a base moved while the pass starts the run of the two dependent roots:
+    // nothing more is started under the old approval
     let mut w = RootsWorld::new_with(&[NET_APP_CACHE], false, MORE).await;
     let (n, set) = planned(&mut w, NET_APP_CACHE.name, &plans).await;
     let old = w.id(n);
@@ -212,7 +195,7 @@ async fn root_with_two_upstreams_waits_for_both() {
     applied(&mut w, n, &first, &plans).await;
     // network applied: app planned, front still waits for app
     let [_, app] = starts(&w).try_into().unwrap();
-    assert_eq!(root_of(&w, &app), "app");
+    assert_eq!(roots_of(&w, &app), ["app"]);
     assert!(run(&w, &app, &plans).await.is_some());
     let body = published(&w, n).await;
     w.pass().await;
@@ -225,5 +208,5 @@ async fn root_with_two_upstreams_waits_for_both() {
     applied(&mut w, n, &set, &plans).await;
     let all = starts(&w);
     assert_eq!(all.len(), 3);
-    assert_eq!(root_of(&w, &all[2]), "front");
+    assert_eq!(roots_of(&w, &all[2]), ["front"]);
 }
