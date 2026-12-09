@@ -152,6 +152,35 @@ never approve anything yourself, and never ask for more than is listed.
    config does not put it in effect: that takes a human's approval (step 5),
    of the config at the head of the control repository's default branch.
 
+### Long-lived roots
+
+Long-lived infrastructure roots (Sandcastle's second job) are listed in the
+config's `roots`, each an entry of `name` (letters, digits, `-`, `_`, one root
+only), `repo` (one of `repos`), `path` (the root's directory in the
+repository), `include` (optional globs of paths that count as the root's code
+too, such as a shared module; `**` spans parts) and `depends_on` (optional
+names of the roots it follows):
+```yaml
+roots:
+  - {name: network, repo: acme/infra, path: roots/network,
+     include: ['modules/shared/**']}
+  - {name: app, repo: acme/infra, path: roots/app, depends_on: [network]}
+```
+`sandcastle validate` judges them (a malformed entry, a repo not in `repos`, a
+`depends_on` naming no root, a cycle); like the rest of the config they take
+effect only when an approver approves the config.
+
+On the local adapter a root runs as a process on the instance's host, with
+`serve`'s environment less Sandcastle's own secrets (the App's key, the write
+token, the secrets that sign or check its tokens, links and deliveries), and
+is given only a token that reads the contents of the PR's repository. It plans
+the root's directory on Sandcastle's merge commit with the config's binary
+(OpenTofu or Terraform) and the backend the root's own code declares; nothing
+overrides it. So the backend's place and credentials (a state file's
+directory, a bucket and its credentials) must be reachable from the instance's
+host and that environment: nothing else is given to it. A root whose upstream
+roots are selected waits for their apply. Roots do not run on Google Cloud yet.
+
 ## 2. What only a human can do
 
 - A cloud account and its billing (the adapter's project, such as a GCP project).

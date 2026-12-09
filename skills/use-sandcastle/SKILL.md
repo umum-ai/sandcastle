@@ -131,6 +131,13 @@ and the `diff_url`s so they can review what changed, then `wait_staging` on the
 same seq again: after the approval the same seq goes on. One approval covers
 every staging using that content.
 
+### Long-lived roots
+
+Long-lived roots are not operated over MCP: no MCP tool approves, plans or
+applies them. A human approver approves a PR's roots by comment on the PR
+(`sandcastle approve <id>`), over REST or with the CLI. Read the PR's roots
+reply for the id and the state, and ask a human; never approve yourself.
+
 ### `needs_attention`
 
 `attention.cause` is `lock` (`lock: {id, holder}`: a lock on the staging's IaC

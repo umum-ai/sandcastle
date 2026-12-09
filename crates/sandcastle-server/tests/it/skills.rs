@@ -156,3 +156,30 @@ async fn the_tools_are_the_same_beside_the_skills() {
         ]
     );
 }
+
+#[tokio::test]
+async fn roots_guidance_is_served() {
+    let h = Harness::new();
+    let text = |name: &str| {
+        let uri = format!("skill://{name}/SKILL.md");
+        let h = &h;
+        async move {
+            let read = call(h, "resources/read", json!({"uri": uri})).await;
+            read["contents"][0]["text"].as_str().unwrap().to_owned()
+        }
+    };
+    let adopt = text("adopt-sandcastle").await;
+    for key in [
+        "`roots`",
+        "`depends_on`",
+        "`include`",
+        "a process on the instance's host",
+        "`serve`'s environment less Sandcastle's own secrets",
+        "must be reachable from",
+        "Roots do not run on Google Cloud yet",
+    ] {
+        assert!(adopt.contains(key), "{key}");
+    }
+    let usage = text("use-sandcastle").await;
+    assert!(usage.contains("not operated over MCP"), "{usage}");
+}
