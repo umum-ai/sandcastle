@@ -343,7 +343,8 @@ fn the_runner_passes_500_lines_the_exceptions_and_untracked_files_on_to_the_hook
         log,
         format!(
             "cargo metadata --format-version 1 --no-deps --locked\nprek run --all-files\n\
-             cargo {CLIPPY} -- -D warnings\ncargo {CLIPPY} --fix --allow-dirty --allow-staged\n"
+             cargo {CLIPPY} -- -D warnings\n\
+             cargo {CLIPPY} --message-format short --fix --allow-dirty --allow-staged\n"
         )
     );
 }
@@ -351,15 +352,15 @@ fn the_runner_passes_500_lines_the_exceptions_and_untracked_files_on_to_the_hook
 #[test]
 fn clippy_fixes_what_it_can_by_itself_and_the_run_fails_with_its_findings() {
     let dir = tempfile::tempdir().unwrap();
-    let clippy = "[ \"$1\" = clippy ] && case \"$*\" in *--fix*) echo '+fix' >> \"$DIFF\"; exit 0 ;; \
-                  *) echo 'warning: a finding'; exit 101 ;; esac";
+    let clippy = "[ \"$1\" = clippy ] && case \"$*\" in *--fix*) echo '+fix' >> \"$DIFF\"; echo 'b/src/lib.rs:1:1: warning: a finding in b' >&2; exit 0 ;; \
+                  *) echo 'warning: a finding in a'; exit 101 ;; esac";
     let (out, log) = xtask_ci(dir.path(), &[], clippy);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{stdout}");
     assert_eq!(
         stdout,
         format!(
-            "warning: a finding\nci: clippy fixed what it could by itself; its fixes are to be committed\n\
+            "b/src/lib.rs:1:1: warning: a finding in b\nci: clippy fixed what it could by itself; its fixes are to be committed\n\
              ci: clippy found the warnings above\nci: commit {SHA}, exit 1\n"
         )
     );

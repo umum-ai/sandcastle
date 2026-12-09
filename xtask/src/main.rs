@@ -230,24 +230,35 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
         "--all-targets",
         "--locked",
     ];
-    // Clippy's findings are the list for the next round; what it fixes by itself it fixes here, only
-    // when it found something (a fix checks every crate again), for the review loop to commit.
-    match stage(
+    // Clippy's check, quiet when it passes. On a finding it runs again to fix what it can by itself
+    // (a fix checks every crate again, so only then), for the review loop to commit; that run goes
+    // through every crate, where `-D warnings` stops at the first that fails, and what it prints is
+    // the whole list for the next round.
+    match run(
         cargo(&clippy).args(["--", "-D", "warnings"]),
         Capture::Both,
         ci_deadline,
         clock,
-    )? {
-        Ok(_) => {}
-        Err(true) => return Ok(stopped(ci_deadline)),
-        Err(false) => {
+    )?
+    .0
+    {
+        Outcome::Passed => {}
+        Outcome::TimedOut => return Ok(stopped(ci_deadline)),
+        Outcome::Failed => {
             let before = check!(git(&["diff"]), Capture::Stdout, ci_deadline, clock);
-            check!(
-                cargo(&clippy).args(["--fix", "--allow-dirty", "--allow-staged"]),
+            let list = check!(
+                cargo(&clippy).args([
+                    "--message-format",
+                    "short",
+                    "--fix",
+                    "--allow-dirty",
+                    "--allow-staged"
+                ]),
                 Capture::Both,
                 ci_deadline,
                 clock
             );
+            print!("{list}");
             if check!(git(&["diff"]), Capture::Stdout, ci_deadline, clock) != before {
                 println!("ci: clippy fixed what it could by itself; its fixes are to be committed");
             }

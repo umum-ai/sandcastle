@@ -6,7 +6,7 @@
 # names the commit it ran on and its exit status: the xtask's, or this script's when it stops first.
 # A budget refused below ends before the run starts, without that line.
 # The test tasks of mise.toml run through here too, under the same budgets: `ci.sh test unit
-# [<filter>]` and `ci.sh test acceptance <filter>` pass their arguments to the xtask in place of `ci`.
+# <filter>` and `ci.sh test acceptance <filter>` pass their arguments to the xtask in place of `ci`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

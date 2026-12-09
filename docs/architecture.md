@@ -282,13 +282,15 @@ run from their recorded bundles.
 
 The `ci` script of `t3.json` (`./scripts/ci.sh`) checks that every member
 takes the workspace's lints and that no file the repository tracks is over
-500 lines (but `Cargo.lock` and `docs/PRD.md`), then runs fmt, clippy with warnings denied and
-the tests, within the budget of time; the GitHub workflow runs the same.
+500 lines (but `Cargo.lock` and `docs/PRD.md`), then runs the commit hooks of
+`.pre-commit-config.yaml` over every file, clippy with warnings denied (on a
+finding, clippy's own fixes too, for the review loop to commit, and the whole
+list) and the tests, within the budget of time; the GitHub workflow runs the same.
 The test tasks of `mise.toml` run through the same script, runner and budgets
 (`./scripts/ci.sh test unit|acceptance <filter>`): only the tests cargo's
 selection of the task holds whose name holds the filter, without the checks
-before them or the doc tests; `test acceptance` refuses to run without a
-filter (decision 19).
+before them or the doc tests; both refuse to run without a filter
+(decisions 19 and 27).
 
 ### The lints
 
@@ -332,7 +334,7 @@ as TOML (`xtask/src/members.rs`): a member passes only when the effective
 value of `lints.workspace` is the boolean `true`, whether a `[lints]` table,
 a dotted key or an inline table sets it. A manifest without it, with an empty
 `[lints]` table, with `workspace = false` or with the key under another table
-(`[package.metadata]`) fails the run before fmt, clippy or a test starts, one
+(`[package.metadata]`) fails the run before the hooks, clippy or a test starts, one
 line per member, ``ci: member `<name>` (<manifest>) <why>``.
 
 Beside it, the length gate (`xtask/src/lengths.rs`, decision 14) checks
@@ -342,7 +344,7 @@ it lies, scripts and documents included, but the decision's two exceptions,
 A symbolic link is not followed, a file the repository does not track
 (`target/`, say) is not checked, and each file's lines are counted as `wc -l`
 does (a last line without its newline counts too). Every file over 500 lines
-fails the run before fmt, clippy or a test starts, all of them named, one line
+fails the run before the hooks, clippy or a test starts, all of them named, one line
 each by path relative to the workspace's root,
 ``ci: <path> has <n> lines, over the limit of 500``.
 

@@ -42,3 +42,5 @@ repos:
         language: system
         types: [rust]
         stage_fixed: true
+        # rustfmt formats a file's out-of-line modules too: parallel batches would write one file twice
+        require_serial: true
