@@ -14,13 +14,15 @@ async fn json_call(
     token: Option<&str>,
     body: &str,
 ) -> (StatusCode, Value) {
-    let request = match token {
-        Some(token) => api(method, path, token),
-        None => axum::http::Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::CONTENT_TYPE, "application/json"),
-    };
+    let request = token.map_or_else(
+        || {
+            axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::CONTENT_TYPE, "application/json")
+        },
+        |token| api(method, path, token),
+    );
     let (status, _, answer) = call(router, request, body).await;
     (status, serde_json::from_str(&answer).unwrap_or(Value::Null))
 }

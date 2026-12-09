@@ -240,8 +240,8 @@ impl Tokens {
             return (true, None);
         };
         let write = ![Method::GET, Method::HEAD].contains(method);
-        let record = self.record.lock().unwrap();
-        let scope = record.issued[i].scope.as_ref();
+        let scope = self.record.lock().unwrap().issued[i].scope.clone();
+        let scope = scope.as_ref();
         let permissions = scope.map_or_else(installation_permissions, |s| s.permissions.clone());
         let covered = super::grants::covers(&permissions, method, path);
         let refusal = scope.and_then(|s| s.refusal(repo, write, covered));

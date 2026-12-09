@@ -192,10 +192,9 @@ impl Repos {
         let key = (pull.repo.to_owned(), pull.number);
         let held = self.git.lock().unwrap().holds.get(&key).cloned();
         let shown = match held {
-            Some(Hold::Pending) => None,
             Some(Hold::Frozen(merge)) => Some(merge),
             None if open => self.test_merge(pull),
-            None => None,
+            Some(Hold::Pending) | None => None,
         };
         match shown {
             None => (Value::Null, "unknown", Value::Null),
@@ -257,10 +256,10 @@ pub(super) async fn read_commit(
     UrlPath((owner, repo, sha)): RepoRef,
 ) -> Response {
     let full_name = format!("{owner}/{repo}");
-    match repos.git_commit(&full_name, &sha) {
-        Some(commit) => Json(commit_json(&base(&headers), &sha, &commit)).into_response(),
-        None => not_found("Not Found"),
-    }
+    repos.git_commit(&full_name, &sha).map_or_else(
+        || not_found("Not Found"),
+        |commit| Json(commit_json(&base(&headers), &sha, &commit)).into_response(),
+    )
 }
 
 /// `POST /repos/{owner}/{repo}/git/commits`.

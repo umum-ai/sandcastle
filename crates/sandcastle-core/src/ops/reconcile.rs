@@ -177,7 +177,8 @@ impl Ops {
         if let Err(e) = self.close_down(by, &mut done).await {
             fail("closed bases", &e, op_on_store(&e));
         }
-        if let Err(e) = self.merge_commits(&mut done).await {
+        // boxed: its GitHub calls would grow every caller's future past clippy's limit
+        if let Err(e) = Box::pin(self.merge_commits(&mut done)).await {
             fail("the roots' merge commits", &e, op_on_store(&e));
         }
         let mut swept = Vec::new();
