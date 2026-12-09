@@ -30,6 +30,11 @@ pub mod registry;
 pub mod registry_calls;
 pub mod releases;
 pub mod router;
+#[allow(
+    dead_code,
+    reason = "the CLI's tests, which include this file, use only part of it"
+)]
+pub mod roots_world;
 
 pub use app::*;
 pub use builder::*;

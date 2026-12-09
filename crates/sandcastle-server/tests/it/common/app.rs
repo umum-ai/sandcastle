@@ -23,7 +23,7 @@ use sandcastle_core::{
     trust,
 };
 use sandcastle_github::{Bot, HttpGitHub};
-use sandcastle_local::fake_github::{BOT_LOGIN, Installation, Repos, router_with_app};
+use sandcastle_local::fake_github::{BOT_LOGIN, Installation, Repos, USERS, router_with_app};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::mpsc::UnboundedReceiver};
 use tower::ServiceExt;
@@ -90,9 +90,21 @@ pub fn ops_on(h: &Harness, settings: Arc<Settings>, github: &Arc<HttpGitHub>) ->
 /// The greeting of the last head of PR #11 of `demo/hello` on the fake.
 pub const DELETED_HEAD_GREETING: &str = "hello from merged pull request 11, its branch deleted\n";
 
+/// What [`OnFake::serve_with`] changes: the config's text, the directory
+/// of repositories served in place of the demo's (the control repository
+/// is written there; nothing is trusted then), and the way to the fake `serve` takes (a layer of the
+/// test's around its router).
+#[derive(Default)]
+pub struct Extra {
+    pub config: Option<Box<dyn FnOnce(String) -> String>>,
+    pub repos: Option<tempfile::TempDir>,
+    pub gateway: Option<Box<dyn FnOnce(Router) -> Router>>,
+}
+
 /// The fake GitHub served with the App installed, delivering to a `serve`
-/// of the harness on the App's client; the stack of `demo/infra`'s `main`
-/// on the fake is trusted, as if approved once.
+/// of the harness on the App's client, demo-approver its approver; the
+/// stack of `demo/infra`'s `main` on the fake is trusted, as if approved
+/// once.
 pub struct OnFake {
     /// The fake's router, for the test's own reads and writes.
     pub fake: Router,
@@ -110,15 +122,32 @@ impl OnFake {
     /// fake's stack calls it), pushed to the fake's control repository and
     /// current; the stack and `web`'s module at their `main` trusted.
     pub async fn serve(h: &Harness, settings: Arc<Settings>, listener: TcpListener) -> Self {
+        Self::serve_with(h, settings, listener, Extra::default()).await
+    }
+
+    /// [`OnFake::serve`], the config, the repositories and the way to the
+    /// fake as `extra` changes them.
+    pub async fn serve_with(
+        h: &Harness,
+        settings: Arc<Settings>,
+        listener: TcpListener,
+        extra: Extra,
+    ) -> Self {
         let text = CONFIG.replace(INSTANCE_MARK, &h.instance).replace(
             "web: {repo: demo/web, build: {dockerfile: Dockerfile}}",
             "web: {repo: demo/web, build: {dockerfile: Dockerfile}, module: deploy}",
         );
-        let control = tempfile::tempdir().unwrap();
+        let text = extra.config.into_iter().fold(text, |text, edit| edit(text));
+        let own = extra.repos.is_some();
+        let control = extra.repos.unwrap_or_else(|| tempfile::tempdir().unwrap());
         let file = control.path().join(&settings.control.repo).join("main");
         std::fs::create_dir_all(&file).unwrap();
         std::fs::write(file.join(&settings.control.path), &text).unwrap();
-        let repos = demo_repos(Some(control.path()));
+        let repos = if own {
+            Repos::load(control.path()).unwrap()
+        } else {
+            demo_repos(Some(control.path()))
+        };
         let current = sandcastle_core::control::Current {
             id: sandcastle_core::config::config_id(text.as_bytes()),
             commit: repos.resolve(&settings.control.repo, "main").unwrap(),
@@ -126,8 +155,10 @@ impl OnFake {
         };
         sandcastle_core::control::make_current(&*h.store, &current).unwrap();
         let config = Config::from_yaml(&text).unwrap();
-        trust(h, &settings, &config, &repos, None).await;
-        trust(h, &settings, &config, &repos, Some("web")).await;
+        if !own {
+            trust(h, &settings, &config, &repos, None).await;
+            trust(h, &settings, &config, &repos, Some("web")).await;
+        }
 
         let webhook_url = format!("http://{}/github/webhook", listener.local_addr().unwrap());
         let fake = router_with_app(
@@ -138,9 +169,11 @@ impl OnFake {
         );
         let github = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", github.local_addr().unwrap());
-        tokio::spawn(axum::serve(github, fake.clone()).into_future());
+        let gateway = extra.gateway.map_or_else(|| fake.clone(), |gateway| gateway(fake.clone()));
+        tokio::spawn(axum::serve(github, gateway).into_future());
         let github = Arc::new(as_app(&base, h.clock.clone()));
-        let ops = Arc::new(ops_on(h, settings, &github));
+        let ops = ops_on(h, settings, &github).with_approvers(vec![USERS[2].0.into()]);
+        let ops = Arc::new(ops);
 
         let (answered, answers) = tokio::sync::mpsc::unbounded_channel();
         let router = sandcastle_server::router(ops.clone(), KEY, None, Some(WEBHOOK_SECRET)).layer(

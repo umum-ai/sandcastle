@@ -19,6 +19,7 @@ use sandcastle_core::{
 };
 use serde_json::{Value, json};
 
+mod approvals;
 mod config;
 mod fake;
 mod pushes;
