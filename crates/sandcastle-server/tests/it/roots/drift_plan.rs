@@ -263,6 +263,46 @@ async fn the_output_link_checks_allow() {
     assert_eq!((code, &missing["code"]), (404, &json!("not_found")));
 }
 
+/// The issue links the last drift's output until GitHub shows the body that
+/// no longer does: it opens all that while, and goes after.
+#[tokio::test]
+async fn an_output_stays_while_the_issue_links_it() {
+    let w = RootsWorld::new(&[], false).await;
+    let plans = FakePlans::new();
+    plans.drifted.lock().unwrap().push("roots/network".into());
+    w.pass().await;
+    let first = ran(&w, &plans).await;
+    let (number, _) = issue(&w).await.unwrap();
+    let path = format!("/{}/network", first.run);
+    plans.drifted.lock().unwrap().clear();
+    w.h.clock.advance(DAY);
+    w.pass().await;
+    let start = drifts(&w).last().unwrap().clone();
+    let run = w.f.drift_run(&w.h, &start, &plans);
+    assert!(run.run(&start.run).await.unwrap());
+    w.gate
+        .arm("PATCH", &format!("/repos/{PLATFORM}/issues/{number}"));
+    let ops = w.f.ops.clone();
+    let pass = tokio::spawn(async move { sandcastle_server::reconcile(&ops).await });
+    w.gate.reached.notified().await;
+    // recorded clear, its edit under way: another pass removes nothing
+    let (_, drift) = drift_read(&*w.h.store, PLATFORM).unwrap();
+    assert_eq!(drift.plans["network"].state, DriftState::Clear);
+    w.pass().await;
+    let (_, body) = issue(&w).await.unwrap();
+    assert!(body.contains(&format!("/v1/drift-plans{path})")), "{body}");
+    assert_eq!(rest(&w, "GET", Some(AGENT), &path).await.0, 200);
+    // the edit is not answered in time: nor does its own pass
+    w.h.clock.advance(Duration::from_mins(5));
+    pass.await.unwrap();
+    assert!(issue(&w).await.unwrap().1.contains(&path));
+    assert_eq!(rest(&w, "GET", Some(AGENT), &path).await.0, 200);
+    w.pass().await;
+    let (_, body) = issue(&w).await.unwrap();
+    assert!(!body.contains(&path), "{body}");
+    assert_eq!(rest(&w, "GET", Some(AGENT), &path).await.0, 404);
+}
+
 #[tokio::test]
 async fn no_drift_on_google_cloud() {
     let w = RootsWorld::new(&[], true).await;

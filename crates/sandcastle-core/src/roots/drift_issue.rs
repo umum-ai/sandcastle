@@ -61,9 +61,7 @@ impl Ops {
         if !self.owes(&drift) {
             return Ok(());
         }
-        if let Some(holder) = &drift.publisher
-            && (*holder == self.me || !matches!(self.executor.alive(holder).await, Ok(false)))
-        {
+        if self.publishing(&drift).await {
             return Ok(());
         }
         let before = drift.publisher.clone();
@@ -80,6 +78,14 @@ impl Ops {
         let issue = self.write_issue(repo, done).await;
         let statuses = self.write_statuses(repo, done).await;
         issue.and(statuses)
+    }
+
+    /// Whether a live process writes `drift` to GitHub now.
+    pub(super) async fn publishing(&self, drift: &Drift) -> bool {
+        let Some(holder) = &drift.publisher else {
+            return false;
+        };
+        *holder == self.me || !matches!(self.executor.alive(holder).await, Ok(false))
     }
 
     /// Whether GitHub does not show `drift` yet.

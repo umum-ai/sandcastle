@@ -143,6 +143,12 @@ pub(super) fn output_key(run: &str, root: &str) -> String {
     format!("{DRIFT_PLANS}{run}/{root}")
 }
 
+/// The link of the output under `key` as a body of the drift issue holds
+/// it, less the instance's URL.
+fn output_link(key: &str) -> String {
+    format!("/v1/{key})")
+}
+
 fn output_read(
     store: &dyn Store,
     run: &str,
@@ -195,6 +201,7 @@ impl Ops {
         // a run with every root skipped has ended already
         self.settle_drift(done).await?;
         self.publish_drift(done).await?;
+        self.prune_outputs().await?;
         started.map(drop)
     }
 
@@ -392,7 +399,6 @@ impl Ops {
         run.recorded = true;
         if drift_run_put(&*self.store, &run, generation)? {
             done.push(format!("recorded the drift plan {}", run.id));
-            self.prune_outputs(&run.id)?;
         }
         Ok(())
     }
@@ -428,17 +434,29 @@ impl Ops {
         Ok(output)
     }
 
-    /// Removes the outputs no repository's drift links any more, the last
-    /// run's aside.
-    fn prune_outputs(&self, last: &str) -> Result<(), StoreError> {
+    /// Removes the outputs neither a repository's drift nor the body its
+    /// issue last showed links any more, the last run's aside. While a body
+    /// is being written, which may link any of them, none goes: a later pass
+    /// removes them.
+    async fn prune_outputs(&self) -> Result<(), StoreError> {
+        // listed first: what a run started since writes is not among them
+        let outputs = self.store.list(DRIFT_PLANS)?;
+        let (_, Some(last)) = drift_run_read(&*self.store)? else {
+            return Ok(());
+        };
         let mut linked = BTreeSet::new();
         for key in self.store.list(ROOT_DRIFT)? {
             let repo = key[ROOT_DRIFT.len()..].replacen('.', "/", 1);
             let (_, drift) = drift_read(&*self.store, &repo)?;
+            if self.publishing(&drift).await {
+                return Ok(());
+            }
             linked.extend(drift.plans.iter().map(|(root, f)| output_key(&f.run, root)));
+            let shown = |key: &&String| drift.shown.contains(&output_link(key));
+            linked.extend(outputs.iter().filter(shown).cloned());
         }
-        for key in self.store.list(DRIFT_PLANS)? {
-            if linked.contains(&key) || key.starts_with(&output_key(last, "")) {
+        for key in outputs {
+            if linked.contains(&key) || key.starts_with(&output_key(&last.id, "")) {
                 continue;
             }
             if let Some(record) = self.store.get(&key)? {
