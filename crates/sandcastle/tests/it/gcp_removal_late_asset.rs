@@ -8,10 +8,11 @@ use serde_json::{Value, json};
 
 use crate::gcp_removal::{launched, launches, left};
 use crate::gcp_world::{
-    APPROVER, IMAGES, Stand,
+    APPROVER, IMAGES, PROJECT, SOURCE, Stand,
     assets::SITE,
     exchange, rest,
-    walk::{create, destroyed, last_execution, pass},
+    secrets::{TOKEN_SECRET, built_with},
+    walk::{approve, create, destroyed, last_execution, pass},
 };
 
 const NAME: &str = "first";
@@ -74,4 +75,54 @@ async fn gcp_removal_late_asset_leaves_no_artifact_entry_or_tag() {
     assert_eq!(left(&stand), NONE, "{said:#?}");
     let lines = pass(&stand).await;
     assert!(!launches(&lines), "{lines:#?}");
+}
+
+/// The approved create's asset build, with `builder-access-token`, held on
+/// Cloud Build, its first poll answered `503`: its end unknown, the
+/// execution fails `build` and keeps the claim, the staged context and the
+/// token's version for the queued build. Destroyed, a pass keeps them while
+/// the build is queued; once Cloud Build publishes the bundle, the remover
+/// the next pass launches deletes the context, the version, the artifact,
+/// its tag and the claim.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gcp_removal_late_asset_whose_poll_failed_leaves_nothing() {
+    let config = built_with(SITE, "site", "access", "access: builder-access-token");
+    let stand = Stand::new(&config).await;
+    stand.export_site();
+    let serve = stand.serve(Faults::default());
+    let waiting = create(&stand, &serve, NAME, json!({})).await;
+    stand.google.build.hold_builds();
+    stand.google.build.unavailable(1);
+    let failed = approve(&stand, &serve, &waiting.approval.unwrap().id)
+        .await
+        .1;
+    assert_eq!(failed.status, Status::Failed, "{failed:?}");
+    let enabled = |stand: &Stand| {
+        let versions = stand.google.secrets.versions(PROJECT, TOKEN_SECRET);
+        versions.iter().filter(|(s, _)| s == "ENABLED").count()
+    };
+    let kept = |stand: &Stand| (stand.google.names(SOURCE).len(), enabled(stand));
+    assert_eq!(kept(&stand), (1, 1), "the queued build keeps its inputs");
+    destroyed(&stand, &serve, NAME).await;
+    let build = stand.google.build.builds()[0].clone();
+    assert_eq!(build["status"], "QUEUED", "{build:#}");
+
+    launched(&pass(&stand).await);
+    stand.removed().await.lines.unwrap();
+    assert!(
+        matches!(&left(&stand)[..], [k] if k.starts_with("builds/")),
+        "the claim stays"
+    );
+    assert_eq!(kept(&stand), (1, 1));
+
+    stand
+        .google
+        .build
+        .finish(build["id"].as_str().unwrap(), "SUCCESS");
+    assert_eq!(of_package(&stand).0.len(), 1);
+    launched(&pass(&stand).await);
+    let said = stand.removed().await.lines.unwrap();
+    assert_eq!(of_package(&stand), (vec![], vec![]), "{said:#?}");
+    assert_eq!(left(&stand), NONE, "{said:#?}");
+    assert_eq!(kept(&stand), (0, 0), "{said:#?}");
 }

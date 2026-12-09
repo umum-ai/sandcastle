@@ -87,8 +87,10 @@ failed one or a successful one with nothing at its tag (a removal took that
 digest meanwhile) is built again under a fresh claim. The build's own
 execution likewise builds again under a fresh claim, never pushing, when its
 build succeeded with nothing at its tag (`Unpublished`) or the asset is found
-absent at its hold; a tag it could not read after the success (`Unread`)
-leaves the attempt unknown, its claim kept for a takeover. The events show the
+absent at its hold; a tag it could not read after the success, or a build
+whose end it could not read (a create's answer lost, a poll failed), is
+`Unread`: the attempt unknown, its claim kept for a takeover or a removal,
+which asks the builder by the attempt's tag. The events show the
 asset as a miss or a hit (`asset`), its push (`asset_pushed`) and each pull
 (`asset_pulled`), each naming the full reference
 `<registry>/<repository>@<digest>`; the result block shows it under `builds`

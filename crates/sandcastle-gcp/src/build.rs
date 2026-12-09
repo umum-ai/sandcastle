@@ -307,9 +307,13 @@ impl Builder for CloudBuild {
                     }
                     self.ended(request, build).await
                 }
-                // the build may still be queued and need its version: the
-                // `find` that sees it end destroys it, else the next mint
-                Err(e) => Err(e),
+                // the build may still be queued and need its context and
+                // version: unknown, its claim stays, and the `find` that
+                // sees it end removes them (the version else the next mint)
+                Err(e) => {
+                    let at = format!("the end of the build of {}", request.attempt);
+                    return Err(e.context(Unread(format!("{at} is unknown"))));
+                }
             },
             Err(e) => Err(e),
         };
@@ -340,10 +344,13 @@ impl Builder for CloudBuild {
             // its version, kept by an execution that lost the build's end
             let _ = self.destroy(version).await;
         }
+        if RUNNING.contains(&build.status.as_str()) {
+            return Ok(Attempt::Running);
+        }
+        // ended: its context, kept while its end was unknown, goes
+        self.unstage(attempt)?;
         Ok(match build.status.as_str() {
-            s if RUNNING.contains(&s) => Attempt::Running,
             "SUCCESS" => {
-                self.unstage(attempt)?;
                 // none: its asset bundle is gone from its tag
                 let log = Some(BuildLog::Link(build.log_url.clone()));
                 (self.made(build, attempt).await?)

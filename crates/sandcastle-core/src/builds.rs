@@ -30,12 +30,13 @@ pub const BUILDS: &str = "builds/";
 #[error("{0}")]
 pub struct Unpublished(pub String);
 
-/// A published `assets` build whose tag could not be read.
+/// A build whose outcome could not be read.
 ///
 /// The context of an error that a builder that publishes met reading its
-/// destination's tag once its build ended successfully: what the build
-/// published is unknown, not failed, and its claim stays for a takeover to
-/// find by tag.
+/// destination's tag once its build ended successfully, or reading whether
+/// a build it submitted ended at all (a create whose answer was lost, a
+/// poll that failed): what the build made is unknown, not failed, and its
+/// claim stays for a takeover, or a removal, to find by tag.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct Unread(pub String);

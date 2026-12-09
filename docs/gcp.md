@@ -169,7 +169,7 @@ A build's context is staged as a gzipped tar at `contexts/<attempt>.tgz` of
 the source bucket and built by the builder identity with a `docker
 build` step for `linux/amd64`, logging to Cloud Logging only, an image
 pushed to `<images_repository>/build:<attempt>` (an asset bundle:
-[below](#asset-builds)), and found again by the build's tag `<attempt>`; the context is removed whatever the end. The stack gets each
+[below](#asset-builds)), and found again by the build's tag `<attempt>`; the context is removed whatever the end, once the end is known: a create whose answer was lost or a poll that failed leaves the end unknown (`Unread`), the claim kept, and the context stays for the queued build until a `find` (a takeover's, a removal's) sees the build end. The stack gets each
 image as `<images_repository>/build@<digest>`; the bundle and `builds/`
 keep the digest ([builds](builds.md#build-keys)). A build's log is Cloud
 Build's own `logUrl`, linked as it is.
@@ -312,7 +312,7 @@ process's record) and `launches/<key>` (a launch's mark, then its
 execution). The state bucket holds `<name>/default.tfstate` and
 `<name>/sandcastle.lock` (and, for the moment `tofu` creates a state,
 `<name>/default.tflock`); the source bucket, `contexts/<attempt>.tgz` while
-a build runs (the context of an execution that died stays there).
+a build runs or its end is unknown (an execution that died, or lost its build's end, leaves it to the `find` that sees the build end).
 
 ## The REST clients and the credentials
 
