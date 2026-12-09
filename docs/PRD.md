@@ -765,17 +765,26 @@ list (`cloud.local.read_state`: absolute paths of state files; on `gcp`
 `cloud.gcp.read_state`: `gs://<bucket>/<prefix>`, the `gcs` backend's
 `<prefix>/default.tfstate`, from `bootstrap/gcp`'s variable, which grants
 the identities that judge and run read on exactly those objects and nothing
-more). The IaC process never gets a listed state's address: before the step
-`iac` of every run the adapter reads each listed state and hands the run a
-file of its outputs only, in the run's own directory, which the stack reads
-with `terraform_remote_state` and backend `local`, its path given through
-one variable; so no run (create, update, destroy, expiry, replay, import)
-can create, lock or write a listed state. A listed state that cannot be
-read at run time fails the step `iac` naming it. A config has a problem
-naming the source for a source the settings do not list, a path aliasing
-into the stagings' own state, a listed state a staging's run could write
-(an overlap), and a listed state that does not exist, read by a stack or
-not (52's architect). `roots` (§14) takes its side with its milestone.
+more). The IaC process gets no backend, argument or variable naming a
+listed state: before the step `iac` of every run the adapter reads each
+listed state and writes a state file of its outputs only into the run's own
+directory; one variable lists those run-local paths in the config's order,
+and the stack reads them with `terraform_remote_state` and backend `local`.
+A bundle records the sources its apply read (names only), and every run of
+it (destroy, expiry, replay, import) reads them again within the instance's
+reach at that time. A listed state that cannot be read at run time fails
+the step `iac` naming it (`sandcastle import`: a named error before the
+IaC runs). On `gcp` the run's identity also asks Google for its own
+permissions on the listed bucket before `iac` and fails the step naming
+the source when it holds any write there. A config has a problem naming
+the source, judged on every pass and at its approval (`validate` checks
+only the entry's form, offline), for a source the settings do not list, a
+path aliasing into the stagings' own state, a listed state a staging's run
+could write (an overlap: on the local adapter a path inside the data
+directory, or a file or its directory whose mode lets the instance's
+account write; on `gcp` a bucket the settings name as written by runs),
+and a listed state that does not exist, read by a stack or not (52's
+architect). `roots` (§14) takes its side with its milestone.
 
 Only an approved config is in effect: `config/current` holds its id (the
 first 16 hex of SHA-256 over the file's bytes), the control repository's
