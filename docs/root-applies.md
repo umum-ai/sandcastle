@@ -1,0 +1,118 @@
+# Root applies
+
+An approver's apply of a plan set of a pull request's long-lived roots
+([roots](roots.md), [root runs](root-runs.md)): its admission, the live
+revision a pass reads before each start, the apply run and an interrupted
+apply.
+
+## Apply
+
+An approver applies a plan set the PR's reply shows with the one verb of
+applies: `sandcastle apply <plan-set-id>` by comment on the PR
+([github](github.md#approvals-and-unlock-by-comment)), `POST
+/v1/plan-sets/{id}/apply` over REST ([rest](rest.md), behind the guard of
+approvals: any live token of the instance, an approver's too) and
+`sandcastle apply <id>` with the CLI ([cli](cli.md)). An approver needs no
+`allow` for it. MCP has no tool that applies: an agent asks a human.
+
+Refused, changing nothing (the code of each in REST's table):
+
+- `not_approver`: an account outside `SANDCASTLE_APPROVERS`;
+- `unknown_plan_set`: an id no PR shows (404); on Google Cloud no set
+  exists, so every id there;
+- `void_plan_set`: a set of an approval a push, or a moved base, made void;
+- `wrong_basis`: a comment on another issue or PR than the set's own;
+- `nothing_to_apply`: a set with a failed plan;
+- `plan_set_applied`: a set whose apply run was claimed: applying, applied,
+  failed or interrupted;
+- `fork_pr`: a comment on a fork's PR, as every command there.
+
+Otherwise the admission is one write of `root-applies/<set id>`
+(`roots/apply.rs`), only when absent: the only authority for the apply. It
+records the command that made it: `comment-<comment id>` by comment,
+`api-<key>` or `cli-<key>` over REST, the key the request's
+`Idempotency-Key` (made by the server without one). That command, retried
+by the same account, answers the same admission again, whatever happened
+since (its run started, ended, the set made void), also when it lost the
+admission's write to its own retry (its request and account are read again
+after a write refused); a comment whose reply
+was never written (`serve` stopped after the admission's write, the test
+fault point `after-apply-admission`) gets that answer from the record when
+a pass recovers its reply, not "it may not have run". Another command
+answers the same admission while no pass claimed its run, and is refused
+`plan_set_applied` once one did. The admission writes nothing of the PR: its record and its reply are derived
+from the apply's record by a pass, which publishes it like a plan set. The
+answer is `{id, basis, roots, by}`: the set, the PR, the roots in
+`depends_on` order and the approver. `serve`'s background loop runs a pass
+at once after an admission.
+
+## The live revision
+
+Right before a pass claims each apply run and starts each plan of a
+dependent root, after every wait before it (the run token minted, the start
+before it), and on every pass once the PR has sets, every selected root
+applied too, it reads the PR's live head, base branch and base commit
+(`roots/start.rs`): the PR, its base branch, then the PR again, paired only
+when the second read shows the same head and base branch and a `base.sha`
+equal to the branch's commit; otherwise read once more, at most five times
+(`roots/event.rs`), so a base moved while the PR was read again is not
+missed:
+
+- a head other than the recorded one starts nothing: its delivery voids
+  the id;
+- a moved base takes the selection again on the new base, as before the
+  merge commit: the old id and all its sets go void (the PR's record keeps
+  their ids as `void_sets`), and the reply shows the new id and the void
+  sets struck through. Whether an applied outcome is kept across the move
+  is not built yet;
+- the PR's record is read again, and nothing is started if it was written
+  since.
+
+## The apply run
+
+A pass claims the set's one apply run by a write of the apply record
+conditional on the generation read, setting the launcher and the launch
+key, mints the token of a root run (an installation token asking
+`contents: read` on the PR's repository alone; never the write token, never
+the App's key) and starts the run through the `Executor`'s `start_apply`,
+then records the execution it started. On the local adapter it is
+`sandcastle root-apply --settings <file> --run <set id> --launch <key>`,
+launched as a root run is (the same filtered environment, its token in
+`SANDCASTLE_GITHUB_TOKEN`), logging to
+`<data>/logs/roots-apply-<set id>.log`.
+
+The run takes its lease only while the record names its launch key and no
+execution holds it, and takes it again after a write that came first (the
+pass recording the execution it started) while that still holds. It finds exactly the binary of the plans
+(`Binaries::exact`: the shipped one if its checksum matches, else a kept
+one, else a download, verified), checks the merge commit out with its
+token into a fresh `<data>/work/roots-apply-<set id>/checkout`, and
+applies the set's roots in `depends_on` order, each from the plan bytes and
+the lock file saved in the Store, written to files under its own work
+directory. `IacRunner::apply_plan` copies the checkout fresh, puts the
+lock file in place as `.terraform.lock.hcl` in the root's directory of
+the copy, runs `init -input=false -no-color -lockfile=readonly`, then
+`apply -input=false -no-color <plan file>`: no plan of its own, no override
+file, no `-backend-config`, `-state=`, `-lock=false` or `force-unlock`, and
+no `-auto-approve`, which a saved plan needs not; the tool's data
+directory and plugin cache go under the work directory.
+
+Each root's state is written on the apply's record before its apply begins
+(`applying`) and after it (`applied`, or `failed` with the end of its
+output and its link, `/logs/roots-apply-<set id>/<n>/<id>`). A failure does
+not stop the set's other roots. A root whose apply failed shows its
+failure and link, and nothing more runs for it in this milestone; a root
+following it waits; an apply of the same set again is refused
+`plan_set_applied`.
+
+## An interrupted apply
+
+A pass asks the `Executor` whether each claimed apply run not ended lives:
+by the execution id recorded or, when none is and the claiming process is
+dead, by `launched(<launch key>)`. A run reported dead, as `alive` reports
+an exited process and never by a timer, is ended on its record: every root
+without an outcome (`pending` or `applying`) reads `apply interrupted` and
+waits for an approver; roots already applied stay applied and are not
+applied again; no pass starts the run again. What an approver then does
+(`unlock` of a root) is a later milestone's. A test fault point,
+`between-root-applies`, stops a run after a root's outcome is written.

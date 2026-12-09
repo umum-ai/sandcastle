@@ -73,7 +73,7 @@ repository's installation, minting a token, the delivery log
   request's answer. The creation of a merge commit is the exception: it is
   sent with the write token alone and never again, a 401 dropping the token
   and failing the call, so a later pass takes the approval up again
-  through its reads ([roots](roots.md#the-merge-commit)).
+  through its reads ([root runs](root-runs.md#the-merge-commit)).
 
 Each token asks only for what its use needs, the App's own grant being
 wider than any one use ([what Sandcastle reads and
@@ -83,10 +83,10 @@ writes](github.md#what-sandcastle-reads-and-writes)):
 |---|---|---|---|
 | reads (resolving refs, a PR and its files, comments, permissions, tarballs, a test merge and its commit) | `contents`, `issues`, `pull_requests`: read | the installation's | `serve`, `sandcastle reconcile`, `converge` on the local adapter |
 | the bot's replies (post, edit) | `issues: write` (GitHub takes it for a PR's comments too) | the installation's | `serve`, `sandcastle reconcile` |
-| the write token: a PR's merge commit ([roots](roots.md#the-write-token)) | `contents: write` alone | the roots' repositories on the PR's installation | `serve`, `sandcastle reconcile` only, in their pass |
+| the write token: a PR's merge commit ([root runs](root-runs.md#the-write-token)) | `contents: write` alone | the roots' repositories on the PR's installation | `serve`, `sandcastle reconcile` only, in their pass |
 | an execution's reads (below) | `contents: read` | the config's repositories | the process that launches the execution, or the execution as the App |
-| a root run's reads: its checkout of the merge commit ([roots](roots.md#the-root-run)) | `contents: read` | the PR's repository alone, on its installation | `serve`, `sandcastle reconcile`, in the pass that starts the run; given to the run, which holds no key |
-| an apply run's reads: its checkout of the merge commit ([roots](roots.md#the-apply-run)) | `contents: read` | the PR's repository alone, on its installation | `serve`, `sandcastle reconcile`, in the pass that starts the run; given to the run, which holds no key |
+| a root run's reads: its checkout of the merge commit ([root runs](root-runs.md#the-root-run)) | `contents: read` | the PR's repository alone, on its installation | `serve`, `sandcastle reconcile`, in the pass that starts the run; given to the run, which holds no key |
+| an apply run's reads: its checkout of the merge commit ([root applies](root-applies.md#the-apply-run)) | `contents: read` | the PR's repository alone, on its installation | `serve`, `sandcastle reconcile`, in the pass that starts the run; given to the run, which holds no key |
 
 `metadata: read`, which GitHub gives every installation token, is not
 asked. The write token is never given to an execution: an execution's

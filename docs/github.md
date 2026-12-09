@@ -426,10 +426,10 @@ command may not have run, that its effect should be checked (`sandcastle
 config`, `get` or `sandcastle status <name>`) and that it can be repeated
 by a new comment. An `apply` is the exception: its admission records the
 comment, so the pass answers it from that record
-([roots](roots.md#apply)).
+([root applies](root-applies.md#apply)).
 
 `sandcastle apply <plan-set-id>` applies a plan set of a PR's roots
-([roots](roots.md#apply)) and is taken only on that PR: on an issue or
+([root applies](root-applies.md#apply)) and is taken only on that PR: on an issue or
 another PR it is refused `wrong_basis`, of an id no PR shows
 `unknown_plan_set`, of a void set `void_plan_set`, of one with a failed plan
 `nothing_to_apply`, of one already started `plan_set_applied`, each in the
@@ -456,7 +456,7 @@ so the App's wider grant widens none of them:
   (`contents: write`, limited to the roots' repositories on the PR's
   installation; `serve` and `sandcastle reconcile` only): `POST
   …/git/commits` of the test merge's tree with two parents, which moves no
-  ref ([roots](roots.md#the-merge-commit));
+  ref ([root runs](root-runs.md#the-merge-commit));
 - an execution's reads, with its own token (`contents: read`, limited to
   the config's repositories).
 

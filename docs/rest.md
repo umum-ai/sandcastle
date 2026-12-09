@@ -37,7 +37,7 @@ MCP's (`sandcastle-server`'s `links.rs`).
 | `POST /v1/config/{id}` (body ignored; approvers only) | none: never over MCP | the config made current, `{id, commit}`; it applies from the next call |
 | `POST /v1/approvals/{id}` (no body) | none: never over MCP | of a pending manifest's id: `{id, components: [{repo, path, directories: [{path, diff_url}], remote_modules: [{repo, commit, path, diff_url}]}], restarted: [{name, seq}]}` (`remote_modules`, each directory of a remote module the component reaches at its pinned commit, absent when there is none); of a PR's root approval id ([roots](roots.md#approval)): `{id, basis, head, base, base_sha, roots, by}`, the PR approved, its head, base branch and that branch's commit, its selected roots in `depends_on` order and the approver |
 | `POST /v1/stagings/{name}/unlock/{lock}` (no body; approvers only) | none: never over MCP | `{name, seq, lock: {id, holder}}`: the staging and the seq that goes on, converging again, and the lock it waited on (`attention.lock`) |
-| `POST /v1/plan-sets/{id}/apply` (no body; approvers only) | none: never over MCP | `{id, basis, roots, by}`: the plan set, its PR (`owner/repo#N`), the roots it applies in `depends_on` order and the approver; the admission is written and a pass starts the apply run ([roots](roots.md#apply)) |
+| `POST /v1/plan-sets/{id}/apply` (no body; approvers only) | none: never over MCP | `{id, basis, roots, by}`: the plan set, its PR (`owner/repo#N`), the roots it applies in `depends_on` order and the approver; the admission is written and a pass starts the apply run ([root applies](root-applies.md#apply)) |
 
 Who may approve, and what an approval does: [trust](trust.md#approvals); a
 config's approval: [trust](trust.md#config-approval). What `unlock` checks and
@@ -73,7 +73,7 @@ unknown field in it or in a query is refused. HEAD on a GET route answers the
 GET's status and headers without a body. `Idempotency-Key` on a plan set's
 apply is its request id under the same rules: the same key from the same
 account answers that apply's admission again, whatever happened since
-([roots](roots.md#apply)). `Idempotency-Key` on a create or a
+([root applies](root-applies.md#apply)). `Idempotency-Key` on a create or a
 destroy is the command's request id with MCP's rules, in one namespace with
 MCP's `request_id`: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` (any other value,
 non-UTF-8 or sent twice: `invalid_request_id`); the same key with the same
@@ -112,7 +112,7 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `not_found` | 404 | no such staging, or no such seq of it |
 | `unknown_approval` | 404 | no staging waits for approval on this id (unknown or stale) |
 | `unknown_config` | 404 | `approve-config` of an id that was never pending |
-| `unknown_plan_set` | 404 | `apply` of an id no PR shows (on `gcp` no plan set exists, so every id there); nothing changes ([roots](roots.md#apply)) |
+| `unknown_plan_set` | 404 | `apply` of an id no PR shows (on `gcp` no plan set exists, so every id there); nothing changes ([root applies](root-applies.md#apply)) |
 | `unknown_route` | 404 | no such path under `/v1` |
 | `method_not_allowed` | 405 | the path has no such method |
 | `staging_limit` | 409 | a new staging while `limits.stagings` are live |
