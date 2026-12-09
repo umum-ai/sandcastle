@@ -8,6 +8,7 @@ use serde_json::json;
 use super::*;
 
 mod state;
+mod tofu;
 
 /// Records each command and answers `output -json` with the fixture;
 /// `init` and the verb print a line each, and the verb in `fail` fails

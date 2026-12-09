@@ -8,7 +8,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -18,12 +18,15 @@ use async_trait::async_trait;
 pub use sandcastle_core::config::parse_duration;
 use sandcastle_core::{
     process::{Cmd, Launcher, ToolFailed},
-    providers::{ApplyRequest, IacRunner, Labelled, Logged, Probe, StackOutput, read_state},
+    providers::{
+        ApplyRequest, IacRunner, Labelled, Logged, PlanRequest, Probe, StackOutput, read_state,
+    },
     staging::{ADDRESS, Outside},
 };
 use serde_json::Value;
 
 pub mod gcs;
+mod plan;
 
 /// How long a probe may take when the stack gives no `timeout`.
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -50,8 +53,12 @@ impl Tofu {
     /// for `terraform` the execution's own, `<work>/plugins`.
     #[must_use]
     pub fn cache(&self, request: &ApplyRequest) -> PathBuf {
-        match request.iac.as_str() {
-            "terraform" => request.work.join("plugins"),
+        self.cache_of(&request.iac, &request.work)
+    }
+
+    fn cache_of(&self, iac: &str, work: &Path) -> PathBuf {
+        match iac {
+            "terraform" => work.join("plugins"),
             _ => self.plugin_cache.clone(),
         }
     }
@@ -263,6 +270,10 @@ impl IacRunner for Tofu {
             }
             .into()),
         }
+    }
+
+    async fn plan(&self, request: &PlanRequest) -> anyhow::Result<Logged<()>> {
+        self.plan_root(request).await
     }
 
     async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<String> {
