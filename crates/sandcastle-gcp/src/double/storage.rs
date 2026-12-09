@@ -21,8 +21,8 @@ use serde_json::json;
 
 use super::{Google, Inner, Shared, error};
 
-/// One call of Cloud Storage's objects: its method (`GET` a download or
-/// metadata, `LIST`, `POST` an upload, `DELETE`), bucket, object (empty for
+/// One call of Cloud Storage's objects: its method (`GET` of metadata,
+/// `MEDIA` a download, `LIST`, `POST` an upload, `DELETE`), bucket, object (empty for
 /// a list) and caller (its identity, else its token).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageCall {
@@ -189,7 +189,13 @@ async fn download(
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
-    google.record("GET", &bucket, &object, &headers);
+    let media = q.alt.as_deref() == Some("media");
+    google.record(
+        if media { "MEDIA" } else { "GET" },
+        &bucket,
+        &object,
+        &headers,
+    );
     let found = google
         .state
         .lock()

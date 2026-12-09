@@ -93,6 +93,10 @@ pub struct TofuDouble {
     pub imports: Mutex<Vec<Applied>>,
     /// Every command, in order.
     pub commands: Mutex<Vec<Cmd>>,
+    /// The files of `TF_VAR_read_state` of each command given it, as it
+    /// read them (or why not), by its verb: what the stack's
+    /// `terraform_remote_state` reads.
+    pub read_state: Mutex<Vec<(String, Vec<Result<Vec<u8>, String>>)>>,
     clock: Arc<ManualClock>,
     pub unrecorded: Mutex<bool>,
     /// The tasks of hello's migration job, which the stack declares as the
@@ -126,6 +130,7 @@ impl TofuDouble {
             applies: Mutex::default(),
             imports: Mutex::default(),
             commands: Mutex::default(),
+            read_state: Mutex::default(),
             clock,
             unrecorded: Mutex::default(),
             migrate: Mutex::default(),
@@ -138,6 +143,17 @@ impl Launcher for TofuDouble {
     async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
         let args = cmd.args.clone();
         self.commands.lock().unwrap().push(cmd.clone());
+        if let Some(list) = cmd.env.get("TF_VAR_read_state") {
+            let paths: Vec<String> = serde_json::from_str(list)?;
+            let files = paths
+                .iter()
+                .map(|p| std::fs::read(p).map_err(|e| e.to_string()));
+            let verb = args.get(1).cloned().unwrap_or_default();
+            self.read_state
+                .lock()
+                .unwrap()
+                .push((verb, files.collect()));
+        }
         if args.first().map(String::as_str) == Some("version") {
             let version = json!({"terraform_version": VERSION, "platform": "linux_amd64"});
             return Ok(exit(0, &version.to_string(), ""));

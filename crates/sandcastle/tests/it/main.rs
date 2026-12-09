@@ -28,6 +28,8 @@ mod gcp_installations;
 mod gcp_launch;
 mod gcp_migrations;
 mod gcp_module;
+mod gcp_read_state;
+mod gcp_read_state_runs;
 mod gcp_recovery;
 mod gcp_recovery_late;
 mod gcp_recovery_locks;

@@ -21,7 +21,7 @@ use sandcastle_local::fake_github::{App, Repos, router_with_app};
 use sandcastle_server::auth::{ACCESS_TOKEN, TOKEN_EXCHANGE};
 use serde_json::Value;
 
-use super::{CONFIG, TWO_INSTALLATIONS, secrets, two_installations};
+use super::{CONFIG, TWO_INSTALLATIONS, read_state, secrets, two_installations};
 use crate::{
     common::{installation, router::send},
     stand::ROOT,
@@ -48,6 +48,11 @@ pub async fn github(
         .join(secrets::BUILD_UNREACHABLE);
     std::fs::create_dir_all(&built).unwrap();
     std::fs::write(built.join("sandcastle.yaml"), secrets::build_unreachable()).unwrap();
+    let shared = dir
+        .join("control/demo/control")
+        .join(read_state::READ_STATE);
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("sandcastle.yaml"), read_state::problematic()).unwrap();
     let repos = Repos::load(&Path::new(ROOT).join("demo/repos")).unwrap();
     let repos = repos
         .with(Repos::load(&dir.join("control")).unwrap())
