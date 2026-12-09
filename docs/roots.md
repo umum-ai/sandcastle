@@ -157,7 +157,8 @@ Refused, changing nothing (the code of each in REST's table):
 Otherwise the approval is recorded on the PR's record (conditionally on
 the generation read; an approval already recorded answers the same again,
 nothing new), the PR's roots reply is edited to show it, and `serve`'s
-background loop is woken to make the merge commit. The answer names the
+background loop, waiting, runs a pass at once, which makes the merge
+commit. The answer names the
 id, the PR, the head, the base branch and its commit, the roots and the
 approver.
 
@@ -200,10 +201,13 @@ branch's commit:
   records its SHA on the PR's record. Creating it moves no branch: the base
   branch stays where it was and the commit is on no branch.
 
-A push delivered while the merge commit is pending voids the id: the
-pass's write of the record is conditional on the generation it read, so a
-commit made meanwhile under the old id is never recorded. Such a commit
-stays on no branch, where it changes nothing.
+A push delivered while the merge commit is pending voids the id. Its
+reads of GitHub done, the pass reads the PR's record and the PR's head
+and base branch again just before it creates the commit, and makes
+nothing if either changed. A push landing between that read and the
+create still finds the pass's write of the record conditional on the
+generation it read, so a commit made meanwhile under the old id is never
+recorded; it stays on no branch, where it changes nothing.
 
 ## The reply on the PR
 

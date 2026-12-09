@@ -22,29 +22,39 @@ async fn approve(w: &mut RootsWorld, n: u64) -> String {
 
 #[tokio::test]
 async fn roots_approve_after_base_moved_makes_nothing() {
-    // branches of `main` as it is now: their files follow `main`
-    let both = Branch {
-        name: "app-and-dns",
-        derived: false,
-        files: &[
-            ("roots/app/main.tf", "# app, changed\n"),
-            ("roots/dns/main.tf", "# dns, changed\n"),
-        ],
-    };
+    // `main`, then a commit changing `dns`, then each PR's own commit: one
+    // changing `app` too, one only a file of no root
     let dns = Branch {
-        name: "dns-only",
-        derived: false,
+        name: "dns-change",
+        base: "main",
         files: &[("roots/dns/main.tf", "# dns, changed\n")],
     };
-    let mut w = RootsWorld::new(&[both, dns], false).await;
-    let (n, m) = (w.open("app-and-dns").await, w.open("dns-only").await);
+    let both = Branch {
+        name: "app-and-dns",
+        base: "dns-change",
+        files: &[("roots/app/main.tf", "# app, changed\n")],
+    };
+    let follow = Branch {
+        name: "dns-and-notes",
+        base: "dns-change",
+        files: &[("NOTES.md", "after the dns change\n")],
+    };
+    let mut w = RootsWorld::new(&[dns, both, follow], false).await;
+    let (n, m) = (w.open("app-and-dns").await, w.open("dns-and-notes").await);
     assert_eq!(w.record(n).roots, ["dns", "app"]);
     assert_eq!(w.record(m).roots, ["dns"]);
     let head = w.record(n).head;
-    // the base takes the change of `dns` meanwhile; no delivery tells it
-    let moved = w
-        .push("main", &[("roots/dns/main.tf", "# dns, changed\n")])
-        .await;
+    // the base fast-forwards to the PRs' shared commit changing `dns`; no
+    // delivery tells it
+    let before = w.main().await;
+    let moved = w.forward("main", "dns-change").await;
+    assert_eq!(w.main().await, moved);
+    assert_eq!(w.parents(&head).await, std::slice::from_ref(&moved));
+    assert_eq!(
+        w.parents(&w.record(m).head).await,
+        std::slice::from_ref(&moved)
+    );
+    assert_eq!(w.parents(&moved).await, [before]);
     let (old, gone) = (approve(&mut w, n).await, approve(&mut w, m).await);
 
     w.pass().await;
@@ -75,6 +85,7 @@ async fn roots_approve_after_base_moved_makes_nothing() {
         listed(&body).is_empty() && !body.contains("under the id"),
         "{body}"
     );
+    assert_eq!(w.pull(m).await["state"], "open");
 
     w.pass().await;
     assert_eq!(w.created().await, [] as [Value; 0]);

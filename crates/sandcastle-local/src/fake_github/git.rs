@@ -18,8 +18,8 @@
 //!   value (or `frozen` of a PR with no test merge)
 //! - `GET /repos/{owner}/{repo}/git/commits/{sha}` → `{sha, url, tree: {sha,
 //!   url}, parents: [{sha, url}], message}` of a test merge, a commit created
-//!   (below) or a branch's commit (shortcut: its parents `[]`, the fake keeps
-//!   no history of its branches); 404 for any other SHA
+//!   (below) or a branch's commit, its parents as far as the fake keeps a
+//!   history (`Repos::parents`); 404 for any other SHA
 //! - `POST /repos/{owner}/{repo}/git/commits` (JSON `{message, tree,
 //!   parents}`) with a live installation token (else 401 `Bad credentials`)
 //!   → 201 and the commit as read above, its SHA of its tree, parents,
@@ -34,8 +34,12 @@
 //! - `POST /_stand/repos/{owner}/{repo}/branches/{branch}/push` (JSON
 //!   `{files: {path: text | null}}`) pushes a commit to the branch: its tree
 //!   with each path given written, or removed for `null`, under a SHA of
-//!   its own → `{ref, sha}`; nothing is delivered; 404 for no such branch,
-//!   422 for another body
+//!   its own → `{ref, sha}`; JSON `{to: <branch>}` in its place
+//!   fast-forwards it to that branch's commit as loaded, when that branch
+//!   derives from its head (`.base`), as a push of that commit, and from
+//!   then on it shares that branch's history (a PR onto it compares from
+//!   their merge base there); nothing is delivered; 404 for no such
+//!   branch, 422 for another body or no fast-forward
 //!
 //! What these change lives in memory only: the kept state (`persist`) keeps
 //! none of it, and a push of files is refused 501 by a fake that keeps one.
@@ -219,7 +223,7 @@ impl Repos {
         Some(Commit {
             repo: repo.to_owned(),
             tree,
-            parents: Vec::new(),
+            parents: self.parents(repo, sha),
             message: String::new(),
             token: None,
         })
@@ -381,6 +385,13 @@ pub(super) async fn push_files(
             .into_response();
     }
     let full_name = format!("{owner}/{repo}");
+    if let Some(to) = body["to"].as_str() {
+        return match repos.fast_forward(&full_name, &branch, to) {
+            Ok(sha) => Json(json!({"ref": branch, "sha": sha})).into_response(),
+            Err(e) if e.starts_with("Branch") => not_found(e),
+            Err(e) => unprocessable(e),
+        };
+    }
     let Some(head) = repos.branch(&full_name, &branch) else {
         return not_found("Branch not found");
     };

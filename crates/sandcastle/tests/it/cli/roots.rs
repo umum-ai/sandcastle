@@ -116,7 +116,7 @@ async fn roots_approve_with_cli_makes_merge_commit() {
 
     let app = Branch {
         name: "change-app",
-        derived: true,
+        base: "main",
         files: &[("roots/app/main.tf", "# app, changed\n")],
     };
     let mut w = RootsWorld::new(&[app], false).await;

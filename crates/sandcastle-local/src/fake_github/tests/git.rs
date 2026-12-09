@@ -158,3 +158,49 @@ async fn a_commit_is_created_with_contents_write_alone_and_moves_no_branch() {
         "{tokens:#}"
     );
 }
+
+/// A branch's commit reads with its parents: a loaded branch's that of the
+/// branch it derives from, `main`'s none, a pushed one the commit before
+/// it; `main` fast-forwarded to a branch deriving from it shares that
+/// branch's commit and history, and no further where it is no ancestor.
+#[tokio::test]
+async fn branch_commits_read_with_their_parents_and_main_fast_forwards() {
+    let router = app_router();
+    let sha = |branch: &str| {
+        let router = router.clone();
+        let path = format!("/repos/demo/hello/branches/{branch}");
+        async move { read(&router, &path).await["commit"]["sha"].clone() }
+    };
+    let parents = |sha: Value| {
+        let router = router.clone();
+        let path = format!("/repos/demo/hello/git/commits/{}", sha.as_str().unwrap());
+        async move { read(&router, &path).await["parents"].clone() }
+    };
+    let (main, basis) = (sha("main").await, sha("pr-basis").await);
+    assert_eq!(parents(main.clone()).await, json!([]));
+    assert_eq!(parents(basis.clone()).await[0]["sha"], main);
+    let pushed = push_main(&router, "pushed\n").await;
+    assert_eq!(parents(json!(pushed)).await[0]["sha"], main);
+
+    let path = "/_stand/repos/demo/hello/branches/main/push";
+    let forward = json!({"to": "pr-basis"}).to_string();
+    // main pushed is no ancestor of pr-basis
+    let (status, _) = json_call(&router, "POST", path, None, &forward).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let router = app_router();
+    let (status, moved) = json_call(&router, "POST", path, None, &forward).await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    let main = read(&router, "/repos/demo/hello/branches/main").await;
+    let basis = read(&router, "/repos/demo/hello/branches/pr-basis").await;
+    assert_eq!(moved["sha"], basis["commit"]["sha"]);
+    assert_eq!(main["commit"]["sha"], basis["commit"]["sha"]);
+    let (status, _) = json_call(&router, "POST", path, None, &forward).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a branch at the target already moves nowhere"
+    );
+    let missing = json!({"to": "nowhere"}).to_string();
+    let (status, _) = json_call(&router, "POST", path, None, &missing).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

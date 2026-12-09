@@ -38,7 +38,7 @@ async fn roots_approve_on_fork_refused() {
 async fn roots_approve_wrong_basis_refused() {
     let dns = Branch {
         name: "change-dns",
-        derived: true,
+        base: "main",
         files: &[("roots/dns/main.tf", "# dns, changed\n")],
     };
     let mut w = RootsWorld::new(&[APP, dns], false).await;

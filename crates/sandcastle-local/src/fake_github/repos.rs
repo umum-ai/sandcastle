@@ -13,6 +13,8 @@ use std::{
 use anyhow::{Context, bail};
 use sha1::{Digest, Sha1};
 
+mod history;
+
 pub const DEFAULT_BRANCH: &str = "main";
 
 /// The demo accounts and their GitHub tokens.
@@ -45,6 +47,9 @@ pub struct Repos {
     /// The commits pushed to a branch (`/_stand/…/push`), oldest first, by
     /// repository and branch: the last is the branch's head.
     pub(super) pushes: Mutex<BTreeMap<(String, String), Vec<Branch>>>,
+    /// The branch each branch was fast-forwarded to last
+    /// ([`Repos::fast_forward`]), by repository and branch.
+    forwarded: Mutex<BTreeMap<(String, String), String>>,
     /// Which issues and PRs were closed, reopened or merged
     /// (`/_stand/…`); shared with the comments' routes.
     pub(super) states: std::sync::Arc<super::states::States>,
@@ -153,6 +158,7 @@ impl Repos {
             default_branches: None,
             moved: Mutex::default(),
             pushes: Mutex::default(),
+            forwarded: Mutex::default(),
             states: std::sync::Arc::default(),
             state: None,
             git: Mutex::default(),
@@ -241,35 +247,6 @@ impl Repos {
         moved.insert(full_name.to_owned(), branch.to_owned());
         drop(moved);
         Some(sha)
-    }
-
-    /// The commit `head` of `head_repo` forked from on its way from
-    /// `base` of `base_repo`, as GitHub's merge base: the nearest branch
-    /// both derive from (`.base`, followed by name), as loaded, before any
-    /// push; `None` when they share none.
-    pub(super) fn merge_base(
-        &self,
-        base_repo: &str,
-        base: &str,
-        head_repo: &str,
-        head: &str,
-    ) -> Option<Branch> {
-        let chain = |repo: &str, branch: &str| {
-            let bases = self.bases.get(repo);
-            let mut chain = vec![branch.to_owned()];
-            while let Some(next) = bases.and_then(|b| b.get(chain.last()?)) {
-                if chain.contains(next) {
-                    break;
-                }
-                chain.push(next.clone());
-            }
-            chain
-        };
-        let ours = chain(base_repo, base);
-        let shared = chain(head_repo, head)
-            .into_iter()
-            .find(|b| ours.contains(b))?;
-        self.by_name.get(base_repo)?.get(&shared).cloned()
     }
 
     /// The tree a ref of `owner/repo` resolves to, as its tarball serves

@@ -37,6 +37,10 @@ use super::{Extra, Harness, OnFake, SETTINGS};
 /// The repository of the roots the PRs change.
 pub const PLATFORM: &str = "demo/hello";
 
+/// The config's `expiry_interval`, which `serve`'s background loop waits
+/// out between passes: no call's timeout is as long.
+pub const INTERVAL: std::time::Duration = std::time::Duration::from_mins(7);
+
 /// The roots: three in [`PLATFORM`], one on the second installation.
 const ROOTS: &str = "roots:
   - {name: app, repo: demo/hello, path: roots/app, depends_on: [network]}
@@ -61,12 +65,11 @@ pub struct Seen {
     pub token: String,
 }
 
-/// A branch of [`PLATFORM`] for a PR: its name, whether it derives from
-/// `main` as loaded (its merge base; else its files are `main`'s now and
-/// its own, and the PR's files follow `main`), and the files it changes.
+/// A branch of [`PLATFORM`] for a PR: its name, the branch it derives from
+/// (`main`, or another of these listed before it) and the files it changes.
 pub struct Branch<'a> {
     pub name: &'a str,
-    pub derived: bool,
+    pub base: &'a str,
     pub files: &'a [(&'a str, &'a str)],
 }
 
@@ -154,11 +157,8 @@ impl RootsWorld {
             layout(dir.path(), repo, "main", &[("README.md", "no root\n")]);
         }
         for branch in branches {
-            if branch.derived {
-                layout(dir.path(), PLATFORM, branch.name, &[(".base", "main\n")]);
-            } else {
-                layout(dir.path(), PLATFORM, branch.name, &MAIN);
-            }
+            let base = format!("{}\n", branch.base);
+            layout(dir.path(), PLATFORM, branch.name, &[(".base", &base)]);
             layout(dir.path(), PLATFORM, branch.name, branch.files);
         }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -167,7 +167,9 @@ impl RootsWorld {
         let gate = Arc::<Gate>::default();
         let extra = Extra {
             config: Some(Box::new(|text: String| {
+                let interval = format!("expiry_interval: {}m", INTERVAL.as_secs() / 60);
                 let text = text
+                    .replace("expiry_interval: 30s", &interval)
                     .replace("allow: [demo-agent,", "allow: [demo-agent, demo-approver,")
                     .replace(
                         "repos: [demo/infra,",
@@ -368,6 +370,27 @@ impl RootsWorld {
         assert_eq!(status, StatusCode::OK, "{pushed}");
         assert_eq!(self.handled().await, StatusCode::ACCEPTED);
         pushed["sha"].as_str().unwrap().to_owned()
+    }
+
+    /// Fast-forwards `branch` of [`PLATFORM`] to the commit of `to`, which
+    /// derives from it, delivering nothing: its new SHA.
+    pub async fn forward(&self, branch: &str, to: &str) -> String {
+        let path = format!("/_stand/repos/{PLATFORM}/branches/{branch}/push");
+        let (status, moved) = self.post(0, &path, &json!({ "to": to })).await;
+        assert_eq!(status, StatusCode::OK, "{moved}");
+        moved["sha"].as_str().unwrap().to_owned()
+    }
+
+    /// The parents of the commit `sha` of [`PLATFORM`], as the Git database
+    /// reads them.
+    pub async fn parents(&self, sha: &str) -> Vec<String> {
+        let path = format!("/repos/{PLATFORM}/git/commits/{sha}");
+        let (status, commit) = self.f.read(&path).await;
+        assert_eq!(status, StatusCode::OK, "{commit}");
+        let parents = commit["parents"].as_array().unwrap().iter();
+        parents
+            .map(|p| p["sha"].as_str().unwrap().to_owned())
+            .collect()
     }
 
     /// Pushes `files` to `branch` of [`PLATFORM`], delivering nothing: its

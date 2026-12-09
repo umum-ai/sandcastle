@@ -18,7 +18,7 @@ const AGENT: usize = 0;
 /// A branch changing the root `app`.
 pub(super) const APP: Branch = Branch {
     name: "change-app",
-    derived: true,
+    base: "main",
     files: &[("roots/app/main.tf", "# app, changed\n")],
 };
 
