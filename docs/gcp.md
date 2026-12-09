@@ -159,11 +159,9 @@ dead; launched start 2`) and starts the seq again, its launcher minting a
 new token; a crash of the last of the three starts fails the seq, as any
 crash does. On the stand, the fake GitHub revokes a token by its id
 (`POST /_stand/tokens/{id}/revoke`) or, armed beforehand (`POST
-/_stand/tokens/revoke-next`), the next execution's token minted (one
-limited to repositories, asking `contents: read` alone), as it is issued:
-never a token of `serve`'s own uses, which are restricted too; a walk arms
-it before
-the command whose execution it means to crash.
+/_stand/tokens/revoke-next`), the next execution's token as it is issued
+(limited to repositories, `contents: read` alone; never one of `serve`'s
+own), armed before the command whose execution it means to crash.
 
 ## Builds, state and remnants
 
