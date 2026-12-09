@@ -5,7 +5,7 @@
 //! entry is the claim of a miss until its build ends, then the artifact it
 //! built, or the failure that leaves the key free for the next claim.
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -78,13 +78,18 @@ pub enum Entry {
     /// it, or it is gone), the digest of its asset bundle (removed, and
     /// named, through its sweep record), none when it made nothing.
     /// `image`: the ID of the image whose tag `gone` is, deleted after its
-    /// untag ([`crate::providers::Images::delete`]).
+    /// untag ([`crate::providers::Images::delete`]). `since`: when a pass
+    /// found a dead local execution's attempt had made nothing; what its
+    /// tool issued may land still, so passes ask again until one interval
+    /// past it.
     Removing {
         attempt: String,
         output: Output,
         gone: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         image: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<Duration>,
     },
 }
 

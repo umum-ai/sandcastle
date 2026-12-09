@@ -59,6 +59,7 @@ use image::ImageSweep;
 
 mod holds;
 mod image;
+mod removal;
 mod sweeper;
 
 pub const SWEEP: &str = "sweep/";

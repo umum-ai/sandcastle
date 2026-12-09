@@ -35,7 +35,9 @@ pub struct Built {
 /// ID; a greeting in `ids` gives the ID named there instead, so two keys can
 /// give one ID. The image answers with the context's `greeting.txt`, and is
 /// loaded into the Docker double when the build finishes, tagged with its
-/// attempt and labelled with the instance. Each attempt is recorded under its
+/// attempt and labelled with the instance (a load held at the gate `load`
+/// lands when released, also once its caller is gone, as the daemon
+/// finishes a `docker load` buildx handed it). Each attempt is recorded under its
 /// tag: running from its submission, finished with its digest and output,
 /// absent once it failed. A local build (the default) dies with its
 /// execution: an attempt whose caller is gone mid-build is absent. With
@@ -97,12 +99,27 @@ impl FakeBuilder {
     }
 
     pub fn finished(&self, built: &Built) -> String {
-        let output = Self::output(built);
+        self.loader(built)();
+        self.ended(built)
+    }
+
+    /// The load of `built`'s image into the Docker double, tagged with its
+    /// attempt and labelled with the instance.
+    fn loader(&self, built: &Built) -> impl FnOnce() + Send + 'static {
+        let (docker, instance) = (self.docker.clone(), self.instance.clone());
         let tag = self.tag(&built.request.attempt);
-        let docker = &self.docker;
-        docker.build(&built.digest, &built.greeting, &tag, &self.instance);
-        // the image runs by its reference too, as a registry serves it
-        docker.load(&self.reference(&built.digest), &built.greeting);
+        let reference = self.reference(&built.digest);
+        let (digest, greeting) = (built.digest.clone(), built.greeting.clone());
+        move || {
+            docker.build(&digest, &greeting, &tag, &instance);
+            // the image runs by its reference too, as a registry serves it
+            docker.load(&reference, &greeting);
+        }
+    }
+
+    /// Records `built`'s attempt finished: its output.
+    fn ended(&self, built: &Built) -> String {
+        let output = Self::output(built);
         self.attempts.lock().unwrap().insert(
             built.request.attempt.clone(),
             Attempt::Finished {
@@ -204,7 +221,21 @@ impl Builder for FakeBuilder {
             }
             return Ok((dest.display().to_string(), log));
         }
-        let output = self.finished(&built);
+        // `--load` hands the image to the daemon, which loads and tags it
+        // also once buildx is gone: a load held at the gate `load` lands
+        // when released, its execution alive or not
+        let key = ("load".to_owned(), staging.clone());
+        let output = if self.gates.holds.lock().unwrap().contains_key(&key) {
+            let (gates, load) = (self.gates.clone(), self.loader(&built));
+            tokio::spawn(async move {
+                gates.pass("load", &staging).await;
+                load();
+            })
+            .await?;
+            self.ended(&built)
+        } else {
+            self.finished(&built)
+        };
         Ok((built.digest, self.log(output)))
     }
 

@@ -47,13 +47,40 @@ impl Registry for FakeRegistry {
         if matches!(error, Some(PushError::Interrupted)) {
             return failed("connection reset by peer");
         }
-        self.store_data(&digest, manifest.len());
-        self.change(inc, |r| {
-            r.manifests.insert(digest.clone(), [layer, config]);
-            r.tags.insert(tag.into(), digest.clone());
-        });
+        let Ok(wait) = self.wait(Call::Push) else {
+            return failed("500 Internal Server Error");
+        };
         self.pushes.lock().unwrap().push(tag.into());
-        self.log.lock().unwrap().push(format!("pushed {digest}"));
+        let (repos, stored, log) = (self.repos.clone(), self.stored.clone(), self.log.clone());
+        let (trapped, inc, tag, put) = (
+            self.trapped.clone(),
+            inc.to_owned(),
+            tag.to_owned(),
+            digest.clone(),
+        );
+        let held = wait.is_some();
+        let land = async move {
+            if let Some(wait) = wait {
+                trapped.notify_one();
+                wait.await;
+            }
+            stored
+                .lock()
+                .unwrap()
+                .insert(put.clone(), manifest.len() as u64);
+            let mut repos = repos.lock().unwrap();
+            let repo = repos.entry(inc).or_default();
+            repo.manifests.insert(put.clone(), [layer, config]);
+            repo.tags.insert(tag, put.clone());
+            drop(repos);
+            log.lock().unwrap().push(format!("pushed {put}"));
+        };
+        // a held put lands also once its sender is gone; else at once
+        if held {
+            tokio::spawn(land).await?;
+        } else {
+            land.await;
+        }
         tokio::task::yield_now().await;
         if matches!(error, Some(PushError::Lost)) {
             return failed("connection closed before message completed");

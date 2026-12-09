@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use sandcastle_core::{
     config::Output as Kind,
     process::{Cmd, Launcher, Output, ToolFailed},
-    providers::{Attempt, BuildLog, BuildRequest, Builder},
+    providers::{BuildLog, BuildRequest, Builder},
 };
 
 use sandcastle_core::providers::Secrets;
@@ -23,8 +23,8 @@ use super::FakeBuilder;
 /// The launcher of the local `Buildx`: `buildx build` builds on
 /// [`FakeBuilder`] what its arguments ask (its context, Dockerfile, target,
 /// build arguments, output and attempt) and writes the image's ID to its
-/// `--iidfile`; `docker image inspect` answers the ID of a finished
-/// attempt's tag, else `No such image`; `buildx version` the double's
+/// `--iidfile`; `docker image inspect` answers the ID of the image the
+/// Docker double holds under the tag, else `No such image`; `buildx version` the double's
 /// version. Every command is recorded with its environment. With `prints`,
 /// a build prints each value of its environment into its output, as a
 /// careless `RUN` that echoes a mounted secret does.
@@ -151,10 +151,10 @@ impl Launcher for BuildxCli {
         match args[..] {
             ["version"] => Ok(ran(0, self.fake.version().await? + "\n")),
             ["image", "inspect", "--format", "{{.Id}}", tag] => {
-                let attempt = tag.rsplit(':').next().unwrap();
-                match self.fake.find(attempt).await? {
-                    Attempt::Finished { digest, .. } => Ok(ran(0, digest + "\n")),
-                    _ => Ok(Output {
+                let images = self.fake.docker.image_ls(&self.fake.instance);
+                match images.into_iter().find(|i| i.tags.iter().any(|t| t == tag)) {
+                    Some(image) => Ok(ran(0, image.id + "\n")),
+                    None => Ok(Output {
                         code: Some(1),
                         stdout: String::new(),
                         stderr: format!("Error response from daemon: No such image: {tag}\n"),

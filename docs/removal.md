@@ -148,7 +148,13 @@ attempt's outcome and removal are settled, since a push or build can land
 before its hold: an attempt the `Builder` reports running keeps its entry
 until a later pass sees it end and removes its tag, and so does a claim whose
 execution lives, since a local build runs until its execution ends and the
-local builder cannot tell a running attempt from an absent one; a failed
+local builder cannot tell a running attempt from an absent one; a dead local
+execution's claim whose attempt made nothing yet is rewritten with the time
+of that pass (`since`) and asked again by every pass until one interval past
+it, since what its tool handed on before it died (the image to the daemon's
+`docker load`, an asset's manifest put to the registry) can land later: what
+lands within that interval is removed as a claim's, and its blobs wait while
+any claim of the incarnation stays; what lands later is left; a failed
 attempt's tag too, as a claim's, since a local build can fail after it
 loaded and tagged its image, its ID not written once a destroy removed the
 run's directory), its asset artifacts (manifest, tags and blobs in its

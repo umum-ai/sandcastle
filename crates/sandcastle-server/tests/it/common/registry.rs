@@ -41,7 +41,8 @@ use super::{REGISTRY, hex};
 /// digests to the caller. One call can be trapped ([`FakeRegistry::trap`]):
 /// delayed on the clock or paused, as a request sent and not yet answered (a
 /// delete lands when it is answered, also once its sender is gone), or
-/// failed.
+/// failed; a trapped push's manifest put lands when answered, also once
+/// its sender is gone.
 ///
 /// Its storage keeps each digest's data (blob or manifest, with its bytes)
 /// apart from the links: an upload or a manifest put stores the data, a
@@ -145,6 +146,8 @@ pub enum PushError {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Call {
+    /// A push's manifest put, after its blobs.
+    Push,
     Delete,
     DeleteBlob,
     Contains,
