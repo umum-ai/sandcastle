@@ -164,7 +164,11 @@ writes the reclamation's counter on the blob record; a later pass that reads
 a higher counter and no hold ([reclaim](reclaim.md#the-run-and-its-hold))
 unlinks the blobs again and asks the tag once more: a tag found then is
 removed as the claim's, an absent one is final, and the claim goes before
-the blob record. A registry stopped by hand raises no counter, bytes another
+the blob record; before that record goes, every manifest it names is deleted
+by digest (an absent one answers 404), since the registry writes a
+manifest's revision and its repository link before its tag, and a stop
+between the two leaves the manifest linked untagged, where the claim found
+nothing: owed with the blobs, its bytes make the next collection due. A registry stopped by hand raises no counter, bytes another
 repository links make no collection due, and with no
 `cloud.local.registry_container` nothing is reclaimed: such a claim and its
 blob record stay, one tag lookup a pass, until its put lands or a collection

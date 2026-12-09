@@ -59,26 +59,47 @@ impl Registry for FakeRegistry {
             tag.to_owned(),
             digest.clone(),
         );
-        let held = wait.is_some();
+        let Ok(tag_wait) = self.wait(Call::Tag) else {
+            return failed("500 Internal Server Error");
+        };
+        let held = wait.is_some() || tag_wait.is_some();
         let land = async move {
+            // held once validated: a stop of the registry cuts it
+            let sent = *stops.lock().unwrap();
+            let cut = || {
+                let cut = *stops.lock().unwrap() != sent;
+                if cut {
+                    log.lock().unwrap().push(format!("cut {put}"));
+                }
+                cut
+            };
             if let Some(wait) = wait {
-                // held once validated: a stop of the registry cuts it
-                let sent = *stops.lock().unwrap();
                 trapped.notify_one();
                 wait.await;
-                if *stops.lock().unwrap() != sent {
-                    log.lock().unwrap().push(format!("cut {put}"));
+                if cut() {
+                    return false;
+                }
+            }
+            // the revision and its link, then the tag
+            let len = manifest.len() as u64;
+            stored.lock().unwrap().insert(put.clone(), len);
+            let revision = (put.clone(), [layer, config]);
+            repos
+                .lock()
+                .unwrap()
+                .entry(inc.clone())
+                .or_default()
+                .manifests
+                .extend([revision]);
+            if let Some(wait) = tag_wait {
+                trapped.notify_one();
+                wait.await;
+                if cut() {
                     return false;
                 }
             }
             let mut repos = repos.lock().unwrap();
-            let repo = repos.entry(inc).or_default();
-            stored
-                .lock()
-                .unwrap()
-                .insert(put.clone(), manifest.len() as u64);
-            repo.manifests.insert(put.clone(), [layer, config]);
-            repo.tags.insert(tag, put.clone());
+            repos.entry(inc).or_default().tags.insert(tag, put.clone());
             drop(repos);
             log.lock().unwrap().push(format!("pushed {put}"));
             true

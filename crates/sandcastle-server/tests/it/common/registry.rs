@@ -45,7 +45,10 @@ use super::{REGISTRY, hex};
 /// when it was trapped, as the registry checks them before it writes, and
 /// lands when answered, also once its sender is gone, whatever its
 /// repository links by then, unless a stop came first: a stop cuts it,
-/// nothing stored (`cut <digest>` in the log).
+/// nothing stored (`cut <digest>` in the log). A trapped tag write
+/// ([`Call::Tag`]) comes after the manifest's data and revision were
+/// stored: a stop before it is answered cuts the tag alone, the revision
+/// left linked untagged.
 ///
 /// Its storage keeps each digest's data (blob or manifest, with its bytes)
 /// apart from the links: an upload or a manifest put stores the data, a
@@ -152,6 +155,9 @@ pub enum PushError {
 pub enum Call {
     /// A push's manifest put, after its blobs.
     Push,
+    /// A push's tag write, after its manifest's revision and its link (as
+    /// `registry:3` writes them): a stop then cuts the tag alone.
+    Tag,
     Delete,
     DeleteBlob,
     Contains,

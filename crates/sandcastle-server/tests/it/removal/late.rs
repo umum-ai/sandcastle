@@ -30,10 +30,11 @@ fn stops(h: &Harness) -> usize {
 
 /// `aa`, building `svc` alone with the local `Buildx`, its execution dead
 /// once its build handed what it made on (the image to the daemon's load,
-/// or the asset's manifest put to the registry), which lands later; the
+/// or the asset's manifest put to the registry, held at `held`: before its
+/// revision or between its revision and its tag), which lands later; the
 /// staging destroyed, a removal pass while nothing is tagged yet; then the
 /// publication lands, and the passes after it.
-async fn late(svc: &str) {
+async fn late(svc: &str, held: Call) {
     let h = Harness::with_buildx("test", &only(svc));
     h.create("aa", json!({})).await.unwrap();
     let image = svc == "hello";
@@ -41,7 +42,7 @@ async fn late(svc: &str) {
         (h.gates.hold("load", "aa"), &h.gates.entered)
     } else {
         let (release, wait) = tokio::sync::oneshot::channel();
-        *h.registry.trap.lock().unwrap() = Some((Call::Push, Trap::Pause(wait)));
+        *h.registry.trap.lock().unwrap() = Some((held, Trap::Pause(wait)));
         (release, &*h.registry.trapped)
     };
     let (live, run) = h.spawn_run("aa", 1);
@@ -64,9 +65,10 @@ async fn late(svc: &str) {
     assert!(!published(), "nothing published yet");
     assert_eq!(keys(&h, "aa-1"), [] as [String; 0], "the claim went");
     if !image {
-        assert_eq!(
-            stops(&h),
-            1,
+        // a revision cut from its tag goes with the claim: its own
+        // collection may stop the registry once more
+        assert!(
+            stops(&h) >= 1,
             "the freed bytes' collection stopped the registry"
         );
     }
@@ -90,6 +92,8 @@ async fn late(svc: &str) {
     assert!(repo.manifests.is_empty(), "{repo:?}");
     assert!(repo.tags.is_empty(), "{repo:?}");
     assert!(repo.blobs.is_empty(), "{repo:?}");
+    let stored = h.registry.stored.lock().unwrap().clone();
+    assert!(stored.is_empty(), "the stored bytes freed: {stored:?}");
     assert_eq!(keys(&h, "aa-1"), [] as [String; 0]);
 }
 
@@ -115,12 +119,21 @@ async fn removal_late_local_build_that_never_lands_goes_with_the_pass_that_finds
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn removal_late_local_build_of_an_image_leaves_no_image_tag_or_entry() {
-    late("hello").await;
+    late("hello", Call::Push).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn removal_late_local_build_of_an_asset_leaves_no_artifact_tag_or_entry() {
-    late("site").await;
+    late("site", Call::Push).await;
+}
+
+/// The stop cuts the put between its manifest's revision and its tag: the
+/// revision, linked untagged, keeps the manifest's bytes from the first
+/// collection; the pass that retires the claim deletes it by its recorded
+/// digest, and the collection that makes due frees them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removal_late_local_build_of_an_asset_cut_after_its_revision_leaves_no_manifest() {
+    late("site", Call::Tag).await;
 }
 
 /// `aa`'s asset push, validated by the registry and not yet written when

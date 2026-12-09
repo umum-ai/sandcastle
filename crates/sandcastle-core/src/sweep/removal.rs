@@ -30,8 +30,10 @@ impl Sweeper<'_> {
     /// stays, asked every pass, with the blob record, which the first such
     /// pass marks with the reclamation's counter (its digests owed), until a
     /// run raised it and cleared its hold: the registry stopped since, so
-    /// no put it accepted can land, and the claim is asked once more; and
-    /// the blob record last. Each delete of a key is conditional on the
+    /// no put it accepted can land, and the claim is asked once more, and
+    /// every manifest the fenced record names is deleted by digest (a stop
+    /// between a put's revision and its tag leaves it untagged); and the
+    /// blob record last. Each delete of a key is conditional on the
     /// generation read: of passes that overlap, the one that wins writes the
     /// line.
     pub(super) async fn remove(&self, of: &Of<'_>, done: &mut Vec<String>) -> anyhow::Result<()> {
@@ -117,6 +119,24 @@ impl Sweeper<'_> {
         let Some((generation, blobs)) = blobs else {
             return Ok(());
         };
+        // a dead push's put that the stop after the fence cut between its
+        // revision and its tag leaves the manifest linked untagged, where
+        // its claim found nothing: each manifest recorded is deleted by
+        // digest (404 once gone), so that the collection its owing makes due
+        // frees it (a live execution's cut push is repeated whole, tag too)
+        let fenced = blobs.fenced.iter().flat_map(|_| &blobs.manifests);
+        for digest in fenced {
+            let reference = self.registry.reference(inc, digest);
+            match answered(self.clock, self.registry.delete(inc, digest)).await {
+                Some(Ok(())) => {}
+                Some(Err(e)) => anyhow::bail!("{e:#}; a later pass tries again"),
+                None => anyhow::bail!(
+                    "deleting the manifest {reference}: the registry gave no answer within {}s; \
+                     a later pass tries again",
+                    REGISTRY_ANSWER.as_secs()
+                ),
+            }
+        }
         let owed = blobs.digests.iter().chain(&blobs.manifests);
         reclaim::owe(store, inc, owed.cloned().collect())?;
         if delete(store, &blobs_key(inc), generation)? {
