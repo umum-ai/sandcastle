@@ -42,12 +42,13 @@ async fn a_merged_pr_whose_head_branch_was_deleted_keeps_its_last_head_by_sha() 
         files["greeting.txt"].1,
         "hello from merged pull request 11, its branch deleted\n"
     );
-    // closed PRs are listed with it; its page shows the branch gone
+    // closed PRs are listed with it; its page shows the branch gone and
+    // the PR merged
     let (_, closed) = json_of(&app, "/repos/demo/hello/pulls?state=closed").await;
     assert!(closed.as_array().unwrap().iter().any(|p| p["number"] == 11));
     let (_, page) = get_from(app, "/demo/hello/pull/11").await;
     let page = String::from_utf8(page).unwrap();
-    assert!(page.contains("head pr-deleted (deleted), closed"), "{page}");
+    assert!(page.contains("head pr-deleted (deleted), merged"), "{page}");
 }
 
 #[tokio::test]

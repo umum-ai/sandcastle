@@ -12,7 +12,10 @@ use super::*;
 
 use tokio::task::JoinHandle;
 
-use applying::{applied, applies, apply_by_comment, nothing_applied, planned, rest_apply};
+use applying::{
+    applied, applies, apply_by_comment, apply_start, nothing_applied, planned, rest_apply,
+    run_apply,
+};
 use planning::{APPROVER, NET_DNS};
 
 /// An apply of `set` on PR `n` by comment and over REST is refused
@@ -68,17 +71,20 @@ async fn apply_of_set_voided_by_moved_base_refused() {
     assert!(!body.contains("Plan set `"), "{body}");
     refused_void(&mut w, n, &set, &plans).await;
 
-    // moved once every root is applied: found all the same
+    // moved once every root is applied, before the pass that publishes it:
+    // found all the same, the applied roots `applied_unmerged`
     let mut w = RootsWorld::new(&[NET_DNS], false).await;
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     let old = w.id(n);
-    let body = applied(&mut w, n, &set, &plans).await;
-    assert!(body.contains("Every selected root is applied"), "{body}");
+    apply_by_comment(&mut w, APPROVER, n, &set).await;
+    w.pass().await;
+    assert!(run_apply(&w, &apply_start(&w, &set), &plans).await);
     move_base(&w).await;
     w.pass().await;
     let new = w.id(n);
     assert_ne!(new, old);
     assert_eq!(w.record(n).void_sets, std::slice::from_ref(&set));
+    assert_eq!(w.record(n).unmerged.len(), 2);
     let body = w.reply(n).await;
     assert!(body.contains(&format!("~~`{set}`~~")), "{body}");
     assert!(

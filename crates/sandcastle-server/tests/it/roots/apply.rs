@@ -107,7 +107,7 @@ async fn apply_by_comment_applies_saved_plans() {
         assert!(!full.contains(other), "{full}");
     }
     assert!(body.contains("Every selected root is applied"), "{body}");
-    assert!(body.contains("is not moved yet"), "{body}");
+    assert!(body.contains("the pull request is merged"), "{body}");
 }
 
 #[tokio::test]
