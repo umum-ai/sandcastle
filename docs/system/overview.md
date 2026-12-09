@@ -124,8 +124,7 @@ stagings.
   `roots`: a directory of a listed repository, the include patterns of its
   code and the roots it follows (`depends_on`) (PRD §14).
 - **root run**: an execution that plans or applies a PR's roots on its merge
-  commit with the config's IaC binary, reading GitHub with a read-only token
-  only (PRD §14).
+  commit (PRD §14).
 - **root approval**: an approver's approval of a PR's selected roots, its id
   bound to the PR's head and base (PRD §14).
 - **seq**: the number of an admitted command of a staging; the latest admitted
@@ -152,7 +151,5 @@ stagings.
 - **`unlock`**: an approver's release of a lock on a staging's IaC state
   ([rest](../rest.md)).
 - **write token**: the installation token with contents write on the roots'
-  repositories that makes a merge commit and advances a base branch, minted
-  only by `serve` and `sandcastle reconcile`, never given to an execution
-  (PRD §14).
+  repositories (PRD §14).
 - **watermark**: the journal's mark of its newest admitted command.
