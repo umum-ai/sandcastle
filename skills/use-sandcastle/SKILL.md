@@ -135,8 +135,10 @@ every staging using that content.
 
 Long-lived roots are not operated over MCP: no MCP tool approves, plans or
 applies them. A human approver approves a PR's roots by comment on the PR
-(`sandcastle approve <id>`), over REST or with the CLI. Read the PR's roots
-reply for the id and the state, and ask a human; never approve yourself.
+(`sandcastle approve <id>`), over REST or with the CLI, and applies a plan
+set the reply shows the same way (`sandcastle apply <plan-set-id>`). Read the
+PR's roots reply for the ids and the state, and ask a human; never approve or
+apply yourself.
 
 ### `needs_attention`
 

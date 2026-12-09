@@ -4,7 +4,8 @@ Commands by comment (PRD §6.5, §11.2 for comments, §7.5 for publishing
 replies): a person with write access to a repository runs `sandcastle create
 [name] [svc=ref …]`, `sandcastle destroy [name]`, `sandcastle status [name]`
 or `sandcastle list`, and an approver `sandcastle approve <id>`, `sandcastle
-approve-config <id>` or `sandcastle unlock <name> <lock-id>`, from a comment
+approve-config <id>`, `sandcastle apply <plan-set-id>` or `sandcastle unlock
+<name> <lock-id>`, from a comment
 on one of its issues or pull requests,
 and Sandcastle answers with one reply comment in that issue or pull
 request; the reply of a `create` or `destroy` is edited in place until it
@@ -90,7 +91,7 @@ order; any other is ignored (answered 204), nothing recorded and no reply:
    as GitHub gives it): the command's `issued_at`
    ([below](#the-newest-command-wins));
 6. the author is in the current config's `allow`, or, for `approve`,
-   `approve-config` and `unlock` (the first word after `sandcastle`), is an
+   `approve-config`, `apply` and `unlock` (the first word after `sandcastle`), is an
    approver ([trust](trust.md#approvers)): an approver needs no `allow`, as
    over REST;
 7. the author may write to the repository of the issue or pull request:
@@ -145,8 +146,8 @@ the body's first line counts; its words after `sandcastle`:
   [from the basis](#composition-from-a-basis): a linked pull request, a
   pull request basis's head branch, else the default branch.
 - `destroy [name]`: the core's destroy, the name as for `create`.
-- `approve <id>`, `approve-config <id>`, `unlock <name> <lock-id>`: the
-  core's operations of those names, with REST's rules and answers
+- `approve <id>`, `approve-config <id>`, `apply <plan-set-id>`,
+  `unlock <name> <lock-id>`: the core's operations of those names, with REST's rules and answers
   ([below](#approvals-and-unlock-by-comment)); another number of words is
   answered with what is wrong (`sandcastle approve` takes one id, not 2),
   nothing run.
@@ -424,6 +425,14 @@ between the claim and the recorded answer (the points `after-reply-record`,
 command may not have run, that its effect should be checked (`sandcastle
 config`, `get` or `sandcastle status <name>`) and that it can be repeated
 by a new comment.
+
+`sandcastle apply <plan-set-id>` applies a plan set of a PR's roots
+([roots](roots.md#apply)) and is taken only on that PR: on an issue or
+another PR it is refused `wrong_basis`, of an id no PR shows
+`unknown_plan_set`, of a void set `void_plan_set`, of one with a failed plan
+`nothing_to_apply`, of one already started `plan_set_applied`, each in the
+command's reply, changing nothing. The reply shows the answer `{id, basis,
+roots, by}`; the PR's roots reply shows the apply as a pass publishes it.
 
 On the stand: [demo/comments.md](../demo/comments.md#approvals-by-comment-on-the-stand).
 

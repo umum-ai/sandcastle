@@ -86,6 +86,7 @@ writes](github.md#what-sandcastle-reads-and-writes)):
 | the write token: a PR's merge commit ([roots](roots.md#the-write-token)) | `contents: write` alone | the roots' repositories on the PR's installation | `serve`, `sandcastle reconcile` only, in their pass |
 | an execution's reads (below) | `contents: read` | the config's repositories | the process that launches the execution, or the execution as the App |
 | a root run's reads: its checkout of the merge commit ([roots](roots.md#the-root-run)) | `contents: read` | the PR's repository alone, on its installation | `serve`, `sandcastle reconcile`, in the pass that starts the run; given to the run, which holds no key |
+| an apply run's reads: its checkout of the merge commit ([roots](roots.md#the-apply-run)) | `contents: read` | the PR's repository alone, on its installation | `serve`, `sandcastle reconcile`, in the pass that starts the run; given to the run, which holds no key |
 
 `metadata: read`, which GitHub gives every installation token, is not
 asked. The write token is never given to an execution: an execution's

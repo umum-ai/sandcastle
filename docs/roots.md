@@ -5,9 +5,10 @@ adopter's long-lived infrastructure roots. This document holds what is
 built: the config's `roots`, the selection of a pull request's roots from
 the paths it changes, the PR's record and its approval id, an approver's
 approval of that id, the merge commit Sandcastle makes of the approved PR
-with its write token, the root run that plans the approved roots on that
-merge commit and saves their plans as a plan set, and the reply on the PR.
-Nothing is applied yet, and nothing merges: `apply` and the merge are the
+with its write token, the root runs that plan the approved roots on that
+merge commit and save their plans as plan sets, an approver's apply of a
+plan set by an apply run, and the reply on the PR. Nothing merges: the
+merge, and what follows a failed or an interrupted apply, are the
 milestone's later parts ([roadmap](roadmap.md)).
 
 ## The config's roots
@@ -111,7 +112,8 @@ the list was cut, the selected roots' definitions as the config in effect
 gave them at that selection (`name`, `repo`, `path`, `include`,
 `depends_on`: an approval plans these, whatever a config approved later
 says), whether the head is a fork's, the approval id, the
-ids made void, and whether a selection of it ever selected a root. It is
+ids made void, the plan sets a new selection made void (`void_sets`), and
+whether a selection of it ever selected a root. It is
 written for each new head of a PR of a repository with roots,
 conditionally on the generation read, also for a head that selects no
 root: a newer head's write, whatever it selects, makes an older head's
@@ -127,8 +129,9 @@ id void: the record keeps it among the void ids and holds the new head's
 selection and id; so does a base moved under an approved id, found by a
 pass ([below](#the-merge-commit)). The record also holds the approval of
 its current id once given: the id, the approver, when, and then the merge
-commit made or that the PR cannot be merged, and then the plan set of its
-root run ([below](#the-plan-set)).
+commit made or that the PR cannot be merged, and then its plan sets
+(`sets`), in the order published, each with its apply once an approver
+applied it ([below](#the-plan-set)).
 
 A fork's PR (its head in another repository, or in none) that selects a
 root is refused `fork_pr`, as commands by comment on fork PRs are
@@ -163,8 +166,8 @@ Otherwise the approval is recorded on the PR's record (conditionally on
 the generation read; an approval already recorded answers the same again,
 nothing new), the PR's roots reply is edited to show it, and `serve`'s
 background loop, waiting, runs a pass at once, which makes the merge
-commit and starts the root run ([below](#the-root-run)). The answer names the
-id, the PR, the head, the base branch and its commit, the roots and the
+commit and starts the first root run ([below](#the-root-run)). The answer
+names the id, the PR, the head, the base branch and its commit, the roots and the
 approver.
 
 ## The write token
@@ -224,31 +227,35 @@ nothing.
 ## The root run
 
 Each pass of `serve` or `sandcastle reconcile`, after the merge commits,
-takes every PR whose current id is approved, has its merge commit and no
-plan set, and claims the approval's one root run: the record
-`root-runs/<approval id>` in the Store, written only when absent, so a
-second pass, concurrent or later, claims none and starts none (the pass
-that made the merge commit usually claims it at once). The record is the
-run's journal and lease: the PR, the approval, the head, the base and its
-commit, the merge commit, the roots it plans and those that wait, the
-claimer's process and the launch key of its one start, then the execution
-that took it, then the plan set it saved. A root run that dies is not
-replaced: its record stays claimed (a later milestone plans again).
+takes every PR whose current id is approved and has its merge commit, and
+claims the root run of each plan set that is due and has none: the record
+`root-runs/<set id>` in the Store, written only when absent, so a second
+pass, concurrent or later, claims none and starts none (the pass that made
+the merge commit usually claims the first at once). The record is the run's
+journal and lease: the PR, the approval, the head, the base and its commit,
+the merge commit, the roots it plans, the claimer's process and the launch
+key of its one start, then the execution that took it, then the plan set it
+saved. A root run that dies is not replaced: its record stays claimed (a
+later milestone plans again).
 
-It plans each selected root none of whose upstream roots in the selection
-waits for its apply. Nothing selected is applied yet, so a root whose
-`depends_on` names another selected root waits: with A and B following A
-both selected, the approval plans A alone and B waits for A's apply.
+A plan set is the plans of some of the selected roots on the one merge
+commit, and has its own id: the first 16 hex of SHA-256 over `plan-set`, the
+approval id, the merge commit and the set's root names. The first set of an
+approval holds every selected root that follows no other selected root
+(`depends_on`); each selected root that follows one is planned in a set of
+its own, one root to a set, once its upstream roots are applied ([dependent
+sets](#dependent-sets)). With A and B following A both selected, the
+approval first plans A alone.
 
 Before it claims, the pass mints the run's token: an installation token of
 the PR's repository's installation asking `contents: read` alone, limited
 to that repository ([the App](app.md#the-apps-credentials)); never the
-write token. The `Executor` starts the run with it (`start_root`). On the
-local adapter the run is a process on the instance's host,
-`sandcastle root-run --settings <file> --run <approval id> --launch <key>`,
-logging to `<data>/logs/roots-<approval id>.log`, launched as `converge`
-is (its mark under `<data>/logs/launches/`), with `serve`'s environment
-less every `SANDCASTLE_*` variable of it, and its token in
+write token. The `Executor` starts the run with it (`start_root`, given the
+set's id as the run's). On the local adapter the run is a process on the
+instance's host, `sandcastle root-run --settings <file> --run <set id>
+--launch <key>`, logging to `<data>/logs/roots-<set id>.log`, launched as
+`converge` is (its mark under `<data>/logs/launches/`), with `serve`'s
+environment less every `SANDCASTLE_*` variable of it, and its token in
 `SANDCASTLE_GITHUB_TOKEN`; it reads the instance settings and the Store
 and opens nothing of the secret area: not the App's key, the webhook
 secret, the signing key or the link password. On Google Cloud an approval
@@ -260,7 +267,7 @@ reads the config in effect for its binary (as a staging's apply resolves
 it: the shipped `tofu`, a kept or a downloaded binary), checks the merge
 commit out with its token as a run checks out any commit (GitHub resolves
 the SHA to itself, then its tarball is unpacked under
-`<data>/work/roots-<approval id>/checkout`), and plans each root
+`<data>/work/roots-<set id>/checkout`), and plans each root
 ([`IacRunner::plan`](architecture.md)) in that root's directory of a fresh
 copy of the checkout under the root's own work directory, the checkout
 itself never written to: `init`, then `plan -out=<file>` with the backend
@@ -282,13 +289,16 @@ that fails fails every root of the run with that error.
 ## The plan set
 
 Each root's output is kept behind a link to full output
-(`/logs/roots-<approval id>/<n>/<id>`, `n` its place in the run), its
-saved plan under `plans/<plan-set id>/<root>` in the Store. The set,
-`plan-sets/<id>`, holds the approval, the merge commit, each root planned
-(its directory, whether its plan was made, the end of its output and its
-link) and each root waiting with the upstream roots it waits for; its id
-is the first 16 hex of SHA-256 over the approval id and the merge commit.
-A root whose plan fails is shown failed, and the set has nothing to apply.
+(`/logs/roots-<set id>/<n>/<id>`, `n` its place in the run), its saved
+plan under `plans/<set id>/<root>` in the Store and the dependency lock
+file `init` wrote for it beside it, under `locks/<set id>/<root>` (none
+when `init` wrote none). The set, `plan-sets/<id>`, holds the approval, the
+merge commit, each root planned (its directory, whether its plan was made,
+the end of its output and its link) and the exact identity of the binary
+that made the plans (the binary, its version and checksum, as
+`Binaries::exact` pins one for bundles), so that the apply finds that
+binary again and no other. A root whose plan fails is shown failed, and the
+set has nothing to apply.
 
 The run saves the set and names it on its record, and ends there: it
 writes nothing of the PR, and its token, which reads contents alone, cannot
@@ -304,7 +314,113 @@ set is checked against the live head again each time it is posted or
 edited: an edit GitHub refused after the set was put on the record is
 written by a later pass only while the PR's head is still the record's, so
 a push between the two passes, its delivery not come yet, shows no plan
-of the old head.
+of the old head. What a pass publishes of an apply (below) is put on the
+PR's record by the same rule.
+
+## Apply
+
+An approver applies a plan set the PR's reply shows with the one verb of
+applies: `sandcastle apply <plan-set-id>` by comment on the PR
+([github](github.md#approvals-and-unlock-by-comment)), `POST
+/v1/plan-sets/{id}/apply` over REST ([rest](rest.md), behind the guard of
+approvals: any live token of the instance, an approver's too) and
+`sandcastle apply <id>` with the CLI ([cli](cli.md)). An approver needs no
+`allow` for it. MCP has no tool that applies: an agent asks a human.
+
+Refused, changing nothing (the code of each in REST's table):
+
+- `not_approver`: an account outside `SANDCASTLE_APPROVERS`;
+- `unknown_plan_set`: an id no PR shows (404); on Google Cloud no set
+  exists, so every id there;
+- `void_plan_set`: a set of an approval a push, or a moved base, made void;
+- `wrong_basis`: a comment on another issue or PR than the set's own;
+- `nothing_to_apply`: a set with a failed plan;
+- `plan_set_applied`: a set whose apply run was claimed: applying, applied,
+  failed or interrupted;
+- `fork_pr`: a comment on a fork's PR, as every command there.
+
+Otherwise the admission is one write of `root-applies/<set id>`
+(`roots/apply.rs`), only when absent: the only authority for the apply. A
+retry before a pass claimed its run answers the same admission again. The
+admission writes nothing of the PR: its record and its reply are derived
+from the apply's record by a pass, which publishes it like a plan set. The
+answer is `{id, basis, roots, by}`: the set, the PR, the roots in
+`depends_on` order and the approver. `serve`'s background loop runs a pass
+at once after an admission.
+
+## The live revision
+
+Before a pass claims an apply run, before it starts the plan of a
+dependent root, and on every pass while the PR's sets wait for their apply
+(some selected root is not applied), it reads the PR's live head, base
+branch and base commit (`roots/start.rs`):
+
+- a head other than the recorded one starts nothing: its delivery voids
+  the id;
+- a moved base takes the selection again on the new base, as before the
+  merge commit: the old id and all its sets go void (the PR's record keeps
+  their ids as `void_sets`), and the reply shows the new id and the void
+  sets struck through. Whether an applied outcome is kept across the move
+  is not built yet;
+- the PR's record is read again, and nothing is started if it was written
+  since.
+
+## The apply run
+
+A pass claims the set's one apply run by a write of the apply record
+conditional on the generation read, setting the launcher and the launch
+key, mints the token of a root run (an installation token asking
+`contents: read` on the PR's repository alone; never the write token, never
+the App's key) and starts the run through the `Executor`'s `start_apply`,
+then records the execution it started. On the local adapter it is
+`sandcastle root-apply --settings <file> --run <set id> --launch <key>`,
+launched as a root run is (the same filtered environment, its token in
+`SANDCASTLE_GITHUB_TOKEN`), logging to
+`<data>/logs/roots-apply-<set id>.log`.
+
+The run takes its lease only while the record names its launch key and no
+execution holds it. It finds exactly the binary of the plans
+(`Binaries::exact`: the shipped one if its checksum matches, else a kept
+one, else a download, verified), checks the merge commit out with its
+token into a fresh `<data>/work/roots-apply-<set id>/checkout`, and
+applies the set's roots in `depends_on` order, each from the plan bytes and
+the lock file saved in the Store, written to files under its own work
+directory. `IacRunner::apply_plan` copies the checkout fresh, puts the
+lock file in place as `.terraform.lock.hcl` in the root's directory of
+the copy, runs `init -input=false -no-color -lockfile=readonly`, then
+`apply -input=false -no-color <plan file>`: no plan of its own, no override
+file, no `-backend-config`, `-state=`, `-lock=false` or `force-unlock`, and
+no `-auto-approve`, which a saved plan needs not; the tool's data
+directory and plugin cache go under the work directory.
+
+Each root's state is written on the apply's record before its apply begins
+(`applying`) and after it (`applied`, or `failed` with the end of its
+output and its link, `/logs/roots-apply-<set id>/<n>/<id>`). A failure does
+not stop the set's other roots. A root whose apply failed shows its
+failure and link, and nothing more runs for it in this milestone; a root
+following it waits; an apply of the same set again is refused
+`plan_set_applied`.
+
+## An interrupted apply
+
+A pass asks the `Executor` whether each claimed apply run not ended lives:
+by the execution id recorded or, when none is and the claiming process is
+dead, by `launched(<launch key>)`. A run reported dead, as `alive` reports
+an exited process and never by a timer, is ended on its record: every root
+without an outcome (`pending` or `applying`) reads `apply interrupted` and
+waits for an approver; roots already applied stay applied and are not
+applied again; no pass starts the run again. What an approver then does
+(`unlock` of a root) is a later milestone's. A test fault point,
+`between-root-applies`, stops a run after a root's outcome is written.
+
+## Dependent sets
+
+A pass plans each selected root whose selected upstream roots are all
+applied (read from the applies the sets of the PR's record show), on the
+same merge commit, in a set of its own by a new root run
+([above](#the-root-run)): one root to a dependent set. Before it starts
+that run it reads the live revision. Once every selected root is applied,
+the reply says so.
 
 ## The reply on the PR
 
@@ -329,18 +445,32 @@ selected roots, numbered in `depends_on` order; and that they wait for an
 approver's approval under the id. Once the id is approved it shows the
 approver and that Sandcastle makes the merge commit of the head onto the
 base; then the merge commit's SHA, that the base branch is not moved, and
-that the roots wait for their plan by a root run; then the plan set: its
-id and merge commit, each root planned with its directory, `planned` or
-`plan failed` and a link to the whole on a line of its own, then the end of
-its output in a fenced code block at the top level (its fence longer than
-any run of backticks in the output, so no line of a plan ends it), each root
-waiting for the apply of its upstream roots, and that the plans are saved
-under the set's id, or that it has nothing to apply and which plan failed;
-or, for an unmergeable PR, that it cannot be merged onto its base and
-nothing is planned. The excerpts are budgeted over the whole comment: past
-60,000 characters (GitHub takes 65,536), each is cut alike to its end,
-marked `[…]`, so every root keeps its status and its link; the body is
-measured as rendered, fences included, and cut again while it is over. A mergeability not computed yet is never shown as a conflict.
-The ids a push or a moved base made void are shown struck through. A PR left selecting no root is told that no root is
+that the roots wait for their plan by a root run; then each plan set, with
+its id and merge commit and, for each root of it, its directory and its
+state: `planned`, `plan failed`, `applying`, `applied`, `apply failed` or
+`apply interrupted: it waits for an approver`. A line of each root holds the
+link `[full output](...)` of its plan and, once its apply ran, `[apply
+output](...)` of its apply; the end of the plan's output follows in a
+fenced code block at the top level (its fence longer than any run of
+backticks in the output, so no line of a plan ends it), then that of the
+apply's. A set ends with one of:
+
+- "The plans are saved under the plan set `<id>`: an approver applies them
+  with `sandcastle apply <id>`.";
+- "Nothing to apply", naming the plan that failed;
+- "Applied by `<login>`.", with a note that its run was interrupted and its
+  roots without an outcome wait for an approver, when it was.
+
+Then each root waiting for the apply of its upstream roots; or, for an
+unmergeable PR, that it cannot be merged onto its base and nothing is
+planned. Once every selected root is applied: "Every selected root is
+applied. The base branch `<base>` is not moved yet." The excerpts of all
+plans and applies share one budget over the whole comment: past 60,000
+characters (GitHub takes 65,536), each is cut alike to its end, marked
+`[…]`, so every root keeps its status and its links; the body is measured
+as rendered, fences included, and cut again while it is over. A mergeability
+not computed yet is never shown as a conflict. The ids a push or a moved
+base made void, and the plan sets of an approval made void, are shown
+struck through. A PR left selecting no root is told that no root is
 selected any more, with no id. A fork's PR that selects a root shows the
 refusal `fork_pr`. A PR that never selected a root gets no comment.

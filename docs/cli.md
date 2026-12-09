@@ -14,7 +14,7 @@ commit SHA or `#N`, a pull request of the service's repository at its head
 start, so `hello=#3` needs no quotes); a fork's PR is refused `fork_pr`, a
 number of no PR `unresolved_ref`. `status` prints the ref as
 `requested: '#3'`, YAML quoting a value that starts with `#`.
-A POST with no body (`approve`, `unlock`, `approve-config`) carries
+A POST with no body (`approve`, `apply`, `unlock`, `approve-config`) carries
 `Content-Length: 0`: a front that requires a length, as Google's before
 Cloud Run, answers one with none `411` before the instance sees it.
 
@@ -28,6 +28,7 @@ Cloud Run, answers one with none `411` before the instance sees it.
 | `logs <name> [--seq N]` | `GET /v1/stagings/{name}/logs` | `{name, seq, events}`, with the links to full output |
 | `list` | `GET /v1/stagings` | the live stagings, each with its composition and `basis` (or null) |
 | `approve <id>` | `POST /v1/approvals/{id}` | what was approved and restarted; of a PR's root approval id, `{id, basis, head, base, base_sha, roots, by}` ([roots](roots.md#approval)) (approvers only; refused `not_approver`, `void_approval`, `roots_unsupported` as REST refuses them) |
+| `apply <id>` | `POST /v1/plan-sets/{id}/apply` | `{id, basis, roots, by}`: the plan set of a PR's roots applied ([roots](roots.md#apply)) (approvers only; refused `not_approver`, `unknown_plan_set`, `void_plan_set`, `nothing_to_apply`, `plan_set_applied` as REST refuses them) |
 | `unlock <name> <lock>` | `POST /v1/stagings/{name}/unlock/{lock}` | `{name, seq, lock: {id, holder}}`: the seq that goes on and the lock released (approvers only) |
 | `config` | `GET /v1/config` | `{current, pending}`: the current config's `{id, commit}` (null while nothing is approved), the pending one's `{id, commit, link, problems}` (null when there is none; `problems`: `validate`'s and, when none, the reach problems `env_secrets.<VAR>: <why>`, `build_secrets.<id>: <why>` and `read_state: <why, naming the source>`, judged again by every pass) |
 | `approve-config <id>` | `POST /v1/config/{id}` | the config made current, `{id, commit}` (approvers only) |

@@ -11,7 +11,8 @@ without a valid token any path, method or body under `/v1`, known or not, gets
 401 with the same `WWW-Authenticate: Bearer resource_metadata=…` challenge as
 `/mcp` and the error `unauthorized`. A valid token is a live one of this
 instance for an account in the current config's `allow`, read at each call;
-on `GET /v1/config`, `POST /v1/config/{id}`, `POST /v1/approvals/{id}` and
+on `GET /v1/config`, `POST /v1/config/{id}`, `POST /v1/approvals/{id}`,
+`POST /v1/plan-sets/{id}/apply` and
 `POST /v1/stagings/{name}/unlock/{lock}` an approver's passes too, in `allow`
 or not, and while nothing is approved.
 Being an approver grants no staging operation: those routes still need
@@ -36,6 +37,7 @@ MCP's (`sandcastle-server`'s `links.rs`).
 | `POST /v1/config/{id}` (body ignored; approvers only) | none: never over MCP | the config made current, `{id, commit}`; it applies from the next call |
 | `POST /v1/approvals/{id}` (no body) | none: never over MCP | of a pending manifest's id: `{id, components: [{repo, path, directories: [{path, diff_url}], remote_modules: [{repo, commit, path, diff_url}]}], restarted: [{name, seq}]}` (`remote_modules`, each directory of a remote module the component reaches at its pinned commit, absent when there is none); of a PR's root approval id ([roots](roots.md#approval)): `{id, basis, head, base, base_sha, roots, by}`, the PR approved, its head, base branch and that branch's commit, its selected roots in `depends_on` order and the approver |
 | `POST /v1/stagings/{name}/unlock/{lock}` (no body; approvers only) | none: never over MCP | `{name, seq, lock: {id, holder}}`: the staging and the seq that goes on, converging again, and the lock it waited on (`attention.lock`) |
+| `POST /v1/plan-sets/{id}/apply` (no body; approvers only) | none: never over MCP | `{id, basis, roots, by}`: the plan set, its PR (`owner/repo#N`), the roots it applies in `depends_on` order and the approver; the admission is written and a pass starts the apply run ([roots](roots.md#apply)) |
 
 Who may approve, and what an approval does: [trust](trust.md#approvals); a
 config's approval: [trust](trust.md#config-approval). What `unlock` checks and
@@ -103,10 +105,11 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `invalid_query` | 400 | a query field missing, malformed or unknown |
 | `invalid_path` | 400 | the name's segment, decoded, is not UTF-8 or not of `[A-Za-z0-9._-]` (or starts with `.`) |
 | `unauthorized` | 401 | no valid Sandcastle token (with the Bearer challenge) |
-| `not_approver` | 403 | an approval (of IaC, of a PR's roots or of a config) or an `unlock` from an account that is no approver; nothing changes |
+| `not_approver` | 403 | an approval (of IaC, of a PR's roots or of a config), an `apply` of a plan set or an `unlock` from an account that is no approver; nothing changes |
 | `not_found` | 404 | no such staging, or no such seq of it |
 | `unknown_approval` | 404 | no staging waits for approval on this id (unknown or stale) |
 | `unknown_config` | 404 | `approve-config` of an id that was never pending |
+| `unknown_plan_set` | 404 | `apply` of an id no PR shows (on `gcp` no plan set exists, so every id there); nothing changes ([roots](roots.md#apply)) |
 | `unknown_route` | 404 | no such path under `/v1` |
 | `method_not_allowed` | 405 | the path has no such method |
 | `staging_limit` | 409 | a new staging while `limits.stagings` are live |
@@ -119,7 +122,10 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `bound_elsewhere` | 409 | a create or destroy with a basis (by comment, or given over REST, MCP or the CLI) other than the issue or pull request the live staging is bound to (between issues, between PRs, and between an issue and a PR); the message names the bound basis, nothing changes and no comment is written ([GitHub](github.md#binding)); a command without a basis is never refused it. By comment it is answered in the reply |
 | `superseded` | 409 | a create or destroy issued before the newest command admitted for the staging (an older second, or by comment a lower comment id of the same second: [GitHub](github.md#the-newest-command-wins)); the message names the newest seq; its receipt ends `superseded`, no seq is allocated, nothing changes |
 | `void_approval` | 409 | an approval of a PR's root approval id that a push, or a base moved under it, made void ([roots](roots.md#approval)); nothing changes |
-| `wrong_basis` | 409 | by comment, an approval of a PR's root approval id given on another issue or pull request than that PR; the message names the PR; nothing changes |
+| `wrong_basis` | 409 | by comment, an approval of a PR's root approval id, or an `apply` of its plan set, given on another issue or pull request than that PR; the message names the PR; nothing changes |
+| `void_plan_set` | 409 | `apply` of a plan set of an approval a push, or a base moved under it, made void; nothing changes |
+| `nothing_to_apply` | 409 | `apply` of a plan set with a failed plan; nothing changes |
+| `plan_set_applied` | 409 | `apply` of a plan set whose apply run was claimed (applying, applied, failed or interrupted); nothing changes |
 | `wrong_lock` | 409 | `unlock` with a lock id other than the one the waiting seq names; nothing changes |
 | `stale_lock` | 409 | `unlock` while the record now on the state is gone, or has another id or generation (a replacement with the same id included; the backend is read at each call); nothing changes |
 | `unresolved_ref` | 422 | a ref names no branch or commit, or an override `#N` no pull request of the service's repository (an issue's number included, and a number past `u64`, never resolved as a branch) |
