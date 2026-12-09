@@ -127,4 +127,16 @@ pub struct GcpCloud {
     /// those a config's `env_secrets` may name.
     #[serde(default)]
     pub env_secrets: Vec<String>,
+    /// The adopter's Secret Manager secrets of the project that
+    /// `bootstrap/gcp` granted the builder (`secretAccessor`) and the
+    /// deployer and `serve` their metadata: those a config's
+    /// `build_secrets` may name, beside `builder-access-token`.
+    #[serde(default)]
+    pub build_secrets: Vec<String>,
+    /// The instance's token secret (`<prefix>-build-token`), made with no
+    /// version: each build that names `builder-access-token` reads its
+    /// minted token from a version the deployer adds there and destroys
+    /// when the build ends.
+    #[serde(default)]
+    pub build_token_secret: Option<String>,
 }
