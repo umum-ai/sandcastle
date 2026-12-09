@@ -194,13 +194,13 @@ impl Ops {
             // a push whose delivery has not come: it voids the id
             return Ok(Some(Vec::new()));
         }
-        let merge = pr.approved.as_ref().and_then(|a| a.merge.as_deref());
-        if revision.base == pr.base && Some(base_sha.as_str()) == merge {
-            // the base at the merge commit is no moved base: the advance
-            // records the merge once every root is applied
-            return Ok(Some(Vec::new()));
-        }
         if revision.base != pr.base || base_sha != pr.base_sha {
+            let merge = pr.approved.as_ref().and_then(|a| a.merge.as_deref());
+            if revision.base == pr.base && Some(base_sha.as_str()) == merge {
+                // the base at the merge commit is no moved base: the
+                // advance records the merge once every root is applied
+                return Ok(Some(Vec::new()));
+            }
             let Some(config) = self.current()? else {
                 return Ok(Some(Vec::new()));
             };

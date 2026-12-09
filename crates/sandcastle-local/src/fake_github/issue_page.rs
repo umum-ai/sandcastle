@@ -77,7 +77,7 @@ pub(super) async fn issue_page(
     let state = comments
         .states
         .current(&repo, number)
-        .map_or("open", |s| s.state());
+        .map_or("open", |s| if s.merged { "merged" } else { s.state() });
     let head = comments
         .states
         .pull(&repo, number)
