@@ -190,7 +190,7 @@ fn plan_text(text: &mut String, set: &PlanSet, cap: usize) {
 }
 
 /// A fence of backticks longer than any run of them in `text`, so that no
-/// line of it closes the block (CommonMark's fenced code blocks).
+/// line of it closes the block (the fenced code blocks of the Markdown spec).
 fn fence(text: &str) -> String {
     let longest = (text.split(|c| c != '`')).map(str::len).max().unwrap_or(0);
     "`".repeat(longest.max(2) + 1)
@@ -223,7 +223,7 @@ mod tests {
         }
     }
 
-    /// Each fenced block of `body`, as CommonMark reads one at the top
+    /// Each fenced block of `body`, as Markdown reads one at the top
     /// level (an opening run of backticks, closed by a line of as many or
     /// more): the lines outside and those inside.
     fn blocks(body: &str) -> (Vec<&str>, Vec<&str>) {

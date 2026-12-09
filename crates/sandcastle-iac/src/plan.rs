@@ -17,7 +17,7 @@ impl Tofu {
     /// the plan file is `out`. Returns the output of both.
     ///
     /// `init` writes the dependency lock file into the root's directory
-    /// and nowhere else (OpenTofu and Terraform alike), and `plan` needs it
+    /// and nowhere else (`tofu` and `terraform` alike), and `plan` needs it
     /// there: once both ran, it is moved to `work`, and the directory is
     /// left as it was checked out (the plan file carries the locks).
     pub(crate) async fn plan_root(&self, request: &PlanRequest) -> anyhow::Result<Logged<()>> {
