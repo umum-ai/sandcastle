@@ -13,6 +13,16 @@ const UPDATE_REFS: &str =
     "mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }";
 
 impl HttpGitHub {
+    /// GitHub's GraphQL API.
+    pub(crate) fn graphql_url(&self) -> anyhow::Result<reqwest::Url> {
+        let mut url = reqwest::Url::parse(&self.base)?;
+        url.path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("{} cannot be a base", self.base))?
+            .pop_if_empty()
+            .push("graphql");
+        Ok(url)
+    }
+
     /// Whether the commit `tip` of `repo` contains `sha`: GitHub's compare
     /// of `sha...tip` reads `ahead` or `identical`.
     pub(crate) async fn compare_contains(
@@ -49,11 +59,7 @@ impl HttpGitHub {
         let found = found.with_context(|| format!("GET {repo}: no such repository"))?;
         let id = found["node_id"].as_str();
         let id = id.with_context(|| format!("GET {repo}: a repository without node_id"))?;
-        let mut url = reqwest::Url::parse(&self.base)?;
-        url.path_segments_mut()
-            .map_err(|()| anyhow::anyhow!("{} cannot be a base", self.base))?
-            .pop_if_empty()
-            .push("graphql");
+        let url = self.graphql_url()?;
         let update = json!({
             "name": format!("refs/heads/{branch}"),
             "beforeOid": from,

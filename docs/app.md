@@ -84,11 +84,20 @@ writes](github.md#what-sandcastle-reads-and-writes)):
 | Use | Permissions asked | Repositories | Minted by |
 |---|---|---|---|
 | reads (resolving refs, a PR and its files, comments, permissions, tarballs, a test merge and its commit) | `contents`, `issues`, `pull_requests`: read | the installation's | `serve`, `sandcastle reconcile`, `converge` on the local adapter |
-| the bot's replies (post, edit) | `issues: write` (GitHub takes it for a PR's comments too) | the installation's | `serve`, `sandcastle reconcile` |
+| the bot's replies (post, edit), and the drift issue: opened, edited (opened again when it was closed) and pinned by GraphQL `pinIssue` (on the issue's `node_id` from its read) | `issues: write` (GitHub takes it for a PR's comments too) | the installation's | `serve`, `sandcastle reconcile` |
+| the drift status: a commit's status created (`POST …/statuses/{sha}`), and its combined status read | `statuses: write` alone (it covers the read) | the installation's | `serve`, `sandcastle reconcile` |
 | the write token: a PR's merge commit, and the advance of its base branch to it by GraphQL `updateRefs` (`POST /graphql`, the repository's `node_id` from its read) ([root runs](root-runs.md#the-write-token)) | `contents: write` alone | the roots' repositories on the PR's installation | `serve`, `sandcastle reconcile` only, in their pass |
 | an execution's reads (below) | `contents: read` | the config's repositories | the process that launches the execution, or the execution as the App |
 | a root run's reads: its checkout of the merge commit ([root runs](root-runs.md#the-root-run)) | `contents: read` | the PR's repository alone, on its installation | `serve`, `sandcastle reconcile`, in the pass that starts the run; given to the run, which holds no key |
 | an apply run's reads: its checkout of the merge commit ([root applies](root-applies.md#the-apply-run)) | `contents: read` | the PR's repository alone, on its installation | `serve`, `sandcastle reconcile`, in the pass that starts the run; given to the run, which holds no key |
+
+So the App itself is granted `contents: write`, `issues: write`,
+`pull_requests: read` and `statuses: write`; a mint asking for one it was
+not granted is refused (422). The client writes a status or an issue only
+as the App: one holding an execution's token refuses before sending. The
+fake GitHub grants its App these (and `pull_requests: write`) and refuses
+a write its token was not minted for as GitHub does: 403 over REST, an
+error in GraphQL's answer.
 
 `metadata: read`, which GitHub gives every installation token, is not
 asked. The write token is never given to an execution: an execution's

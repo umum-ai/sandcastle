@@ -469,6 +469,13 @@ so the App's wider grant widens none of them:
   merged PR's base still holds its head);
 - the bot's replies, with the reply token (`issues: write`): posting a
   comment on an issue or PR and editing its own;
+- the drift issue, with the same reply token: opening it (`POST
+  …/issues`), editing it and opening it again (`PATCH …/issues/{number}`),
+  and pinning it (GraphQL `pinIssue`); the repository's issues are listed
+  with the read token;
+- the drift status, with a token of its own (`statuses: write`): creating
+  a commit's status (`POST …/statuses/{sha}`) and reading its combined
+  status (`GET …/commits/{sha}/status`);
 - the merge commit of a PR's approved roots, with the write token
   (`contents: write`, limited to the roots' repositories on the PR's
   installation; `serve` and `sandcastle reconcile` only): `POST

@@ -7,8 +7,9 @@
 //! With the App's key ([`HttpGitHub::with_app_key`]) every request under
 //! `/repos/{owner}/{repo}/` carries an installation token of that
 //! repository, found and minted as the App ([`installations`]), asking only
-//! for the permissions of its use: the reads one, the bot's comments
-//! another, the commits it creates the write token; without it they go
+//! for the permissions of its use: the reads one, the bot's comments and
+//! issue another, the commit statuses a third, the commits it creates the
+//! write token; without it they go
 //! without a token. `user` sends the caller's token, and
 //! `exchange_code` the App's client secret. With the App's key it also
 //! reads and redelivers the App's webhook delivery log as the App
@@ -22,6 +23,7 @@
 
 mod comments;
 mod documents;
+mod drift;
 mod hooks;
 pub mod installations;
 mod merges;

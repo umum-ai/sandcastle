@@ -30,9 +30,11 @@ pub const RENEWAL_MARGIN: Duration = Duration::from_mins(5);
 pub(crate) enum Grant<'a> {
     /// The reads: contents, issues and pull requests, read.
     Read,
-    /// The bot's comments: `issues: write` (GitHub takes it for a PR's
-    /// comments too).
+    /// The bot's comments, and the issue it opens, edits and pins: `issues:
+    /// write` (GitHub takes it for a PR's comments too).
     Reply,
+    /// The statuses of a commit, created and read: `statuses: write` alone.
+    Status,
     /// The write token: `contents: write` alone, limited to those of these
     /// repositories (`owner/name`) on the installation of the request's.
     Write(&'a [String]),
@@ -90,6 +92,7 @@ impl Installations {
         let body = match grant {
             Grant::Read => json!({"permissions": serde_json::from_str::<Value>(READ)?}),
             Grant::Reply => json!({"permissions": {"issues": "write"}}),
+            Grant::Status => json!({"permissions": {"statuses": "write"}}),
             Grant::Write(repos) => {
                 let mut names = Vec::new();
                 for other in repos {

@@ -8,7 +8,8 @@ use anyhow::{Context, bail};
 use async_trait::async_trait;
 use reqwest::StatusCode;
 use sandcastle_core::providers::{
-    GitCommit, GitHub, Issue, NewCommit, OpenPull, PullFile, PullHead, PullRevision, TestMerge,
+    CombinedStatus, CommitStatus, GitCommit, GitHub, Issue, ListedIssue, NewCommit, OpenPull,
+    PullFile, PullHead, PullRevision, TestMerge,
 };
 use serde_json::Value;
 
@@ -336,6 +337,30 @@ impl GitHub for HttpGitHub {
 
     async fn contains(&self, repo: &str, tip: &str, sha: &str) -> anyhow::Result<bool> {
         self.compare_contains(repo, tip, sha).await
+    }
+
+    async fn set_status(&self, repo: &str, sha: &str, status: &CommitStatus) -> anyhow::Result<()> {
+        self.post_status(repo, sha, status).await
+    }
+
+    async fn combined_status(&self, repo: &str, sha: &str) -> anyhow::Result<CombinedStatus> {
+        self.read_status(repo, sha).await
+    }
+
+    async fn open_issue(&self, repo: &str, title: &str, body: &str) -> anyhow::Result<u64> {
+        self.post_issue(repo, title, body).await
+    }
+
+    async fn edit_issue(&self, repo: &str, number: u64, body: &str) -> anyhow::Result<bool> {
+        self.patch_issue(repo, number, body).await
+    }
+
+    async fn issues(&self, repo: &str) -> anyhow::Result<Vec<ListedIssue>> {
+        self.list_issues(repo).await
+    }
+
+    async fn pin_issue(&self, repo: &str, number: u64) -> anyhow::Result<bool> {
+        self.pin(repo, number).await
     }
 
     fn covers(&self, repos: &[String]) -> bool {

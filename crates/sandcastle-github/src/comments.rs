@@ -69,7 +69,12 @@ impl HttpGitHub {
     /// When the read fails or its answer holds no permission.
     pub async fn permission(&self, repo: &str, login: &str) -> anyhow::Result<String> {
         let value = self
-            .read(repo, &["collaborators", login, "permission"], &[])
+            .read(
+                repo,
+                Grant::Read,
+                &["collaborators", login, "permission"],
+                &[],
+            )
             .await?;
         let permission = value["permission"].as_str();
         permission
@@ -90,7 +95,7 @@ impl HttpGitHub {
             let page = page.to_string();
             let query = [("per_page", "100"), ("page", page.as_str())];
             let value = self
-                .read(repo, &["issues", &number, "comments"], &query)
+                .read(repo, Grant::Read, &["issues", &number, "comments"], &query)
                 .await?;
             let listed = value.as_array().context("comments that are no list")?;
             for c in listed {
@@ -108,11 +113,12 @@ impl HttpGitHub {
         Ok(all)
     }
 
-    /// GETs `/repos/{repo}/{rest...}?{query}` as JSON. The errors name the
-    /// URL and the status, never the token.
+    /// GETs `/repos/{repo}/{rest...}?{query}` as JSON, with a token of
+    /// `grant`. The errors name the URL and the status, never the token.
     pub(crate) async fn read(
         &self,
         repo: &str,
+        grant: Grant<'_>,
         rest: &[&str],
         query: &[(&str, &str)],
     ) -> anyhow::Result<Value> {
@@ -121,7 +127,7 @@ impl HttpGitHub {
             url.query_pairs_mut().extend_pairs(query);
         }
         let response = self
-            .send(repo, Grant::Read, || {
+            .send(repo, grant, || {
                 self.client
                     .get(url.clone())
                     .header("accept", "application/vnd.github+json")
@@ -140,12 +146,17 @@ impl HttpGitHub {
 
 /// A comment's write: `{"body": …}` as JSON.
 fn with_body(request: reqwest::RequestBuilder, body: &str) -> reqwest::RequestBuilder {
+    with_json(request, &serde_json::json!({ "body": body }))
+}
+
+/// `request` with GitHub's API headers and `body` as its JSON.
+pub fn with_json(request: reqwest::RequestBuilder, body: &Value) -> reqwest::RequestBuilder {
     request
         .header("accept", "application/vnd.github+json")
         .header("x-github-api-version", API_VERSION)
         .header("user-agent", "sandcastle")
         .header("content-type", "application/json")
-        .body(serde_json::json!({ "body": body }).to_string())
+        .body(body.to_string())
 }
 
 /// GitHub's issue comments as the GitHub App's bot: [`HttpGitHub`] with the

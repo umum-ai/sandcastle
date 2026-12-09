@@ -2,6 +2,7 @@
 //! here, so the dependencies are linked once, not once per file.
 
 mod documents;
+mod drift;
 mod fake_github;
 mod pull_files;
 mod pulls;

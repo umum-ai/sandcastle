@@ -228,7 +228,11 @@ back. Each step's answer is the input of the next.
    variable `env_secrets`, those the builds need, as `build_secrets`, and the
    shared states the stacks read, as `read_state`), then give you the instance URL (`public_url`).
 3. **Create and install the GitHub App**: ask them to create it through the
-   manifest flow and install it on every repository in `repos`.
+   manifest flow and install it on every repository in `repos`. Its repository
+   permissions: `contents: write` (the merge of a PR whose roots are applied),
+   `issues: write` (its replies, and the issue that lists the drift of the
+   roots, opened, edited and pinned), `pull_requests: read` and
+   `statuses: write` (the drift status on a commit).
 4. **Choose approvers**: ask them to choose the GitHub accounts that approve
    and to set them in the instance's `SANDCASTLE_APPROVERS`; ask which accounts
    besides yours belong in `allow`.
