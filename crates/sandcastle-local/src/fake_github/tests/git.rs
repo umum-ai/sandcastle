@@ -204,3 +204,38 @@ async fn branch_commits_read_with_their_parents_and_main_fast_forwards() {
     let (status, _) = json_call(&router, "POST", path, None, &missing).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// A commit created is served as any commit by its SHA to a token that may
+/// read the repository: `commits/{sha}` resolves it, and its tarball holds
+/// the files of its tree (a test merge's: its two sides merged).
+#[tokio::test]
+async fn created_commit_is_served() {
+    let router = app_router();
+    let pull = read(&router, "/repos/demo/hello/pulls/3").await;
+    let merge = pull["merge_commit_sha"].as_str().unwrap();
+    let test = read(&router, &format!("/repos/demo/hello/git/commits/{merge}")).await;
+    let body = json!({"message": "m", "tree": test["tree"]["sha"], "parents": [merge]});
+    let write = mint_on(&router, 1, r#"{"permissions": {"contents": "write"}}"#).await;
+    let write = write.1["token"].as_str().unwrap().to_owned();
+    let path = "/repos/demo/hello/git/commits";
+    let (status, made) = json_call(&router, "POST", path, Some(&write), &body.to_string()).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let sha = made["sha"].as_str().unwrap();
+
+    let read_token = mint_on(&router, 1, r#"{"repositories": ["hello"]}"#).await;
+    let read_token = read_token.1["token"].as_str().unwrap().to_owned();
+    let path = format!("/repos/demo/hello/commits/{sha}");
+    let (status, resolved) = json_call(&router, "GET", &path, Some(&read_token), "").await;
+    assert_eq!(status, StatusCode::OK, "{resolved}");
+    assert_eq!(resolved["sha"], sha);
+    let other = mint_on(&router, 1, r#"{"repositories": ["web"]}"#).await;
+    let other = other.1["token"].as_str().unwrap().to_owned();
+    let (status, _) = json_call(&router, "GET", &path, Some(&other), "").await;
+    assert_ne!(status, StatusCode::OK);
+
+    let merged = tarball(router.clone(), "demo/hello", sha).await;
+    // the head changed the greeting alone, the base nothing past it
+    let head = tarball(router, "demo/hello", pull["head"]["sha"].as_str().unwrap()).await;
+    assert_eq!(merged, head);
+    assert_eq!(merged["greeting.txt"].1, "hello from pull request 3\n");
+}

@@ -26,8 +26,9 @@
 //!   message and the clock's second; 422 for a tree the fake has not shown
 //!   (a test merge's, or a commit's read above) or a parent that is no
 //!   commit of the repository. It moves no ref: the commit is on no branch,
-//!   readable by the route above alone. The fake records the token it was
-//!   created with
+//!   but any read of a commit by its SHA serves it, as one of a branch
+//!   (`/repos/…/commits/{sha}`, the tarball: the files of its tree). The
+//!   fake records the token it was created with
 //! - `GET /_stand/git-commits` → `{created: [{repo, sha, tree, parents,
 //!   message, token}]}`, the commits created, oldest first, `token` the
 //!   number `/_stand/tokens` gives the token that created it
@@ -205,6 +206,23 @@ impl Repos {
             Some(m) if m.mergeable => (true.into(), "clean", m.sha.into()),
             Some(_) => (false.into(), "dirty", Value::Null),
         }
+    }
+
+    /// The commits created in `repo` whose SHA starts with `prefix`, with the
+    /// files of their trees: served like a branch's commit (`Repos::find`).
+    pub(super) fn created_commits(&self, repo: &str, prefix: &str) -> Vec<Branch> {
+        let git = self.git.lock().unwrap();
+        (git.created.iter())
+            .filter(|sha| sha.starts_with(prefix))
+            .filter_map(|sha| {
+                let commit = &git.commits[sha];
+                let files = git.trees.get(&commit.tree)?.clone();
+                (commit.repo == repo).then(|| Branch {
+                    sha: sha.clone(),
+                    files,
+                })
+            })
+            .collect()
     }
 
     /// A commit of `repo` the Git database shows: one of [`Git`]'s, or a

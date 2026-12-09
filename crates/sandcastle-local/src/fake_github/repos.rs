@@ -303,6 +303,7 @@ impl Repos {
         if reference.len() < 7 || !reference.bytes().all(|c| c.is_ascii_hexdigit()) {
             return None;
         }
+        let created = self.created_commits(full_name, reference);
         let derived_guard = self.derived.lock().unwrap();
         let derived = derived_guard
             .get(full_name)
@@ -317,6 +318,7 @@ impl Repos {
             .values()
             .chain(derived)
             .chain(from_pushes)
+            .chain(&created)
             .filter(|b| b.sha.starts_with(reference));
         let branch = found.next()?;
         let unique = found
