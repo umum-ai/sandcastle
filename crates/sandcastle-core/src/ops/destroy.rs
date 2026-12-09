@@ -57,9 +57,14 @@ impl Run<'_> {
                 break;
             }
             // Its shared states read again, within today's reach: one that
-            // cannot be read fails the step `iac`, naming it.
-            let read = self.step("iac", None, self.read_shared(&bundle.read_state));
-            let read = read.await.map_err(AtStep)?;
+            // cannot be read fails a step `iac` of its own, naming it. A
+            // bundle that lists none runs no such step.
+            let read = if bundle.read_state.is_empty() {
+                Vec::new()
+            } else {
+                let read = self.step("iac", None, self.read_shared(&bundle.read_state));
+                read.await.map_err(AtStep)?
+            };
             let assets = self.pull_assets(&bundle.inputs.assets).await?;
             let request = self
                 .request(&bundle, &resolved.path, &assets, &read)
