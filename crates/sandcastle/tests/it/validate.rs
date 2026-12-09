@@ -52,7 +52,7 @@ impl Buffer {
 }
 
 #[derive(Debug)]
-struct Validated {
+pub(crate) struct Validated {
     code: i32,
     stdout: String,
     stderr: String,
@@ -61,7 +61,7 @@ struct Validated {
 impl Validated {
     /// The problems reported, each as its text (`- ` before it, its further
     /// lines indented by two spaces); asserts a non-zero exit.
-    fn problems(&self) -> Vec<String> {
+    pub(crate) fn problems(&self) -> Vec<String> {
         assert_ne!(self.code, 0, "{self:?}");
         assert_eq!(self.stdout, "", "{self:?}");
         let mut problems: Vec<String> = Vec::new();
@@ -89,7 +89,7 @@ impl Validated {
     }
 
     /// Asserts a clean input: exit 0 and what was checked.
-    fn clean(&self) -> String {
+    pub(crate) fn clean(&self) -> String {
         assert_eq!((self.code, self.stderr.as_str()), (0, ""), "{self:?}");
         self.stdout.clone()
     }
@@ -120,7 +120,7 @@ async fn validate(config: &Path, checkouts: &[(&str, &Path)]) -> Validated {
 }
 
 /// The stand's config, changed by `edit`, written to `dir/config.yaml`.
-fn config_file(dir: &Path, edit: impl FnOnce(String) -> String) -> PathBuf {
+pub(crate) fn config_file(dir: &Path, edit: impl FnOnce(String) -> String) -> PathBuf {
     let path = dir.join("config.yaml");
     std::fs::write(&path, edit(stand::yaml())).unwrap();
     path
@@ -179,7 +179,7 @@ fn stand_checkouts(fake: &Fake, infra: &str, web: &str) -> [(&'static str, PathB
     [(INFRA, fake.tree(INFRA, infra)), (WEB, fake.tree(WEB, web))]
 }
 
-async fn validate_stand(config: &Path, infra: &str, web: &str) -> Validated {
+pub(crate) async fn validate_stand(config: &Path, infra: &str, web: &str) -> Validated {
     let fake = Fake::load();
     let [(a, x), (b, y)] = stand_checkouts(&fake, infra, web);
     validate(config, &[(a, &x), (b, &y)]).await
