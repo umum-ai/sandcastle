@@ -148,3 +148,6 @@ makes it a decision by saying so.
    product binary, Docker) stays without a test in `ci`, by the owner's
    decision: it cannot be checked without a pile of mocks, and the program's
    stand is where it starts for real.»).
+- **26.** 2026-12-09: release tags `v*` may be pushed within this program,
+   the first release `v0.1.0` (the owner: «добро на теги даю в контексте
+   этой задачи, старт с версии 0.1.0»).
