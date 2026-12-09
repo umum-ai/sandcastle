@@ -59,10 +59,11 @@ impl Registry for FakeRegistry {
             tag.to_owned(),
             digest.clone(),
         );
-        let Ok(tag_wait) = self.wait(Call::Tag) else {
+        let (Ok(tag_wait), Ok(current_wait)) = (self.wait(Call::Tag), self.wait(Call::Current))
+        else {
             return failed("500 Internal Server Error");
         };
-        let held = wait.is_some() || tag_wait.is_some();
+        let held = wait.is_some() || tag_wait.is_some() || current_wait.is_some();
         let land = async move {
             // held once validated: a stop of the registry cuts it
             let sent = *stops.lock().unwrap();
@@ -73,34 +74,34 @@ impl Registry for FakeRegistry {
                 }
                 cut
             };
-            if let Some(wait) = wait {
-                trapped.notify_one();
-                wait.await;
-                if cut() {
-                    return false;
+            // each trapped point waits before its write: the revision and its
+            // link, the tag's index link, then its current link
+            for (step, wait) in [wait, tag_wait, current_wait].into_iter().enumerate() {
+                if let Some(wait) = wait {
+                    trapped.notify_one();
+                    wait.await;
+                    if cut() {
+                        return false;
+                    }
                 }
-            }
-            // the revision and its link, then the tag
-            let len = manifest.len() as u64;
-            stored.lock().unwrap().insert(put.clone(), len);
-            let revision = (put.clone(), [layer, config]);
-            repos
-                .lock()
-                .unwrap()
-                .entry(inc.clone())
-                .or_default()
-                .manifests
-                .extend([revision]);
-            if let Some(wait) = tag_wait {
-                trapped.notify_one();
-                wait.await;
-                if cut() {
-                    return false;
+                let mut repos = repos.lock().unwrap();
+                let repo = repos.entry(inc.clone()).or_default();
+                match step {
+                    0 => {
+                        let len = manifest.len() as u64;
+                        stored.lock().unwrap().insert(put.clone(), len);
+                        let blobs = [layer.clone(), config.clone()];
+                        repo.manifests.insert(put.clone(), blobs);
+                    }
+                    1 => {
+                        repo.index.insert(tag.clone(), put.clone());
+                    }
+                    _ => {
+                        repo.tags.insert(tag.clone(), put.clone());
+                    }
                 }
+                drop(repos);
             }
-            let mut repos = repos.lock().unwrap();
-            repos.entry(inc).or_default().tags.insert(tag, put.clone());
-            drop(repos);
             log.lock().unwrap().push(format!("pushed {put}"));
             true
         };
@@ -152,10 +153,37 @@ impl Registry for FakeRegistry {
         let change = move || {
             let mut repos = repos.lock().unwrap();
             let repo = repos.entry(inc).or_default();
-            repo.tags.retain(|_, d| *d != digest);
+            // the tags whose current link names it; an index link alone stays
+            let untagged: Vec<_> = repo
+                .tags
+                .iter()
+                .filter(|(_, d)| **d == digest)
+                .map(|(t, _)| t.clone())
+                .collect();
+            for tag in &untagged {
+                repo.tags.remove(tag);
+                repo.index.remove(tag);
+            }
             let removed = repo.manifests.remove(&digest).is_some();
             drop(repos);
             removed
+        };
+        self.land(Call::Delete, &at, change, reference).await
+    }
+
+    async fn delete_tag(&self, inc: &str, tag: &str) -> anyhow::Result<()> {
+        let reference = self.destination(inc, tag);
+        let at = format!("deleting {reference} from");
+        self.refused(&at)?;
+        let (inc, tag) = (inc.to_owned(), tag.to_owned());
+        let repos = self.repos.clone();
+        let change = move || {
+            let mut repos = repos.lock().unwrap();
+            let repo = repos.entry(inc).or_default();
+            let current = repo.tags.remove(&tag).is_some();
+            let indexed = repo.index.remove(&tag).is_some();
+            drop(repos);
+            current || indexed
         };
         self.land(Call::Delete, &at, change, reference).await
     }

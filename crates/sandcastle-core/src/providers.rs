@@ -239,6 +239,12 @@ pub trait Registry: Send + Sync {
     /// bounds the wait for an answer on its clock, `sweep::REGISTRY_ANSWER`,
     /// here, in `delete_blob` and in `contains`).
     async fn delete(&self, inc: &str, digest: &str) -> Result<()>;
+    /// Deletes the tag `tag` from the repository of `inc`, by name, with
+    /// whatever of it is written (a tag whose current link a stop cut still
+    /// has its index link, which a delete by digest does not find and which
+    /// keeps the manifest it names linked); its manifest stays. One absent
+    /// counts as deleted. A refusal, or no answer, is an error as `delete`'s.
+    async fn delete_tag(&self, inc: &str, tag: &str) -> Result<()>;
     /// Deletes the blob `digest` from the repository of `inc` (and no
     /// other: another repository's blob of the same digest stays). One the
     /// repository does not know counts as deleted.

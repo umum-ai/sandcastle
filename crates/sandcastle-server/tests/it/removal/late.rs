@@ -31,7 +31,8 @@ fn stops(h: &Harness) -> usize {
 /// `aa`, building `svc` alone with the local `Buildx`, its execution dead
 /// once its build handed what it made on (the image to the daemon's load,
 /// or the asset's manifest put to the registry, held at `held`: before its
-/// revision or between its revision and its tag), which lands later; the
+/// revision, between its revision and its tag, or between its tag's index
+/// and current links), which lands later; the
 /// staging destroyed, a removal pass while nothing is tagged yet; then the
 /// publication lands, and the passes after it.
 async fn late(svc: &str, held: Call) {
@@ -91,6 +92,7 @@ async fn late(svc: &str, held: Call) {
     let repo = h.registry.repo("aa-1");
     assert!(repo.manifests.is_empty(), "{repo:?}");
     assert!(repo.tags.is_empty(), "{repo:?}");
+    assert!(repo.index.is_empty(), "{repo:?}");
     assert!(repo.blobs.is_empty(), "{repo:?}");
     let stored = h.registry.stored.lock().unwrap().clone();
     assert!(stored.is_empty(), "the stored bytes freed: {stored:?}");
@@ -134,6 +136,15 @@ async fn removal_late_local_build_of_an_asset_leaves_no_artifact_tag_or_entry() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn removal_late_local_build_of_an_asset_cut_after_its_revision_leaves_no_manifest() {
     late("site", Call::Tag).await;
+}
+
+/// The stop cuts the tag write between its index link and its current
+/// link: the tag does not resolve, and a delete by digest does not find it,
+/// so its index link would keep the manifest's bytes; the pass that retires
+/// the claim deletes the tag by name first, then the revision by digest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removal_late_local_build_of_an_asset_cut_inside_its_tag_leaves_no_tag_or_manifest() {
+    late("site", Call::Current).await;
 }
 
 /// `aa`'s asset push, validated by the registry and not yet written when

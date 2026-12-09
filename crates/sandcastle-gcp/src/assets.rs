@@ -269,6 +269,14 @@ impl Registry for ArtifactAssets {
         })
     }
 
+    /// Unreachable: only a tag the core pushed is deleted by name.
+    async fn delete_tag(&self, inc: &str, tag: &str) -> Result<()> {
+        bail!(
+            "deleting {}:{tag}: on the gcp adapter the core pushes no asset bundle, so deletes no tag by name",
+            self.image(inc)
+        )
+    }
+
     /// Done: Artifact Registry has no blob of its own to delete; a version
     /// deleted frees its blobs.
     async fn delete_blob(&self, _: &str, _: &str) -> Result<()> {

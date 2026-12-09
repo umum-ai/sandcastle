@@ -216,6 +216,28 @@ async fn deleting_a_blob_twice_is_done_both_times() {
         .unwrap();
 }
 
+/// A tag deleted by name goes alone, its manifest kept; once absent, done.
+#[tokio::test]
+async fn deleting_a_tag_by_name_keeps_its_manifest_and_twice_is_done() {
+    let (address, _) = registry().await;
+    let registry = OciRegistry::new(Some(address.clone()), "epic-a");
+    let blobs = Mutex::default();
+    let digest = push(&registry, INC, assets().path(), ATTEMPT, &blobs).await;
+
+    registry.delete_tag(INC, ATTEMPT).await.unwrap();
+    registry.delete_tag(INC, ATTEMPT).await.unwrap();
+    assert_eq!(registry.find(INC, ATTEMPT).await.unwrap(), None);
+    assert!(registry.contains(INC, &digest).await.unwrap());
+    let (status, _) = raw(
+        &address,
+        Method::DELETE,
+        REPO,
+        &format!("manifests/{ATTEMPT}"),
+    )
+    .await;
+    assert_eq!(status, 404);
+}
+
 #[tokio::test]
 async fn a_layer_deleted_under_a_live_manifest_leaves_the_manifest_but_fails_its_pull() {
     let (address, _) = registry().await;

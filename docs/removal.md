@@ -163,7 +163,11 @@ unlinks the incarnation's blobs, owes their digests to the reclamation
 writes the reclamation's counter on the blob record; a later pass that reads
 a higher counter and no hold ([reclaim](reclaim.md#the-run-and-its-hold))
 unlinks the blobs again and asks the tag once more: a tag found then is
-removed as the claim's, an absent one is final, and the claim goes before
+removed as the claim's, an absent one is final, and is deleted by name
+before the claim goes (the registry writes a tag's index link before its
+current link, which alone resolves it; a stop between the two leaves the
+index link, which a delete by digest does not find and which links the
+manifest, so its bytes would never be collected); the claim goes before
 the blob record; before that record goes, every manifest it names is deleted
 by digest (an absent one answers 404), since the registry writes a
 manifest's revision and its repository link before its tag, and a stop

@@ -31,8 +31,10 @@ impl Sweeper<'_> {
     /// pass marks with the reclamation's counter (its digests owed), until a
     /// run raised it and cleared its hold: the registry stopped since, so
     /// no put it accepted can land, and the claim is asked once more, and
-    /// every manifest the fenced record names is deleted by digest (a stop
-    /// between a put's revision and its tag leaves it untagged); and the
+    /// its attempt's tag deleted by name (a stop between the tag's index
+    /// and current links leaves the index link), and every manifest the
+    /// fenced record names is deleted by digest (a stop between a put's
+    /// revision and its tag leaves it untagged); and the
     /// blob record last. Each delete of a key is conditional on the
     /// generation read: of passes that overlap, the one that wins writes the
     /// line.
@@ -155,7 +157,8 @@ impl Sweeper<'_> {
     /// goes (an image's tag; an asset's manifest, through its record), then
     /// the entry. A dead local execution's asset claim that made nothing
     /// [`Left::Waits`] unless `stopped`: the manifest its push put may land
-    /// still, until the registry stopped after the incarnation's fence. A dead local
+    /// still, until the registry stopped after the incarnation's fence; once
+    /// `stopped`, its attempt's tag is deleted by name first. A dead local
     /// execution's image claim that made nothing goes: an image its
     /// `docker load` lands later is an orphan ([`super::orphans`]).
     async fn remove_entry(
@@ -208,8 +211,24 @@ impl Sweeper<'_> {
                         return Ok(Left::Stays);
                     };
                     let pushed = output == Output::Assets && !self.builder.publishes();
-                    if gone.is_none() && pushed && !stopped {
-                        return Ok(Left::Waits);
+                    if gone.is_none() && pushed {
+                        if !stopped {
+                            return Ok(Left::Waits);
+                        }
+                        // a stop between the tag's index link and its
+                        // current link leaves the index link, which no
+                        // delete by digest finds and which keeps the
+                        // manifest linked: the tag goes by name
+                        let untag = self.registry.delete_tag(of.inc, &attempt);
+                        match answered(self.clock, untag).await {
+                            Some(r) => r?,
+                            None => anyhow::bail!(
+                                "deleting the tag {}: the registry gave no answer within {}s; \
+                                 a later pass tries again",
+                                self.registry.destination(of.inc, &attempt),
+                                REGISTRY_ANSWER.as_secs()
+                            ),
+                        }
                     }
                     let removing = Entry::Removing {
                         attempt,

@@ -110,10 +110,11 @@ impl OciRegistry {
 }
 
 impl OciRegistry {
-    /// A plain unauthenticated DELETE of `what` (`manifests/<digest>` or
-    /// `blobs/<digest>`) in the repository of `inc`, which oci-client has no
-    /// call for: done when the registry answers success or 404 (unknown).
-    async fn delete_at(&self, inc: &str, what: &str, digest: &str) -> anyhow::Result<()> {
+    /// A plain unauthenticated DELETE of `what` (`manifests/<digest>`,
+    /// `manifests/<tag>` or `blobs/<digest>`) in the repository of `inc`,
+    /// which oci-client has no call for, its failure naming `shown`: done
+    /// when the registry answers success or 404 (unknown).
+    async fn delete_at(&self, inc: &str, what: &str, shown: String) -> anyhow::Result<()> {
         let address = self.address()?;
         let url = format!("http://{address}/v2/{}/{what}", self.repository(inc));
         let status = self
@@ -123,12 +124,8 @@ impl OciRegistry {
             .await
             .map(|r| r.status())
             .map_err(|e| anyhow::anyhow!("{e:#}"));
-        let failed = |why: String| {
-            anyhow::anyhow!(
-                "deleting {} from the registry {address}: {why}",
-                self.reference(inc, digest)
-            )
-        };
+        let failed =
+            |why: String| anyhow::anyhow!("deleting {shown} from the registry {address}: {why}");
         match status {
             Ok(s) if s.is_success() || s == reqwest::StatusCode::NOT_FOUND => Ok(()),
             Ok(s) => Err(failed(format!("answered {s}"))),
@@ -212,13 +209,22 @@ impl Registry for OciRegistry {
     }
 
     async fn delete(&self, inc: &str, digest: &str) -> anyhow::Result<()> {
-        self.delete_at(inc, &format!("manifests/{digest}"), digest)
+        let shown = self.reference(inc, digest);
+        self.delete_at(inc, &format!("manifests/{digest}"), shown)
+            .await
+    }
+
+    /// `registry:3` deletes a tag's whole directory, its current and index
+    /// links, by name.
+    async fn delete_tag(&self, inc: &str, tag: &str) -> anyhow::Result<()> {
+        let shown = self.destination(inc, tag);
+        self.delete_at(inc, &format!("manifests/{tag}"), shown)
             .await
     }
 
     async fn delete_blob(&self, inc: &str, digest: &str) -> anyhow::Result<()> {
-        self.delete_at(inc, &format!("blobs/{digest}"), digest)
-            .await
+        let shown = self.reference(inc, digest);
+        self.delete_at(inc, &format!("blobs/{digest}"), shown).await
     }
 
     async fn contains(&self, inc: &str, digest: &str) -> anyhow::Result<bool> {

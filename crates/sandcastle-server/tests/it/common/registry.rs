@@ -48,7 +48,13 @@ use super::{REGISTRY, hex};
 /// nothing stored (`cut <digest>` in the log). A trapped tag write
 /// ([`Call::Tag`]) comes after the manifest's data and revision were
 /// stored: a stop before it is answered cuts the tag alone, the revision
-/// left linked untagged.
+/// left linked untagged. A tag is written as `registry:3` writes it, its
+/// index link (`Repo::index`) first, then its current link (`Repo::tags`),
+/// which alone resolves it; a trapped [`Call::Current`] comes between them,
+/// and a stop then leaves the index link, which links the manifest as the
+/// collector reads links. A delete by digest drops the tags whose current
+/// link names it, current and index; one by tag ([`Registry::delete_tag`])
+/// drops that tag's both links, the manifest kept.
 ///
 /// Its storage keeps each digest's data (blob or manifest, with its bytes)
 /// apart from the links: an upload or a manifest put stores the data, a
@@ -127,7 +133,10 @@ type Waiting = Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>;
 pub struct Repo {
     /// Each manifest by digest: the blobs it names, layer and config.
     pub manifests: BTreeMap<String, [String; 2]>,
+    /// Each tag's current link: what it resolves to.
     pub tags: BTreeMap<String, String>,
+    /// Each tag's index link, written before its current link.
+    pub index: BTreeMap<String, String>,
     /// The blobs linked here, fetchable by digest.
     pub blobs: BTreeSet<String>,
 }
@@ -158,6 +167,8 @@ pub enum Call {
     /// A push's tag write, after its manifest's revision and its link (as
     /// `registry:3` writes them): a stop then cuts the tag alone.
     Tag,
+    /// A push's current link of its tag, after the tag's index link.
+    Current,
     Delete,
     DeleteBlob,
     Contains,
@@ -223,9 +234,10 @@ impl FakeRegistry {
     ) -> Scan {
         let mut scan = Scan::default();
         for d in digests {
-            let linked = repos
-                .values()
-                .any(|r| r.blobs.contains(d) || r.manifests.contains_key(d));
+            let linked = repos.values().any(|r| {
+                let indexed = r.index.values().any(|i| i == d);
+                r.blobs.contains(d) || r.manifests.contains_key(d) || indexed
+            });
             if linked {
                 scan.linked.insert(d.clone());
             } else if let Some(bytes) = stored.get(d) {

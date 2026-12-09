@@ -5,7 +5,8 @@
 //! repository, and blobs answer only where they are linked; a manifest PUT
 //! links the manifest (and its tag) in its repository, refused while a blob
 //! it names is not linked there; manifests by digest or tag within their
-//! repository; a manifest DELETE drops it with its tags and keeps its blobs;
+//! repository; a manifest DELETE by digest drops it with its tags and keeps
+//! its blobs, by tag the tag alone;
 //! a blob DELETE unlinks it in its repository only (the bytes stay, as until
 //! a garbage collection). The spec's error envelope (`BLOB_UNKNOWN`,
 //! `MANIFEST_UNKNOWN`, `MANIFEST_BLOB_UNKNOWN`, `DIGEST_INVALID`) with 404 or
@@ -214,6 +215,13 @@ async fn v2(
     if method == Method::DELETE {
         if let Some(status) = d.refuse_delete {
             return error(status, "UNSUPPORTED");
+        }
+        // by name, `registry:3` removes the tag alone; its manifest stays
+        if !reference.starts_with("sha256:") {
+            return match repo.tags.remove(reference) {
+                Some(_) => StatusCode::ACCEPTED.into_response(),
+                None => error(StatusCode::NOT_FOUND, "MANIFEST_UNKNOWN"),
+            };
         }
         // the manifest and every tag of this repository naming it; its blobs stay
         if repo.manifests.remove(reference).is_none() {
