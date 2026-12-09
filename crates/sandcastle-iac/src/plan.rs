@@ -72,6 +72,37 @@ impl Tofu {
         Ok(Logged { value: (), output })
     }
 
+    /// `init`, then `plan -detailed-exitcode -lock=false` in the root's
+    /// directory of a fresh copy of the checkout, saving no plan: whether it
+    /// has changes (exit 2, not 0). It writes no state, so it takes no lock
+    /// and never stands in an apply's way.
+    pub(crate) async fn plan_drift(&self, request: &PlanRequest) -> anyhow::Result<Logged<bool>> {
+        let dir = fresh_copy(request)?;
+        let (cmd, mut output) = self
+            .init(request, &dir, &["init", "-input=false", "-no-color"])
+            .await?;
+        let plan = cmd(&[
+            "plan",
+            "-input=false",
+            "-no-color",
+            "-lock=false",
+            "-detailed-exitcode",
+        ]);
+        let plan = self.launcher.run(&plan).await?;
+        output.push_str(&plan.combined());
+        match plan.code {
+            Some(0) => Ok(Logged {
+                value: false,
+                output,
+            }),
+            Some(2) => Ok(Logged {
+                value: true,
+                output,
+            }),
+            _ => Err(failed(&request.iac, "plan", output)),
+        }
+    }
+
     async fn init_and_plan(&self, request: &PlanRequest, dir: &Path) -> anyhow::Result<Logged<()>> {
         let iac = &request.iac;
         if let Some(parent) = request.out.parent() {

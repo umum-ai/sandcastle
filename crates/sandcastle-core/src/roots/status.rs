@@ -175,10 +175,7 @@ impl Ops {
     /// The page of the PR `pr` (`owner/repo#N`) on GitHub's web
     /// (`github.web`, else `github.url`).
     pub(super) fn pull_url(&self, pr: &str) -> String {
-        let github = &self.settings.github;
-        let web = github.web.as_deref().unwrap_or(&github.url);
-        let path = pr.replacen('#', "/pull/", 1);
-        format!("{}/{path}", web.trim_end_matches('/'))
+        self.web(&pr.replacen('#', "/pull/", 1))
     }
 }
 

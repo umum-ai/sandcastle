@@ -1,0 +1,245 @@
+//! Drift by a hand merge (docs/root-drift.md#a-pr-merged-by-hand): a PR
+//! merged by someone else before its roots were applied turns its merge's
+//! commit red and is recorded in the repository's one pinned drift issue,
+//! until each of those roots is applied.
+
+use std::sync::Arc;
+
+use sandcastle_core::roots::{DRIFT_CONTEXT, drift_read};
+
+use crate::common::{
+    root_plans::FakePlans,
+    roots_world::{PLATFORM, RootsWorld},
+};
+
+use super::*;
+
+use applying::{apply_start, rest_apply, run_apply};
+use holding::{NET, passes, plan_next, plan_pr, pr};
+use planning::{APPROVER, NET_DNS, approve};
+
+/// The open issues of [`PLATFORM`] that are no pull request, as GitHub
+/// lists them.
+async fn issues(w: &RootsWorld) -> Vec<Value> {
+    let (code, listed) = w.f.read(&format!("/repos/{PLATFORM}/issues")).await;
+    assert_eq!(code, 200, "{listed}");
+    let all = listed.as_array().unwrap().iter();
+    all.filter(|i| i.get("pull_request").is_none())
+        .cloned()
+        .collect()
+}
+
+/// [`PLATFORM`]'s drift issue, the only issue there: its number and body.
+pub async fn issue(w: &RootsWorld) -> Option<(u64, String)> {
+    let issues = issues(w).await;
+    assert!(issues.len() < 2, "{issues:?}");
+    let body = |i: &Value| i["body"].as_str().unwrap().to_owned();
+    (issues.first()).map(|i| (i["number"].as_u64().unwrap(), body(i)))
+}
+
+/// The requests of `serve` that write an issue or pin one.
+pub fn issue_writes(w: &RootsWorld) -> usize {
+    let seen = w.seen.lock().unwrap();
+    let writes = (seen.iter()).filter(|s| {
+        let issues = format!("/repos/{PLATFORM}/issues");
+        s.path == "/graphql"
+            || (s.path == issues && s.method == "POST")
+            || (s.path.starts_with(&issues) && s.method == "PATCH")
+    });
+    writes.count()
+}
+
+/// Sandcastle's latest status on `sha`, if any: its state, description and
+/// link.
+async fn status(w: &RootsWorld, sha: &str) -> Option<(String, String, String)> {
+    let path = format!("/repos/{PLATFORM}/commits/{sha}/status");
+    let (code, combined) = w.f.read(&path).await;
+    assert_eq!(code, 200, "{combined}");
+    let statuses = combined["statuses"].as_array().unwrap().clone();
+    let ours = statuses.iter().find(|s| s["context"] == DRIFT_CONTEXT)?;
+    let text = |key: &str| ours[key].as_str().unwrap().to_owned();
+    Some((text("state"), text("description"), text("target_url")))
+}
+
+/// Merges PR `n` on GitHub as someone, by `method` (`merge`, `squash`), its
+/// delivery handled: the commit that merge put on the base.
+async fn merge_by_hand(w: &mut RootsWorld, n: u64, method: &str) -> String {
+    let path = format!("/_stand/repos/{PLATFORM}/pulls/{n}/merge");
+    let (code, merged) = w.post(0, &path, &json!({ "merge_method": method })).await;
+    assert_eq!(code, 200, "{merged}");
+    assert!(w.handled().await.is_success());
+    let sha = w.pull(n).await["merge_commit_sha"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(w.main().await, sha);
+    sha
+}
+
+/// Approves PR `n` on its current base (its id made anew by a pass that
+/// finds the base moved), plans and applies it, and lets the passes record
+/// it: its roots applied.
+async fn apply_all(w: &mut RootsWorld, n: u64, plans: &Arc<FakePlans>) {
+    if w.record(n).approved.is_none() {
+        approve(w, n).await;
+        w.pass().await;
+        if w.record(n).approved.is_none() {
+            approve(w, n).await;
+        }
+    }
+    passes(w, 2).await;
+    let set = plan_next(w, n, plans).await;
+    let (code, applied) = rest_apply(w, APPROVER, &set).await;
+    assert_eq!(code, 200, "{applied}");
+    w.pass().await;
+    assert!(run_apply(w, &apply_start(w, &set), plans).await);
+    passes(w, 3).await;
+}
+
+#[tokio::test]
+async fn a_hand_merge_turns_its_commit_red() {
+    let mut w = RootsWorld::new(&[NET_DNS, NET], false).await;
+    let plans = FakePlans::new();
+    // approved and planned, never applied
+    let (n, _) = plan_pr(&mut w, NET_DNS.name, &plans).await;
+    let merged = merge_by_hand(&mut w, n, "merge").await;
+    w.pass().await;
+    let (state, description, url) = status(&w, &merged).await.expect("a status");
+    assert_eq!(state, "failure");
+    assert_eq!(
+        description,
+        "Merged before its roots were applied: dns, network"
+    );
+    let (number, body) = issue(&w).await.expect("a drift issue");
+    assert!(
+        url.ends_with(&format!("/{PLATFORM}/issues/{number}")),
+        "{url}"
+    );
+    assert!(
+        body.contains(&format!("`dns`, `network` of {}", pr(n))),
+        "{body}"
+    );
+    // a later commit of the base gets none
+    let later = w.push("main", &[("README.md", "later\n")]).await;
+    passes(&w, 3).await;
+    assert_eq!(status(&w, &later).await, None);
+    assert_eq!(status(&w, &merged).await.unwrap().0, "failure");
+    // never approved
+    let n = w.open(NET.name).await;
+    let merged = merge_by_hand(&mut w, n, "merge").await;
+    w.pass().await;
+    let (state, description, _) = status(&w, &merged).await.expect("a status");
+    assert_eq!(state, "failure");
+    assert!(description.ends_with(": network"), "{description}");
+}
+
+#[tokio::test]
+async fn one_drift_issue_per_repository() {
+    let mut w = RootsWorld::new(&[NET_DNS, NET], false).await;
+    let (one, two) = (w.open(NET_DNS.name).await, w.open(NET.name).await);
+    let first = merge_by_hand(&mut w, one, "merge").await;
+    let (code, _) = w.post(0, "/_stand/issues/drop-next", &json!({})).await;
+    assert_eq!(code, 200);
+    w.pass().await;
+    // opened, its answer lost: the record knows no number yet
+    let (number, _) = issue(&w).await.expect("a drift issue");
+    let (_, drift) = drift_read(&*w.h.store, PLATFORM).unwrap();
+    assert_eq!(drift.issue, None);
+    w.pass().await;
+    let second = merge_by_hand(&mut w, two, "merge").await;
+    passes(&w, 2).await;
+    let (same, body) = issue(&w).await.unwrap();
+    assert_eq!(same, number);
+    for part in [&pr(one), &pr(two), &first, &second] {
+        assert!(body.contains(part.as_str()), "{part}: {body}");
+    }
+    let (_, drift) = drift_read(&*w.h.store, PLATFORM).unwrap();
+    assert_eq!((drift.issue, drift.pinned), (Some(number), true));
+    let writes = issue_writes(&w);
+    passes(&w, 2).await;
+    assert_eq!(issue_writes(&w), writes, "nothing is owed");
+}
+
+#[tokio::test]
+async fn both_reporters_keep_their_entries() {
+    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let plans = FakePlans::new();
+    plans.drifted.lock().unwrap().push("roots/app".into());
+    let n = w.open(NET_DNS.name).await;
+    w.pass().await;
+    let start = w.h.executor.drifts.lock().unwrap()[0].clone();
+    assert!(
+        w.f.drift_run(&w.h, &start, &plans)
+            .run(&start.run)
+            .await
+            .unwrap()
+    );
+    merge_by_hand(&mut w, n, "merge").await;
+    // two passes at once record and publish both
+    tokio::join!(w.pass(), w.pass());
+    w.pass().await;
+    let (_, body) = issue(&w).await.expect("one drift issue");
+    assert!(body.contains(&pr(n)), "{body}");
+    assert!(body.contains("`app`: **drifted**"), "{body}");
+}
+
+#[tokio::test]
+async fn a_refused_pin_is_retried() {
+    let mut w = RootsWorld::new(&[NET], false).await;
+    // three issues of others are pinned
+    let mut others = Vec::new();
+    for i in 0..3 {
+        let path = format!("/_stand/repos/{PLATFORM}/issues");
+        let (code, made) = w
+            .post(0, &path, &json!({"title": format!("other {i}")}))
+            .await;
+        assert_eq!(code, 201, "{made}");
+        let number = made["number"].as_u64().unwrap();
+        let (code, _) = w.post(0, &format!("{path}/{number}/pin"), &json!({})).await;
+        assert_eq!(code, 200);
+        others.push(number);
+    }
+    let n = w.open(NET.name).await;
+    merge_by_hand(&mut w, n, "merge").await;
+    passes(&w, 2).await;
+    let (_, drift) = drift_read(&*w.h.store, PLATFORM).unwrap();
+    let number = drift.issue.expect("opened all the same");
+    assert!(!drift.pinned);
+    let unpin = format!("/_stand/repos/{PLATFORM}/issues/{}/unpin", others[0]);
+    assert_eq!(w.post(0, &unpin, &json!({})).await.0, 200);
+    w.pass().await;
+    let (_, drift) = drift_read(&*w.h.store, PLATFORM).unwrap();
+    assert_eq!((drift.issue, drift.pinned), (Some(number), true));
+}
+
+#[tokio::test]
+async fn a_hand_merge_is_resolved_by_its_applies() {
+    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let plans = FakePlans::new();
+    let n = w.open(NET_DNS.name).await;
+    let merged = merge_by_hand(&mut w, n, "merge").await;
+    w.pass().await;
+    assert_eq!(status(&w, &merged).await.unwrap().0, "failure");
+    apply_all(&mut w, n, &plans).await;
+    assert_eq!(status(&w, &merged).await.unwrap().0, "success");
+    let (_, body) = issue(&w).await.unwrap();
+    assert!(body.contains("**resolved**"), "{body}");
+    assert!(!body.contains("**not applied**"), "{body}");
+}
+
+#[tokio::test]
+async fn a_squash_merge_is_resolved() {
+    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let plans = FakePlans::new();
+    let n = w.open(NET_DNS.name).await;
+    let merged = merge_by_hand(&mut w, n, "squash").await;
+    let base = w.push("main", &[("README.md", "later\n")]).await;
+    w.pass().await;
+    assert_eq!(status(&w, &merged).await.unwrap().0, "failure");
+    apply_all(&mut w, n, &plans).await;
+    assert_eq!(w.main().await, base, "nothing moves the base");
+    assert_eq!(status(&w, &merged).await.unwrap().0, "success");
+    assert_eq!(status(&w, &base).await, None);
+    assert!(issue(&w).await.unwrap().1.contains("**resolved**"));
+    assert!(w.record(n).approved.unwrap().merged);
+}

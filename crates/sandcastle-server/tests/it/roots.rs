@@ -27,6 +27,8 @@ mod applying;
 mod approvals;
 mod config;
 mod dependents;
+mod drift;
+mod drift_plan;
 mod fake;
 mod holding;
 mod lock;

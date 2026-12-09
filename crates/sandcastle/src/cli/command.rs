@@ -154,6 +154,21 @@ pub enum Command {
         #[arg(long)]
         request_id: Option<String>,
     },
+    /// Plan every long-lived root on its repository's default branch now
+    /// (approvers and accounts of `allow`), whatever the day's drift plan
+    /// did: the run, also when one runs already, its roots, and those
+    /// skipped with the pull request holding each. With a run and a root:
+    /// that root's output there (accounts of `allow`), as the drift issue
+    /// links it.
+    DriftPlan {
+        #[command(flatten)]
+        instance: Instance,
+        /// The drift run to read, as the drift issue names it.
+        #[arg(requires = "root")]
+        run: Option<String>,
+        /// The root whose output to read.
+        root: Option<String>,
+    },
     /// The instance's configs: the current one (its id and the control
     /// repository's commit it came from; null while nothing is approved)
     /// and the pending one (its id, commit, the link to its content and its
@@ -271,6 +286,17 @@ impl Command {
                 root,
                 request_id,
             } => unlock_root(cx, &instance, &repo, &root, request_id).await?,
+            Self::DriftPlan {
+                instance,
+                run,
+                root,
+            } => {
+                let call = match (&run, &root) {
+                    (Some(run), Some(root)) => Call::new(Method::GET, &["drift-plans", run, root]),
+                    _ => Call::new(Method::POST, &["drift-plans"]),
+                };
+                rest(cx, &instance, call).await?
+            }
             Self::Config { instance } => {
                 rest(cx, &instance, Call::new(Method::GET, &["config"])).await?
             }

@@ -2,6 +2,7 @@
 //! store and state backend ([`crate::state`]).
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -111,6 +112,10 @@ impl LocalExecutor {
 /// The variable of a root run's environment that holds its token.
 pub const RUN_TOKEN: &str = "SANDCASTLE_GITHUB_TOKEN";
 
+/// The variable of a drift run's environment that holds its tokens, a JSON
+/// object by repository.
+pub const DRIFT_TOKENS: &str = "SANDCASTLE_GITHUB_TOKENS";
+
 #[async_trait]
 impl Executor for LocalExecutor {
     async fn start(
@@ -134,6 +139,21 @@ impl Executor for LocalExecutor {
         let log = self.logs.join(format!("roots-apply-{set}.log"));
         let mut cmd = self.root_command(set, key, token);
         cmd.args[0] = "root-apply".into();
+        self.launch(key, &cmd, &log).await
+    }
+
+    async fn start_drift(
+        &self,
+        run: &str,
+        key: &str,
+        tokens: &BTreeMap<String, String>,
+    ) -> anyhow::Result<String> {
+        let log = self.logs.join(format!("drift-{run}.log"));
+        let mut cmd = self.root_command(run, key, "");
+        cmd.args[0] = "drift-run".into();
+        cmd.env.remove(RUN_TOKEN);
+        cmd.env
+            .insert(DRIFT_TOKENS.into(), serde_json::to_string(tokens)?);
         self.launch(key, &cmd, &log).await
     }
 

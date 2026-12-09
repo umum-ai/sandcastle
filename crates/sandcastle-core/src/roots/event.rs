@@ -110,6 +110,7 @@ impl Ops {
         let Some((revision, _)) = self.snapshot(basis).await? else {
             return Ok(false);
         };
+        self.hand_merged(basis, Some(&pr), &pr.roots, &revision)?;
         if !pr.replied || revision.closed == pr.closed.is_some() {
             return Ok(false);
         }
@@ -199,6 +200,7 @@ impl Ops {
             .filter_map(|name| config.roots.all().iter().find(|r| &r.name == name))
             .cloned()
             .collect();
+        self.hand_merged(basis, old.as_ref(), &roots, &revision)?;
         // a number of its own, so that a head the PR returns to gets an id
         // none of its void ones is
         let selection = old.as_ref().map_or(1, |pr| pr.selection + 1);

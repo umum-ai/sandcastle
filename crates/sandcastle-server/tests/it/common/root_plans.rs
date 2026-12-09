@@ -12,8 +12,8 @@ use std::{
 
 use async_trait::async_trait;
 use sandcastle_core::{
-    providers::{ApplyRequest, IacRunner, Labelled, Logged, PlanRequest, StackOutput},
-    roots::RootRun,
+    providers::{ApplyRequest, GitHub, IacRunner, Labelled, Logged, PlanRequest, StackOutput},
+    roots::{DriftExecution, RootRun},
     staging::Outside,
 };
 use sandcastle_github::HttpGitHub;
@@ -27,6 +27,15 @@ pub struct RootStart {
     pub run: String,
     pub key: String,
     pub token: String,
+    pub id: String,
+}
+
+/// A start of a drift run ([`Executor::start_drift`]).
+#[derive(Debug, Clone)]
+pub struct DriftStart {
+    pub run: String,
+    pub key: String,
+    pub tokens: BTreeMap<String, String>,
     pub id: String,
 }
 
@@ -62,6 +71,10 @@ pub struct FakePlans {
     pub outputs: Mutex<Vec<(String, String)>>,
     pub fails: Mutex<Vec<String>>,
     pub apply_fails: Mutex<Vec<String>>,
+    /// The drift plans asked, each with the files of its directory; those
+    /// of a directory ending in a path of `drifted` show changes.
+    pub drifts: Mutex<Vec<Planned>>,
+    pub drifted: Mutex<Vec<String>>,
     pub providers: Mutex<String>,
     pub hold: Mutex<Option<oneshot::Receiver<()>>>,
     pub held: Notify,
@@ -169,6 +182,30 @@ impl IacRunner for FakePlans {
         Ok(Logged { value: (), output })
     }
 
+    async fn drift(&self, request: &PlanRequest) -> anyhow::Result<Logged<bool>> {
+        self.drifts.lock().unwrap().push(Planned {
+            request: request.clone(),
+            files: files(&request.dir),
+        });
+        let ends = |path: &String| request.dir.ends_with(path);
+        if self.fails.lock().unwrap().iter().any(ends) {
+            return Err(tool_failed(
+                &format!("{} plan failed", request.iac),
+                "Error: no credentials\n".into(),
+            ));
+        }
+        let value = self.drifted.lock().unwrap().iter().any(ends);
+        let output = if value {
+            "Plan: 0 to add, 1 to change, 0 to destroy.\n"
+        } else {
+            "No changes.\n"
+        };
+        Ok(Logged {
+            value,
+            output: output.into(),
+        })
+    }
+
     async fn apply_plan(&self, request: &PlanRequest) -> anyhow::Result<Logged<()>> {
         let applied = Applied {
             request: request.clone(),
@@ -220,6 +257,30 @@ impl IacRunner for FakePlans {
 }
 
 impl OnFake {
+    /// The drift run of `start`, as `sandcastle drift-run` puts it
+    /// together: GitHub by repository, each with its own token alone.
+    pub fn drift_run(
+        &self,
+        h: &Harness,
+        start: &DriftStart,
+        plans: &Arc<FakePlans>,
+    ) -> DriftExecution {
+        let github = |(repo, token): (&String, &String)| {
+            let client =
+                HttpGitHub::new(&self.base).with_token(Some(token.clone()), vec![repo.clone()]);
+            (repo.clone(), Arc::new(client) as Arc<dyn GitHub>)
+        };
+        DriftExecution {
+            store: h.store.clone(),
+            github: start.tokens.iter().map(github).collect(),
+            iac: plans.clone(),
+            binaries: h.converge_as(&start.id).binaries,
+            work: h.work(),
+            execution: start.id.clone(),
+            launch: start.key.clone(),
+        }
+    }
+
     /// The root run of `start`, as `sandcastle root-run` puts it together:
     /// GitHub with the start's token alone, reading the PR's repository
     /// `repo`; the plans on `plans`.

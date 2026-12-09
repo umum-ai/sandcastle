@@ -92,7 +92,10 @@ impl Ops {
             // merged on GitHub by someone else's move: once, so the base's
             // commit now is compared
             let what = format!("the base {} of {shown} against its head", pr.base);
-            let holds = self.github.contains(&basis.repo, &base_sha, &pr.head);
+            // a squash or a rebase holds no head: the commit its merge put
+            // on the base is what the base holds
+            let put = revision.merge_commit.as_deref().unwrap_or(&pr.head);
+            let holds = self.github.contains(&basis.repo, &base_sha, put);
             let holds = self.bounded(&what, holds);
             if !holds.await.map_err(|e| unavailable(format!("{e:#}")))? {
                 // moved off the head since: GitHub makes no test merge of
@@ -103,7 +106,7 @@ impl Ops {
             // commit made, the roots are planned on the base's commit itself
             pr.approved.as_mut().expect("pending").merge = Some(base_sha.clone());
             let line = format!(
-                "{shown}: its base {} holds its head at {base_sha}: the roots of approval {id} are planned there",
+                "{shown}: its base {} holds its merge at {base_sha}: the roots of approval {id} are planned there",
                 pr.base
             );
             return self.record(basis, &pr, generation, line).await;

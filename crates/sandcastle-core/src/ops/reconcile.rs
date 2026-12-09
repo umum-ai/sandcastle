@@ -187,6 +187,9 @@ impl Ops {
         if let Err(e) = Box::pin(self.root_runs(&mut done)).await {
             fail("the root runs", &e, op_on_store(&e));
         }
+        if let Err(e) = Box::pin(self.drift_pass(&mut done)).await {
+            fail("the drift of the roots", &e, op_on_store(&e));
+        }
         let mut swept = Vec::new();
         let limits = &self.limits();
         let sweeper = sweep::Sweeper {

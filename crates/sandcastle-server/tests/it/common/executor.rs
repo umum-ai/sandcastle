@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use sandcastle_core::providers::{Executor, Launch};
 use tokio::sync::{Notify, oneshot};
 
-use super::root_plans::RootStart;
+use super::root_plans::{DriftStart, RootStart};
 
 /// A start to hold (name, seq) and the channel that releases it: `Ok` lets
 /// it succeed, `Err` makes it fail with that message.
@@ -55,6 +55,8 @@ pub struct FakeExecutor {
     pub roots: Mutex<Vec<RootStart>>,
     /// Each apply run started, as [`FakeExecutor::roots`] (`apply-<n>`).
     pub applies: Mutex<Vec<RootStart>>,
+    /// The starts of drift runs.
+    pub drifts: Mutex<Vec<DriftStart>>,
     /// Holds the next root run's start once recorded, signalling
     /// `root_held`, until the test sends.
     pub root_hold: Mutex<Option<oneshot::Receiver<()>>>,
@@ -190,6 +192,27 @@ impl Executor for FakeExecutor {
             id: id.clone(),
         });
         drop(applies);
+        self.alive.lock().unwrap().insert(id.clone());
+        self.spawned.lock().unwrap().insert(key.into(), id.clone());
+        self.keys.lock().unwrap().insert(key.into(), id.clone());
+        Ok(id)
+    }
+
+    async fn start_drift(
+        &self,
+        run: &str,
+        key: &str,
+        tokens: &BTreeMap<String, String>,
+    ) -> anyhow::Result<String> {
+        let mut drifts = self.drifts.lock().unwrap();
+        let id = format!("drift-{}", drifts.len() + 1);
+        drifts.push(DriftStart {
+            run: run.into(),
+            key: key.into(),
+            tokens: tokens.clone(),
+            id: id.clone(),
+        });
+        drop(drifts);
         self.alive.lock().unwrap().insert(id.clone());
         self.spawned.lock().unwrap().insert(key.into(), id.clone());
         self.keys.lock().unwrap().insert(key.into(), id.clone());

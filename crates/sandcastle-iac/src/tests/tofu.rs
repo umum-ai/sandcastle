@@ -247,3 +247,62 @@ async fn root_apply_applies_the_saved_plan_with_its_lock_file() {
     assert_eq!(copied, [".terraform.lock.hcl", "main.tf"]);
     assert_eq!(files(&request.tree), checked_out);
 }
+
+/// `init` succeeds; `plan` exits with the code given.
+struct Exits(Option<i32>, Mutex<Vec<Cmd>>);
+
+#[async_trait]
+impl Launcher for Exits {
+    async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
+        self.1.lock().unwrap().push(cmd.clone());
+        let verb = cmd.args[1].clone();
+        Ok(Output {
+            code: if verb == "plan" { self.0 } else { Some(0) },
+            stdout: format!("tofu {verb} ran\n"),
+            stderr: String::new(),
+        })
+    }
+
+    async fn spawn(&self, _: &Cmd, _: &Path) -> anyhow::Result<String> {
+        unreachable!("tofu runs to its end")
+    }
+}
+
+#[tokio::test]
+async fn a_drift_plans_exit_code_tells_its_changes() {
+    for (code, changes) in [
+        (Some(0), Some(false)),
+        (Some(2), Some(true)),
+        (Some(1), None),
+        (None, None),
+    ] {
+        let data = tempfile::tempdir().unwrap();
+        let request = root(data.path());
+        let launcher = Arc::new(Exits(code, Mutex::default()));
+        let tofu = Tofu {
+            launcher: launcher.clone(),
+            ..tofu(Arc::default(), data.path())
+        };
+        let drift = tofu.drift(&request).await;
+        assert_eq!(drift.as_ref().ok().map(|d| d.value), changes, "{code:?}");
+        match drift {
+            Ok(d) => assert_eq!(d.output, "tofu init ran\ntofu plan ran\n"),
+            Err(e) => {
+                let failed = e.downcast_ref::<ToolFailed>().unwrap();
+                assert!(failed.output.ends_with("tofu plan ran\n"));
+            }
+        }
+        let plan = launcher.1.lock().unwrap()[1].args[1..].to_vec();
+        assert_eq!(
+            plan,
+            [
+                "plan",
+                "-input=false",
+                "-no-color",
+                "-lock=false",
+                "-detailed-exitcode"
+            ]
+        );
+        assert!(!request.out.exists(), "no plan is saved");
+    }
+}

@@ -280,6 +280,10 @@ impl IacRunner for Tofu {
         self.apply_root(request).await
     }
 
+    async fn drift(&self, request: &PlanRequest) -> anyhow::Result<Logged<bool>> {
+        self.plan_drift(request).await
+    }
+
     async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<String> {
         self.run(request, &["destroy", "-auto-approve"], &[])
             .await

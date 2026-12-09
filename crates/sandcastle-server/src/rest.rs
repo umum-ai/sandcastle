@@ -83,6 +83,7 @@ pub fn status(code: &str) -> StatusCode {
         | "plan_set_applied"
         | "root_held"
         | "root_not_held"
+        | "no_roots"
         | "root_applying"
         | "wrong_basis"
         | "already_current"
@@ -158,6 +159,7 @@ pub fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
             "/root-locks/{owner}/{repo}/{root}/unlock",
             axum::routing::post(roots::unlock),
         )
+        .route("/drift-plans", axum::routing::post(roots::drift_plan))
         .route(
             "/stagings/{name}/unlock/{lock}",
             axum::routing::post(unlock),
@@ -173,6 +175,7 @@ pub fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
         .route("/stagings/{name}", get(read).delete(destroy))
         .route("/stagings/{name}/wait", get(wait))
         .route("/stagings/{name}/logs", get(logs))
+        .route("/drift-plans/{run}/{root}", get(roots::drift_output))
         .fallback(unknown_route)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(rest)

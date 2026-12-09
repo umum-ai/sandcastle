@@ -1,7 +1,8 @@
 //! `GET /v1/roots/{owner}/{repo}/{number}`: a PR's roots, read without its
 //! reply, by an approver or an account of `allow` (the route's guard); and
 //! `POST /v1/root-locks/{owner}/{repo}/{root}/unlock`, an approver's
-//! release of a root's hold.
+//! release of a root's hold; `POST /v1/drift-plans`, a drift plan now, and
+//! `GET /v1/drift-plans/{run}/{root}`, a root's output in one.
 
 use axum::{
     Extension, Json,
@@ -11,7 +12,7 @@ use axum::{
 use sandcastle_core::{
     basis::Basis,
     ops::request_id,
-    roots::{RootUnlocked, RootsStatus},
+    roots::{DriftOutput, DriftPlanned, RootUnlocked, RootsStatus},
 };
 
 use super::{Answer, Rest, refusal, sender};
@@ -33,6 +34,22 @@ pub(super) async fn unlock(
         .ops
         .unlock_root(sender.actor, &repo, &root, None, &request);
     Ok(Json(unlocked.await?))
+}
+
+/// Runs a drift plan of every root now: the run, also when one ran
+/// already.
+pub(super) async fn drift_plan(State(rest): State<Rest>) -> Answer<DriftPlanned> {
+    Ok(Json(rest.ops.drift_plan().await?))
+}
+
+/// The output of a root's plan in a drift run, read by an account of
+/// `allow` (the route's guard).
+pub(super) async fn drift_output(
+    State(rest): State<Rest>,
+    path: Result<Path<(String, String)>, PathRejection>,
+) -> Answer<DriftOutput> {
+    let Path((run, root)) = path.map_err(|e| refusal("invalid_path", e.body_text()))?;
+    Ok(Json(rest.ops.drift_output(&run, &root)?))
 }
 
 pub(super) async fn status(

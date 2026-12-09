@@ -147,6 +147,19 @@ enum Command {
         #[arg(long)]
         launch: String,
     },
+    /// Run a drift plan (started by a pass): plan every root of its record
+    /// on its repository's commit with that repository's token of
+    /// `SANDCASTLE_GITHUB_TOKENS`, saving no plan, and exit.
+    DriftRun {
+        #[arg(long)]
+        settings: PathBuf,
+        /// The drift run's id.
+        #[arg(long)]
+        run: String,
+        /// The key it was launched with, as `converge`'s.
+        #[arg(long)]
+        launch: String,
+    },
     /// Serve a fake GitHub from `<repos>/<owner>/<repo>/<branch>/` (local stack
     /// only), with the user authorization of a GitHub App when given its
     /// client id and the file of its client secret (read at the start), and
@@ -213,6 +226,11 @@ async fn main() -> anyhow::Result<()> {
             run,
             launch,
         } => return sandcastle::local::root_run::apply(&settings, &run, launch).await,
+        Command::DriftRun {
+            settings,
+            run,
+            launch,
+        } => return sandcastle::local::root_run::drift(&settings, &run, launch).await,
         Command::FakeGithub(args) => {
             let listen = args.listen;
             (fake_github(*args)?, listen)

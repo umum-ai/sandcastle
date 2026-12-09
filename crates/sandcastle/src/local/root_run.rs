@@ -1,10 +1,12 @@
-//! `sandcastle root-run` and `sandcastle root-apply`: the executions that
-//! plan a plan set's roots on its PR's merge commit, and apply its saved
-//! plans, on the local adapter.
+//! `sandcastle root-run`, `sandcastle root-apply` and `sandcastle
+//! drift-run`: the executions that plan a plan set's roots on its PR's merge
+//! commit, apply its saved plans, and plan every root for drift, on the
+//! local adapter.
 
-use std::{path::Path, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use anyhow::Context as _;
+use sandcastle_core::providers::GitHub;
 use sandcastle_local::process::identity;
 
 use super::Local;
@@ -37,6 +39,41 @@ pub async fn apply(settings: &Path, run: &str, launch: String) -> anyhow::Result
         eprintln!("apply run of the plan set {run}: ended");
     } else {
         eprintln!("apply run of the plan set {run}: its lease is not this start's");
+    }
+    Ok(())
+}
+
+/// `drift-run`: the drift run `run`, as `root-run`, with a token per
+/// repository.
+///
+/// # Errors
+///
+/// As [`run`].
+pub async fn drift(settings: &Path, run: &str, launch: String) -> anyhow::Result<()> {
+    let settings = std::path::absolute(settings)?;
+    let tokens = std::env::var(sandcastle_local::adapters::DRIFT_TOKENS)
+        .context("the drift run's tokens are not in its environment")?;
+    let tokens: BTreeMap<String, String> =
+        serde_json::from_str(&tokens).context("the drift run's tokens")?;
+    let local = Local::load_reading(&settings, "", "")?;
+    let mut github: BTreeMap<String, Arc<dyn GitHub>> = BTreeMap::new();
+    for (repo, token) in tokens {
+        let reading = Local::load_reading(&settings, &token, &repo)?.github;
+        github.insert(repo, reading);
+    }
+    let drift = sandcastle_core::roots::DriftExecution {
+        iac: Arc::new(local.tofu(&settings)),
+        binaries: Arc::new(local.binaries()?),
+        work: local.data.join("work"),
+        execution: identity(std::process::id())?,
+        launch,
+        store: local.store,
+        github,
+    };
+    if drift.run(run).await? {
+        eprintln!("drift plan {run}: ended");
+    } else {
+        eprintln!("drift plan {run}: its lease is not this start's");
     }
     Ok(())
 }

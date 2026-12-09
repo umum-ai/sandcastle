@@ -156,6 +156,7 @@ impl Ops {
                 self.publish_plans(&basis).await,
                 self.publish_applies(&basis).await,
                 self.end_void_applies(&basis).await,
+                self.drift_applied(&basis),
                 self.advance_base(&basis).await,
                 self.hold_waits(&basis).await,
                 self.start_runs(&basis).await,

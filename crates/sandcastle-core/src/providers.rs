@@ -76,6 +76,17 @@ pub trait Executor: Send + Sync {
     async fn start_apply(&self, _set: &str, _key: &str, _token: &str) -> Result<String> {
         anyhow::bail!("this executor applies no root")
     }
+    /// Launches the drift run `run` with the launch key `key` (PRD §14),
+    /// given a token per repository that reads the contents of that one
+    /// alone; returns its id once it is launched.
+    async fn start_drift(
+        &self,
+        _run: &str,
+        _key: &str,
+        _tokens: &BTreeMap<String, String>,
+    ) -> Result<String> {
+        anyhow::bail!("this executor plans no drift")
+    }
 }
 
 /// What became of a launch, by its key ([`Executor::launched`]).
@@ -370,6 +381,14 @@ pub trait IacRunner: Send + Sync {
     /// carrying it).
     async fn apply_plan(&self, _request: &PlanRequest) -> Result<Logged<()>> {
         anyhow::bail!("this runner applies no root")
+    }
+    /// Plans a long-lived root to see whether it drifted: as
+    /// [`IacRunner::plan`], but no plan file is kept and the state's lock is
+    /// not taken. Whether the plan has changes, by the tool's
+    /// `-detailed-exitcode` (0 none, 2 changes; anything else is a
+    /// [`ToolFailed`](crate::process::ToolFailed)), and its output.
+    async fn drift(&self, _request: &PlanRequest) -> Result<Logged<bool>> {
+        anyhow::bail!("this runner plans no drift")
     }
 }
 

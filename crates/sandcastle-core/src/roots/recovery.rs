@@ -67,19 +67,28 @@ impl Ops {
         )))
     }
 
-    /// Whether `run`'s last start is dead: its execution (the lease's, or
-    /// the one its start returned) not alive; with none recorded, its
-    /// launcher dead and its key launched nothing alive.
+    /// Whether `run`'s last start is dead ([`Ops::start_dead`]): the
+    /// lease's execution, or the one its start returned.
     async fn plan_dead(&self, run: &RunRecord) -> Result<bool, OpError> {
+        let id = run.execution.clone().or_else(|| run.started.clone());
+        self.start_dead(id, &run.launcher, &run.key).await
+    }
+
+    /// Whether the start `key` of `launcher` is dead: its execution `id`
+    /// not alive; with none recorded, the launcher dead and its key launched
+    /// nothing alive.
+    pub(super) async fn start_dead(
+        &self,
+        mut id: Option<String>,
+        launcher: &str,
+        key: &str,
+    ) -> Result<bool, OpError> {
         let gone = |e: anyhow::Error| unavailable(format!("{e:#}"));
-        let mut id = run.execution.clone().or_else(|| run.started.clone());
         if id.is_none() {
-            if self.executor.alive(&run.launcher).await.map_err(gone)? {
+            if self.executor.alive(launcher).await.map_err(gone)? {
                 return Ok(false);
             }
-            if let Launch::Execution(started) =
-                self.executor.launched(&run.key).await.map_err(gone)?
-            {
+            if let Launch::Execution(started) = self.executor.launched(key).await.map_err(gone)? {
                 id = Some(started);
             }
         }

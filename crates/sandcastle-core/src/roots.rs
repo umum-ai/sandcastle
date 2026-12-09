@@ -47,6 +47,10 @@ mod advance;
 mod apply;
 mod applying;
 mod approve;
+mod drift;
+mod drift_issue;
+mod drift_plan;
+mod drift_run;
 mod event;
 mod lock;
 mod merge;
@@ -65,6 +69,10 @@ pub use apply::{
     apply_read,
 };
 pub use approve::RootsApproved;
+pub use drift::{Drift, DriftState, Found, HandMerge, ROOT_DRIFT, drift_read};
+pub use drift_issue::{DRIFT_CONTEXT, DRIFT_MARK};
+pub use drift_plan::{DRIFT_PLANS, DriftOutput, DriftPlanned, DriftRepo, DriftRun, drift_run_read};
+pub use drift_run::DriftExecution;
 pub use lock::{
     Hold, ROOT_LOCKS, RootLock, RootLocks, RootUnlocked, UnlockAnswer, locks_read, reopened, waits,
 };
