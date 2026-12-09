@@ -214,19 +214,11 @@ impl Command {
             Self::Create {
                 instance,
                 name,
-                mut overrides,
+                overrides,
                 basis,
                 request_id,
             } => {
-                // with a basis, a first word that is a ref names no staging
-                let name = match name {
-                    Some(name) if basis.is_some() && name.contains('=') => {
-                        overrides.insert(0, name);
-                        None
-                    }
-                    name => name,
-                };
-                let body = create_body(name, &overrides, basis)?;
+                let body = create_body(name, overrides, basis)?;
                 let call = Call::new(Method::POST, &["stagings"]).key(request_id);
                 rest(cx, &instance, call.body(body)).await?
             }
@@ -290,13 +282,7 @@ impl Command {
                 instance,
                 run,
                 root,
-            } => {
-                let call = match (&run, &root) {
-                    (Some(run), Some(root)) => Call::new(Method::GET, &["drift-plans", run, root]),
-                    _ => Call::new(Method::POST, &["drift-plans"]),
-                };
-                rest(cx, &instance, call).await?
-            }
+            } => drift_plan(cx, &instance, run, root).await?,
             Self::Config { instance } => {
                 rest(cx, &instance, Call::new(Method::GET, &["config"])).await?
             }
@@ -356,6 +342,20 @@ async fn unlock_root(
     rest(cx, instance, Call::new(Method::POST, &path).key(request_id)).await
 }
 
+/// `drift-plan`: a drift plan now, or the output of `root` in `run`.
+async fn drift_plan(
+    cx: &Context,
+    instance: &Instance,
+    run: Option<String>,
+    root: Option<String>,
+) -> Res<serde_yaml::Value> {
+    let call = match (&run, &root) {
+        (Some(run), Some(root)) => Call::new(Method::GET, &["drift-plans", run, root]),
+        _ => Call::new(Method::POST, &["drift-plans"]),
+    };
+    rest(cx, instance, call).await
+}
+
 /// `login`: the browser flow, or the exchange of a GitHub token.
 async fn login(cx: &mut Context, instance: &Instance, github_token: bool) -> Res<i32> {
     let at = At::new(instance, cx)?;
@@ -372,9 +372,17 @@ async fn login(cx: &mut Context, instance: &Instance, github_token: bool) -> Res
 /// `<service>=<ref>` overrides and its basis.
 fn create_body(
     name: Option<String>,
-    overrides: &[String],
+    mut overrides: Vec<String>,
     basis: Option<String>,
 ) -> Res<serde_json::Value> {
+    // with a basis, a first word that is a ref names no staging
+    let name = match name {
+        Some(name) if basis.is_some() && name.contains('=') => {
+            overrides.insert(0, name);
+            None
+        }
+        name => name,
+    };
     if name.is_none() && basis.is_none() {
         return Err(said(
             "create names its staging, or gives --basis to take the name from",

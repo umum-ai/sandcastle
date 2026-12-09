@@ -1,7 +1,8 @@
-//! `sandcastle root-run`, `sandcastle root-apply` and `sandcastle
-//! drift-run`: the executions that plan a plan set's roots on its PR's merge
-//! commit, apply its saved plans, and plan every root for drift, on the
-//! local adapter.
+//! The executions of long-lived roots on the local adapter.
+//!
+//! `sandcastle root-run` plans a plan set's roots on its PR's merge commit,
+//! `sandcastle root-apply` applies its saved plans, `sandcastle drift-run`
+//! plans every root for drift.
 
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 

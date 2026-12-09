@@ -195,7 +195,10 @@ impl Ops {
         };
         let pr = format!("{}#{}", basis.repo, basis.number);
         update(&*self.store, &basis.repo, |drift| {
-            drift.merges.entry(pr.clone()).or_insert(entry.clone());
+            drift
+                .merges
+                .entry(pr.clone())
+                .or_insert_with(|| entry.clone());
         })?;
         self.merge_due.notify_one();
         Ok(())

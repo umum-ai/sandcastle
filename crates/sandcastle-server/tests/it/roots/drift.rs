@@ -39,7 +39,7 @@ pub async fn issue(w: &RootsWorld) -> Option<(u64, String)> {
 
 /// The requests of `serve` that write an issue or pin one.
 pub fn issue_writes(w: &RootsWorld) -> usize {
-    let seen = w.seen.lock().unwrap();
+    let seen = w.seen.lock().unwrap().clone();
     let writes = (seen.iter()).filter(|s| {
         let issues = format!("/repos/{PLATFORM}/issues");
         s.path == "/graphql"

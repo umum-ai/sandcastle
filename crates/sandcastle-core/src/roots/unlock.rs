@@ -78,14 +78,14 @@ impl Ops {
             };
             let unsettled = (apply.as_ref())
                 .is_some_and(|a| !a.ended && a.roots.iter().any(|r| r.state.unsettled()));
-            let refused = match &hold {
-                None => Some(refusal(
+            let free = match hold {
+                None => Err(refusal(
                     "root_not_held",
                     format!(
                         "no pull request holds the root `{root}` of {repo}: nothing is released"
                     ),
                 )),
-                Some(hold) if unsettled => Some(refusal(
+                Some(hold) if unsettled => Err(refusal(
                     "root_applying",
                     format!(
                         "the apply of the plan set {} by {}, holding `{root}`, has no outcome yet: unlock it \
@@ -93,19 +93,21 @@ impl Ops {
                         hold.set, hold.pr
                     ),
                 )),
-                Some(_) => None,
+                Some(hold) => Ok(hold),
             };
-            if let Some(refused) = refused {
-                // recorded too: the command replayed is refused again,
-                // whatever the holds are then
-                let answer = refused.given();
-                locks.unlocks.insert(unlock_key(actor, request), refused);
-                if locks_put(&*self.store, repo, &locks, generation)? {
-                    return answer;
+            let hold = match free {
+                Ok(hold) => hold,
+                Err(refused) => {
+                    // recorded too: the command replayed is refused again,
+                    // whatever the holds are then
+                    let answer = refused.given();
+                    locks.unlocks.insert(unlock_key(actor, request), refused);
+                    if locks_put(&*self.store, repo, &locks, generation)? {
+                        return answer;
+                    }
+                    continue;
                 }
-                continue;
-            }
-            let hold = hold.expect("held, or refused above");
+            };
             let state =
                 |a: &super::ApplyRecord| (a.roots.iter().find(|r| r.root == root)).map(|r| r.state);
             let pr = Basis::parse(&hold.pr)
