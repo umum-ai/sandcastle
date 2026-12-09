@@ -64,22 +64,33 @@ impl Registry for FakeRegistry {
                 trapped.notify_one();
                 wait.await;
             }
+            // a manifest naming a blob its repository no longer links is
+            // refused, `MANIFEST_BLOB_UNKNOWN`, and nothing stored
+            let mut repos = repos.lock().unwrap();
+            let repo = repos.entry(inc).or_default();
+            if !(repo.blobs.contains(&layer) && repo.blobs.contains(&config)) {
+                drop(repos);
+                log.lock().unwrap().push(format!("refused {put}"));
+                return false;
+            }
             stored
                 .lock()
                 .unwrap()
                 .insert(put.clone(), manifest.len() as u64);
-            let mut repos = repos.lock().unwrap();
-            let repo = repos.entry(inc).or_default();
             repo.manifests.insert(put.clone(), [layer, config]);
             repo.tags.insert(tag, put.clone());
             drop(repos);
             log.lock().unwrap().push(format!("pushed {put}"));
+            true
         };
         // a held put lands also once its sender is gone; else at once
-        if held {
-            tokio::spawn(land).await?;
+        let landed = if held {
+            tokio::spawn(land).await?
         } else {
-            land.await;
+            land.await
+        };
+        if !landed {
+            return failed("400 Bad Request: MANIFEST_BLOB_UNKNOWN");
         }
         tokio::task::yield_now().await;
         if matches!(error, Some(PushError::Lost)) {

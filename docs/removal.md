@@ -149,12 +149,20 @@ before its hold: an attempt the `Builder` reports running keeps its entry
 until a later pass sees it end and removes its tag, and so does a claim whose
 execution lives, since a local build runs until its execution ends and the
 local builder cannot tell a running attempt from an absent one; a dead local
-execution's claim whose attempt made nothing yet is rewritten with the time
-of that pass (`since`) and asked again by every pass until one interval past
-it, since what its tool handed on before it died (the image to the daemon's
-`docker load`, an asset's manifest put to the registry) can land later: what
-lands within that interval is removed as a claim's, and its blobs wait while
-any claim of the incarnation stays; what lands later is left; a failed
+execution's claim whose attempt made nothing yet does not end what its tool
+handed on before it died (the image to the daemon's `docker load`, an
+asset's manifest put to the registry), which can land at any time: an asset
+claim's stays until the incarnation's blobs are unlinked, after which the
+registry refuses a manifest of that repository (`MANIFEST_BLOB_UNKNOWN`), and
+is asked once more: a tag found then is removed as the claim's, an absent one
+is final, and the claim goes before the blob record; an image claim's goes at
+once, and on the local adapter every removing pass, after the incarnations,
+lists the instance's images and removes each tag of the builder
+(`Builder::tag`) that no `builds/` entry's attempt and no image record of any
+incarnation names (the images listed first, then the entries, then the
+records: a build claims its key before it loads its image, and its image
+record names the tag before its entry is `Built`), one line naming the tag
+and no incarnation (a tag names none); a failed
 attempt's tag too, as a claim's, since a local build can fail after it
 loaded and tagged its image, its ID not written once a destroy removed the
 run's directory), its asset artifacts (manifest, tags and blobs in its
@@ -184,7 +192,8 @@ whose output cannot be recorded keeps its claim, so its tag is settled by a
 takeover or by the removal. A seq that does not end `destroyed` (a destroy
 that names remnants, a failed staging) removes nothing; its bundles are needed
 again. Events and logs stay. Each removal is one line naming what was removed
-and the incarnation (name and seq), on the same channel as the sweeper's.
+and the incarnation (name and seq), on the same channel as the sweeper's
+(an orphan tag's line names the tag alone).
 
 ## Passes that only judge, and the remover
 

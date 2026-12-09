@@ -14,7 +14,11 @@ removed. The sweeper of a live incarnation deletes only a manifest: its other
 artifacts may share a blob (every asset has the same empty config). Removing
 an incarnation deletes, after its manifests, every blob of that record by
 digest in its repository (an answer that the blob is unknown counts as done),
-so the registry answers not found for each there; another incarnation's
+so the registry answers not found for each there, and refuses a manifest
+naming one (`MANIFEST_BLOB_UNKNOWN`): a dead push's claim, which found
+nothing at its tag, outlasts this unlinking and is asked once more after it,
+then goes before the record ([removal](removal.md#removal-with-the-staging));
+another incarnation's
 artifact with the same blob keeps it in its own repository. A push also
 records, before its first upload, the digest of the manifest it will put (kept
 apart from the blobs, which removal unlinks through the blob API). A build

@@ -42,7 +42,9 @@ use super::{REGISTRY, hex};
 /// delayed on the clock or paused, as a request sent and not yet answered (a
 /// delete lands when it is answered, also once its sender is gone), or
 /// failed; a trapped push's manifest put lands when answered, also once
-/// its sender is gone.
+/// its sender is gone, unless its repository no longer links a blob it
+/// names: then it is refused as `MANIFEST_BLOB_UNKNOWN`, nothing stored
+/// (`refused <digest>` in the log).
 ///
 /// Its storage keeps each digest's data (blob or manifest, with its bytes)
 /// apart from the links: an upload or a manifest put stores the data, a

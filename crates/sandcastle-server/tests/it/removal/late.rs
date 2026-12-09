@@ -1,9 +1,10 @@
 //! Late local builds: a `buildx` build whose execution died once it had
 //! handed on what it made (the image to the daemon's `docker load`, or the
-//! asset bundle's manifest put the core sent the registry), which lands
-//! after its staging was destroyed and a removal pass saw nothing tagged.
-//! The image, or the asset bundle, goes with the passes after it lands: no
-//! artifact, no `builds/` entry, no tag is left.
+//! asset bundle's manifest put the core sent the registry), still unlanded
+//! after its staging was destroyed and removal passes saw nothing tagged,
+//! one interval and more apart. The image lands, and goes with the passes
+//! after it as an orphan; the manifest put meets its repository's blobs
+//! unlinked and is refused. No artifact, no `builds/` entry, no tag is left.
 
 use super::*;
 use sandcastle_core::providers::Image;
@@ -50,17 +51,24 @@ async fn late(svc: &str) {
     };
 
     pass(&h).await;
+    h.advance(INTERVAL + 1);
+    pass(&h).await;
     assert!(!published(), "nothing published yet");
-    assert_ne!(keys(&h, "aa-1"), [] as [String; 0], "the claim waits");
+    assert_eq!(keys(&h, "aa-1"), [] as [String; 0], "the claim went");
 
     release.send(()).unwrap();
-    while !published() {
+    let refused = || {
+        let log = h.registry.log.lock().unwrap();
+        log.iter().any(|l| l.starts_with("refused "))
+    };
+    while !(if image { published() } else { refused() }) {
         tokio::task::yield_now().await;
     }
     for _ in 0..3 {
         h.advance(INTERVAL + 1);
         pass(&h).await;
     }
+    assert!(!published());
     assert_eq!(h.buildx.builds().len(), 1, "built once");
     assert_eq!(h.docker.image_ls(&h.instance), NO_IMAGE);
     let repo = h.registry.repo("aa-1");
@@ -70,10 +78,10 @@ async fn late(svc: &str) {
     assert_eq!(keys(&h, "aa-1"), [] as [String; 0]);
 }
 
-/// A dead execution's claim whose attempt made nothing goes one interval
-/// after the pass that saw it so.
+/// A dead execution's claim whose attempt made nothing goes with the pass
+/// that finds it so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn removal_late_local_build_that_never_lands_goes_after_an_interval() {
+async fn removal_late_local_build_that_never_lands_goes_with_the_pass_that_finds_it() {
     let h = Harness::with_buildx("test", &only("hello"));
     h.create("aa", json!({})).await.unwrap();
     let release = h.gates.hold("build", "aa");
@@ -85,12 +93,6 @@ async fn removal_late_local_build_that_never_lands_goes_after_an_interval() {
     h.destroy("aa").await.unwrap();
     pass(&h).await;
     assert_eq!(h.run("aa", 2).await.status, Status::Destroyed);
-    claim(&h, "aa-1");
-    pass(&h).await;
-    h.advance(INTERVAL);
-    pass(&h).await;
-    assert_ne!(keys(&h, "aa-1"), [] as [String; 0], "the claim waits");
-    h.advance(1);
     pass(&h).await;
     assert_eq!(keys(&h, "aa-1"), [] as [String; 0]);
     assert_eq!(h.docker.image_ls(&h.instance), NO_IMAGE);

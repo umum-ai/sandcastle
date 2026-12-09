@@ -339,7 +339,9 @@ impl FakeRegistry {
         let log = self.log.lock().unwrap();
         let deletes = log
             .iter()
-            .filter(|l| !l.starts_with("pushed ") && !l.contains(" blob "))
+            .filter(|l| {
+                !l.starts_with("pushed ") && !l.starts_with("refused ") && !l.contains(" blob ")
+            })
             .cloned()
             .collect();
         drop(log);

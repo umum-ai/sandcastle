@@ -59,6 +59,7 @@ use image::ImageSweep;
 
 mod holds;
 mod image;
+mod orphans;
 mod removal;
 mod sweeper;
 
@@ -300,7 +301,8 @@ pub struct Sweeper<'a> {
 ///
 /// Every bundle, image and asset due is removed, one line each (and one per image's `builds/` entry),
 /// naming what and its last holder; of a destroyed incarnation, everything,
-/// each line naming the incarnation. What fails is reported on stderr and
+/// each line naming the incarnation; then, where the builder does not
+/// publish, every orphan tag of the builder ([`orphans::orphans`]). What fails is reported on stderr and
 /// left to a later pass. A pass that does not remove ([`Sweeper::removes`])
 /// only judges: whether a removal is owed, which it returns.
 ///
@@ -335,6 +337,13 @@ pub async fn sweep(s: &Sweeper<'_>, done: &mut Vec<String>) -> Result<bool, Stor
         if let Err(e) = s.incarnation(&of, &mut images, done).await {
             eprintln!("sweeping {inc}: {e:#}");
         }
+    }
+    // a builder that publishes reports a running attempt: its claim stays
+    if s.removes
+        && !s.builder.publishes()
+        && let Err(e) = orphans::orphans(s, done).await
+    {
+        eprintln!("sweeping orphan image tags: {e:#}");
     }
     Ok(owed)
 }

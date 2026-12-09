@@ -2,8 +2,6 @@
 //! bundles, its `builds/` entries with what their attempts made, then its
 //! blobs.
 
-use std::time::Duration;
-
 use crate::{
     builds::{self, Entry},
     bundles,
@@ -25,12 +23,14 @@ impl Sweeper<'_> {
     /// bundle with no record, its `builds/` entries in every state (a
     /// claim's attempt tag, or the artifact its attempt pushed, removed
     /// first; a claim whose attempt the builder reports running, or whose
-    /// execution lives, stays until a later pass sees it end, and a dead
-    /// local execution's that made nothing yet one interval more; a failed
+    /// execution lives, stays until a later pass sees it end; a failed
     /// attempt's tag goes as a claim's), then, once no claim stays and no
     /// manifest of it can be left in its repository, every blob it pushed,
-    /// by digest, and its blob record last. Each delete of a key is conditional on the generation
-    /// read: of passes that overlap, the one that wins writes the line.
+    /// by digest; then a dead local push's claim that found nothing at its
+    /// tag is asked once more, the registry now refusing its manifest; and
+    /// the blob record last. Each delete of a key is conditional on the
+    /// generation read: of passes that overlap, the one that wins writes the
+    /// line.
     pub(super) async fn remove(&self, of: &Of<'_>, done: &mut Vec<String>) -> anyhow::Result<()> {
         let (store, inc) = (self.store, of.inc);
         let whose = of.whose(None);
@@ -42,26 +42,27 @@ impl Sweeper<'_> {
                 done.push(format!("removed bundle {}; {whose}", &key[prefix.len()..]));
             }
         }
-        let mut manifests = false;
+        // claims whose dead local push may still put a manifest: asked once
+        // more once the registry refuses it
+        let (mut stays, mut waits) = (false, Vec::new());
         for key in store.list(&format!("{}{inc}/", builds::BUILDS))? {
-            match self.remove_entry(of, &key, &whose, done).await {
-                Ok(true) => {}
+            match self.remove_entry(of, &key, &whose, false, done).await {
+                Ok(Left::Gone) => {}
+                Ok(Left::Waits) => waits.push(key),
                 // what a claim kept may still push, blobs too: they wait
-                Ok(false) => manifests = true,
+                Ok(Left::Stays) => stays = true,
                 Err(e) => {
                     // an asset claim's manifest may be left: its blobs wait
-                    manifests = true;
+                    stays = true;
                     eprintln!("removing {key}: {e:#}; a later pass tries again");
                 }
             }
         }
-        if manifests || !store.list(&records(inc, "assets"))?.is_empty() {
+        if stays || !store.list(&records(inc, "assets"))?.is_empty() {
             return Ok(());
         }
-        let Some((generation, blobs)) = read_blobs(store, inc)? else {
-            return Ok(());
-        };
-        for digest in &blobs.digests {
+        let blobs = read_blobs(store, inc)?;
+        for digest in blobs.iter().flat_map(|(_, b)| &b.digests) {
             let reference = self.registry.reference(inc, digest);
             match answered(self.clock, self.registry.delete_blob(inc, digest)).await {
                 Some(Ok(())) => {}
@@ -74,6 +75,20 @@ impl Sweeper<'_> {
             }
             fault!(self.faults, "remove-after-blob");
         }
+        // the fence: with no blob of its repository linked, the registry
+        // refuses any manifest put (`MANIFEST_BLOB_UNKNOWN`), so what a
+        // waiting claim's tag shows now is final
+        for key in waits {
+            if self.remove_entry(of, &key, &whose, true, done).await? != Left::Gone {
+                return Ok(());
+            }
+        }
+        if !store.list(&records(inc, "assets"))?.is_empty() {
+            return Ok(());
+        }
+        let Some((generation, blobs)) = blobs else {
+            return Ok(());
+        };
         let owed = blobs.digests.iter().chain(&blobs.manifests);
         reclaim::owe(store, inc, owed.cloned().collect())?;
         if delete(store, &blobs_key(inc), generation)? {
@@ -90,21 +105,22 @@ impl Sweeper<'_> {
     /// what its attempt made (nothing while the attempt still runs: it
     /// stays), so that the pass that wins the delete names it; then that
     /// goes (an image's tag; an asset's manifest, through its record), then
-    /// the entry. A dead local execution's claim that made nothing is
-    /// rewritten `Removing` with no `gone` and `since` this pass: what its
-    /// tool issued may land still (a `docker load`, a registry push), so
-    /// every pass asks again until one interval past `since`. `false` when
-    /// the entry stays.
+    /// the entry. A dead local execution's asset claim that made nothing
+    /// [`Left::Waits`] unless `fenced`: the manifest its push put may land
+    /// still, until the incarnation's blobs are unlinked. A dead local
+    /// execution's image claim that made nothing goes: an image its
+    /// `docker load` lands later is an orphan ([`super::orphans`]).
     async fn remove_entry(
         &self,
         of: &Of<'_>,
         key: &str,
         whose: &str,
+        fenced: bool,
         done: &mut Vec<String>,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<Left> {
         loop {
             let Some((generation, entry)) = builds::read(self.store, key)? else {
-                return Ok(true);
+                return Ok(Left::Gone);
             };
             let what = match entry {
                 Entry::Built { digest, .. } => format!("{key} ({digest})"),
@@ -123,7 +139,6 @@ impl Sweeper<'_> {
                             output,
                             gone,
                             image,
-                            since: None,
                         };
                         builds::write(self.store, key, &removing, generation)?;
                         continue;
@@ -139,25 +154,20 @@ impl Sweeper<'_> {
                     // a local build runs while its execution lives, though
                     // its builder cannot tell it from an absent one
                     if self.executor.alive(&execution).await? {
-                        return Ok(false);
+                        return Ok(Left::Stays);
                     }
-                    let removing = self.removing(of.inc, attempt, output, None).await?;
-                    let Some(removing) = removing else {
-                        return Ok(false);
+                    let Some((gone, image)) = self.made(of.inc, &attempt, output).await? else {
+                        return Ok(Left::Stays);
                     };
-                    builds::write(self.store, key, &removing, generation)?;
-                    continue;
-                }
-                Entry::Removing {
-                    attempt,
-                    output,
-                    gone: None,
-                    since: Some(since),
-                    ..
-                } => {
-                    let removing = self.removing(of.inc, attempt, output, Some(since)).await?;
-                    let Some(removing) = removing else {
-                        return Ok(false);
+                    let pushed = output == Output::Assets && !self.builder.publishes();
+                    if gone.is_none() && pushed && !fenced {
+                        return Ok(Left::Waits);
+                    }
+                    let removing = Entry::Removing {
+                        attempt,
+                        output,
+                        gone,
+                        image,
                     };
                     builds::write(self.store, key, &removing, generation)?;
                     continue;
@@ -167,7 +177,6 @@ impl Sweeper<'_> {
                     output,
                     gone,
                     image,
-                    ..
                 } => {
                     let claim = format!("{key} (claim of attempt {attempt}");
                     match (output, gone) {
@@ -195,38 +204,8 @@ impl Sweeper<'_> {
             if delete(self.store, key, generation)? {
                 done.push(format!("removed {what}; {whose}"));
             }
-            return Ok(true);
+            return Ok(Left::Gone);
         }
-    }
-
-    /// The `Removing` a dead execution's claim of `attempt` is rewritten
-    /// to, naming what the attempt made; `None` while the claim stays: its
-    /// attempt runs, or it is a local one that made nothing yet and one
-    /// interval has not passed `since` the pass that first found so (what
-    /// its tool, dead with it, issued may land later).
-    async fn removing(
-        &self,
-        inc: &str,
-        attempt: String,
-        output: Output,
-        since: Option<Duration>,
-    ) -> anyhow::Result<Option<Entry>> {
-        let Some((gone, image)) = self.made(inc, &attempt, output).await? else {
-            return Ok(None);
-        };
-        let since = match since {
-            _ if gone.is_some() || self.builder.publishes() => None,
-            None => Some(self.now),
-            Some(since) if self.now.saturating_sub(since) <= self.interval => return Ok(None),
-            Some(_) => None,
-        };
-        Ok(Some(Entry::Removing {
-            attempt,
-            output,
-            gone,
-            image,
-            since,
-        }))
     }
 
     /// The manifest `digest` a claim's attempt pushed is removed through its
@@ -312,4 +291,16 @@ impl Sweeper<'_> {
         }
         Ok(false)
     }
+}
+
+/// What [`Sweeper::remove_entry`] left of an entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// Deleted, or gone already.
+    Gone,
+    /// Kept: its attempt runs, or what it made is still being removed.
+    Stays,
+    /// A dead local push's claim that found nothing at its tag, kept until
+    /// the registry can no longer take its manifest.
+    Waits,
 }
