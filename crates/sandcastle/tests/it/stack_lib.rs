@@ -27,6 +27,7 @@ mod package;
 mod registry;
 mod restart;
 mod stack;
+mod stack_up_and_down;
 mod stand_configs_reach;
 mod stand_opens_the_roots_example;
 mod stand_plans_the_roots_example_after_approval;
