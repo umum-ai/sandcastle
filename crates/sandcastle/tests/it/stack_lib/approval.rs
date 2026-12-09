@@ -231,7 +231,7 @@ fn the_reuse_of_a_running_stand_names_each_cli_and_its_login() {
     names_the_clis(&err, &[APPROVER_IN, agent_in]);
     let up = std::fs::read_to_string(format!("{ROOT}/scripts/stack-up.sh")).unwrap();
     assert!(
-        up.contains("    cli_lines\n    cat \"$STACK_DIR/stack.env\"\n    exit 0"),
+        up.contains("    cli_lines\n    deadline=$((SECONDS + 60))\n    roots_env \"$SANDCASTLE_GITHUB_URL\" ||"),
         "the reuse path prints no cli_lines"
     );
 }

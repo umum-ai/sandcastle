@@ -231,7 +231,7 @@ async fn a_comments_json_is_read_whatever_its_content_type() {
 }
 
 #[tokio::test]
-async fn each_demo_account_has_its_permission_on_the_issues_repository() {
+async fn each_demo_account_has_its_permission_on_every_repository_served() {
     let router = installed();
     let token = installation_token(&router, START).await;
     let read = |login: &str, repo: &str, token: &str| {
@@ -256,8 +256,12 @@ async fn each_demo_account_has_its_permission_on_the_issues_repository() {
         read("nobody", ISSUE_REPO, &token).await.0,
         StatusCode::NOT_FOUND
     );
+    // every repository served answers alike; one not served does not
+    let (status, _, body) = read("demo-reader", "demo/web", &token).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(r#""permission":"read""#), "{body}");
     assert_eq!(
-        read("demo-agent", "demo/web", &token).await.0,
+        read("demo-agent", "demo/nowhere", &token).await.0,
         StatusCode::NOT_FOUND
     );
     assert_eq!(

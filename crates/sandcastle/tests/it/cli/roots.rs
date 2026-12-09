@@ -33,6 +33,12 @@ const GOOD: &str = "roots:
   - {name: net, repo: demo/infra, path: roots/net}
 ";
 
+/// The stand's config `yaml` without its own roots (the roots example's,
+/// its last section), so a test's roots stand alone.
+fn own_roots_out(yaml: &str) -> &str {
+    yaml.split("roots:\n").next().unwrap()
+}
+
 /// Asserts `problems` are [`PROBLEMS`], each the end of its line.
 fn the_four(problems: &[String]) {
     assert_eq!(problems.len(), PROBLEMS.len(), "{problems:#?}");
@@ -48,9 +54,9 @@ fn the_four(problems: &[String]) {
 #[tokio::test]
 async fn roots_config_problems() {
     let dir = tempfile::tempdir().unwrap();
-    let config = config_file(dir.path(), |y| format!("{y}{BROKEN}"));
+    let config = config_file(dir.path(), |y| format!("{}{BROKEN}", own_roots_out(&y)));
     the_four(&validate_stand(&config, "main", "main").await.problems());
-    let config = config_file(dir.path(), |y| format!("{y}{GOOD}"));
+    let config = config_file(dir.path(), |y| format!("{}{GOOD}", own_roots_out(&y)));
     validate_stand(&config, "main", "main").await.clean();
 
     let s = Stand::new().await;

@@ -99,6 +99,8 @@ pub struct Extra {
     pub config: Option<Box<dyn FnOnce(String) -> String + Send>>,
     pub repos: Option<tempfile::TempDir>,
     pub gateway: Option<Box<dyn FnOnce(Router) -> Router + Send>>,
+    /// A directory of repositories served beside the others.
+    pub also: Option<std::path::PathBuf>,
 }
 
 /// The fake GitHub served with the App installed, delivering to a `serve`
@@ -149,6 +151,10 @@ impl OnFake {
             Repos::load(control.path()).unwrap()
         } else {
             demo_repos(Some(control.path()))
+        };
+        let repos = match &extra.also {
+            Some(dir) => repos.with(Repos::load(dir).unwrap()).unwrap(),
+            None => repos,
         };
         let current = sandcastle_core::control::Current {
             id: sandcastle_core::config::config_id(text.as_bytes()),

@@ -185,6 +185,8 @@ fn the_printed_github_stop_and_start_restart_the_fake_github_on_its_address_keep
             repos.to_str().unwrap(),
             "--repos",
             s.dir().join("control").to_str().unwrap(),
+            "--repos",
+            s.dir().join("platform").to_str().unwrap(),
             "--client-id",
             "Iv23.sandcastle-stand",
             "--client-secret-file",

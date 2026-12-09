@@ -128,7 +128,7 @@ account_token() { # account
 # comment's JSON (its id among it); on a refusal, or no answer, says the
 # status and the answer on stderr and fails. Bash builtins only, as exchange.
 comment() { # account <number>|edit <comment-id> body
-  local LC_ALL=C method=POST path token body at code line json=""
+  local method=POST path token body out code json
   if [[ "${2:-}" == edit && $# == 4 ]]; then
     method=PATCH path="/repos/$ISSUE_REPO/issues/comments/$3" body="$4"
   elif [[ $# == 3 && "$2" =~ ^[0-9]+$ ]]; then
@@ -141,25 +141,35 @@ comment() { # account <number>|edit <comment-id> body
     echo "comment: $1 is none of demo-agent, demo-outsider, $APPROVER, $READER, $DEMO_BOT" >&2
     return 2
   }
-  body="{\"body\":$(json_string "$body")}"
-  at="${SANDCASTLE_GITHUB_URL#http://}"
-  at="${at%%/*}"
-  { exec 3<>"/dev/tcp/${at%:*}/${at##*:}"; } 2>/dev/null || {
+  out="$(github_api "$method" "$path" "$token" "{\"body\":$(json_string "$body")}")" || {
     echo "comment: $SANDCASTLE_GITHUB_URL does not answer" >&2
     return 1
   }
-  printf '%s %s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nAccept: application/vnd.github+json\r\nConnection: close\r\nContent-Length: %s\r\n\r\n%s' \
-    "$method" "$path" "$at" "$token" "${#body}" "$body" >&3
-  read -r -t 10 _ code _ <&3 || code=""
-  while IFS= read -r -t 10 line <&3 && [[ -n "${line%$'\r'}" ]]; do :; done
-  IFS= read -r -d '' -t 10 json <&3 || true # the body, to the end of the connection
-  exec 3<&-
+  code="${out%%$'\n'*}" json="${out#*$'\n'}"
   if [[ "$code" == 20[01] ]]; then
     echo "$json"
     return 0
   fi
   echo "comment: ${code:-no answer} from $SANDCASTLE_GITHUB_URL$path: $json" >&2
   return 1
+}
+# <method> <path> of the fake GitHub's API at SANDCASTLE_GITHUB_URL, with the
+# bearer token <token> and the JSON <body> when given: prints the answer's
+# status (empty when none came in 10s) on a line, then its body; fails when
+# nothing listens there. Bash builtins only, as exchange.
+github_api() { # method path [token] [body]
+  local LC_ALL=C body="${4:-}" auth="" at code line json=""
+  [[ -z "${3:-}" ]] || auth="Authorization: Bearer $3"$'\r\n'
+  at="${SANDCASTLE_GITHUB_URL#http://}"
+  at="${at%%/*}"
+  { exec 3<>"/dev/tcp/${at%:*}/${at##*:}"; } 2>/dev/null || return 1
+  printf '%s %s HTTP/1.1\r\nHost: %s\r\n%sContent-Type: application/json\r\nAccept: application/vnd.github+json\r\nConnection: close\r\nContent-Length: %s\r\n\r\n%s' \
+    "$1" "$2" "$at" "$auth" "${#body}" "$body" >&3
+  read -r -t 10 _ code _ <&3 || code=""
+  while IFS= read -r -t 10 line <&3 && [[ -n "${line%$'\r'}" ]]; do :; done
+  IFS= read -r -d '' -t 10 json <&3 || true # the body, to the end of the connection
+  exec 3<&-
+  printf '%s\n%s' "$code" "$json"
 }
 # A JSON string of <text>, byte by byte (UTF-8 passes as it is).
 json_string() { # text

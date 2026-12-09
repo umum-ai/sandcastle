@@ -101,7 +101,8 @@ fn the_config_holds_the_three_services_and_the_limits() {
             "demo/hello",
             "demo/web",
             "demo/site",
-            "demo/modules"
+            "demo/modules",
+            "demo/platform"
         ]
     );
     // the site is an asset bundle of its `assets` stage, keyed per staging

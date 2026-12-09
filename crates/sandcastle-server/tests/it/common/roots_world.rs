@@ -122,7 +122,7 @@ fn layout(dir: &Path, repo: &str, branch: &str, files: &[(&str, &str)]) {
 
 /// The settings of the harness's instance, reached at `url`; on the Google
 /// Cloud adapter when `gcp`.
-fn settings(h: &Harness, url: &str, gcp: bool) -> Arc<Settings> {
+pub fn settings(h: &Harness, url: &str, gcp: bool) -> Arc<Settings> {
     let mut text = SETTINGS
         .replace("http://sandcastle.test:8080/", url)
         .replace("{instance}", &h.instance);
@@ -208,6 +208,7 @@ impl RootsWorld {
                     }))
                 }
             })),
+            also: None,
         };
         let f = OnFake::serve_with(&h, settings(&h, &url, gcp), listener, extra).await;
         Self {

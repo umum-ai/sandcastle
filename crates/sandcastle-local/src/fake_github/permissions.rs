@@ -1,5 +1,5 @@
-//! The collaborator permission of the demo accounts and bots on the issues'
-//! repository.
+//! The collaborator permission of the demo accounts and bots on every
+//! repository served.
 
 use std::sync::Arc;
 
@@ -12,18 +12,17 @@ use axum::{
 use serde_json::json;
 
 use super::{
-    BOT_LOGIN, BOTS, ISSUE_REPO,
+    BOT_LOGIN, BOTS,
     comments::{Comments, bad_credentials},
     issues::account,
     request::{RepoRef, not_found},
 };
 
-/// Each demo account's permission on [`ISSUE_REPO`].
+/// Each demo account's permission on every repository served.
 ///
-/// Each demo account's permission on [`ISSUE_REPO`], as GitHub's
-/// collaborator permission names it (`admin`, `write`, `read` or `none`):
-/// demo-reader reads only; demo-outsider may write, so only `allow` keeps it
-/// out. Sandcastle's bot is no collaborator.
+/// As GitHub's collaborator permission names it (`admin`, `write`, `read`
+/// or `none`): demo-reader reads only; demo-outsider may write, so only
+/// `allow` keeps it out. Sandcastle's bot is no collaborator.
 pub const ISSUE_REPO_PERMISSIONS: [(&str, &str); 4] = [
     ("demo-agent", "write"),
     ("demo-outsider", "write"),
@@ -32,7 +31,8 @@ pub const ISSUE_REPO_PERMISSIONS: [(&str, &str); 4] = [
 ];
 
 /// `GET /repos/{owner}/{repo}/collaborators/{username}/permission`: the
-/// permission of a login on [`ISSUE_REPO`], for any token the fake knows.
+/// permission of a login on a repository served, for any token the fake
+/// knows.
 pub(super) async fn permission(
     State(comments): State<Arc<Comments>>,
     headers: header::HeaderMap,
@@ -48,7 +48,12 @@ pub(super) async fn permission(
         None if bot => "none",
         None => return not_found("Not Found"),
     };
-    if format!("{owner}/{repo}") != ISSUE_REPO {
+    if !comments
+        .tokens
+        .repos
+        .by_name
+        .contains_key(&format!("{owner}/{repo}"))
+    {
         return not_found("Not Found");
     }
     let user = account(&login);

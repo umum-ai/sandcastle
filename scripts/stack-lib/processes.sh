@@ -251,15 +251,15 @@ github_stop() {
   echo "the fake GitHub of $EPIC_ID stopped; $SANDCASTLE_GITHUB_START starts it again" >&2
 }
 
-# Starts the fake GitHub on <address>, serving demo/repos and the control
-# repository (CONTROL_DIR) with the stand's
+# Starts the fake GitHub on <address>, serving demo/repos, the control
+# repository (CONTROL_DIR) and the roots example's (PLATFORM_DIR) with the stand's
 # App (its client id, and the file of its client secret, which it reads at
 # every start) and its installation (delivering to serve's WEBHOOK_PATH at
 # <serve-port> with the file of the webhook secret; the App's id and the
 # file of its public key, its tokens living TOKEN_LIFETIME), and prints its
 # port.
 github_launch() { # address serve-port
-  start github "$1" "$BIN" fake-github --repos "$ROOT/demo/repos" --repos "$CONTROL_DIR" \
+  start github "$1" "$BIN" fake-github --repos "$ROOT/demo/repos" --repos "$CONTROL_DIR" --repos "$PLATFORM_DIR" \
     --client-id "$APP_CLIENT_ID" --client-secret-file "$APP_SECRET_FILE" \
     --webhook-url "$(instance_url "$2")$WEBHOOK_PATH" \
     --webhook-secret-file "$WEBHOOK_SECRET_FILE" \

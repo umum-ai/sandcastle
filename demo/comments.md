@@ -18,7 +18,7 @@ the switch of Sandcastle's comment writes.
 
 The accounts, and what a command of each gets:
 
-| Account | `allow` | Permission on `demo/hello` | A `sandcastle list` gets |
+| Account | `allow` | Permission on `demo/hello` (and on every repository the fake serves) | A `sandcastle list` gets |
 |---|---|---|---|
 | `demo-agent` | yes | `write` | a reply |
 | `demo-approver` | yes | `admin` | a reply |

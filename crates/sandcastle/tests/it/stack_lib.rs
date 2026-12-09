@@ -27,7 +27,11 @@ mod registry;
 mod restart;
 mod stack;
 mod stand_configs_reach;
+mod stand_opens_the_roots_example;
+mod stand_plans_the_roots_example_after_approval;
 mod stand_prints_approval;
+mod stand_prints_the_roots_example;
+mod stand_roots_state_lasts_between_runs;
 mod stand_shared_state;
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");

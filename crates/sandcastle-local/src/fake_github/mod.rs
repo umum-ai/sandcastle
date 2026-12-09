@@ -175,9 +175,10 @@
 //!   branch and state; the list takes GitHub's
 //!   `per_page` (default 30, at most 100) and `page` (from 1)
 //! - `GET /repos/{owner}/{repo}/collaborators/{username}/permission` →
-//!   `{permission, role_name, user}` of [`ISSUE_REPO`]'s collaborators
-//!   ([`ISSUE_REPO_PERMISSIONS`]; `none` for the bots), 404 for any other
-//!   login or repository, 401 without a token the fake knows (the
+//!   `{permission, role_name, user}` of the demo accounts on every
+//!   repository served ([`ISSUE_REPO_PERMISSIONS`]; `none` for the bots),
+//!   404 for any other login or a repository not served, 401 without a
+//!   token the fake knows (the
 //!   live installation token, a demo account's or a demo bot's)
 //! - `GET /_stand/comment-writes` → `{refused}`; `POST` of the form
 //!   `refused=true|false` (and optionally `back`, a local path to 303 to)

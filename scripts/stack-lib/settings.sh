@@ -100,16 +100,17 @@ IAC_TERRAFORM_TAMPERED=1.17.2
 # fake GitHub, the instance and the host its stagings publish on, with the
 # limits above; web built with the build secret pkg_token (the env file's
 # PKG_TOKEN) and the stand's package's URL (package_up) as PKG_URL; the
-# stack given the stand's shared state (read_state: SHARED_STATE_FILE).
+# stack given the stand's shared state (read_state: SHARED_STATE_FILE); the
+# roots of the roots example (stack-lib/roots.sh), its repository in repos.
 stack_control() { # publish-host package-url [variant]
-  local allow="demo-agent, $APPROVER, $READER" repos="demo/infra, demo/hello, demo/web, demo/site, demo/modules" stagings="$STAGINGS"
+  local allow="demo-agent, $APPROVER, $READER" repos="demo/infra, demo/hello, demo/web, demo/site, demo/modules, $PLATFORM_REPO" stagings="$STAGINGS"
   local iac="{binary: tofu, version: 1.13.11}"
   case "${3:-main}" in
     main) ;;
     no-agent) allow="$APPROVER, $READER" ;;
     no-approver) allow="demo-agent, $READER" ;;
     low-stagings) stagings=1 ;;
-    missing-repo) repos="demo/infra, demo/hello, demo/web, demo/modules" ;;
+    missing-repo) repos="demo/infra, demo/hello, demo/web, demo/modules, $PLATFORM_REPO" ;;
     tofu-older) iac="{binary: tofu, version: $IAC_OLDER}" ;;
     tofu-missing) iac="{binary: tofu, version: $IAC_MISSING}" ;;
     tofu-tampered) iac="{binary: tofu, version: $IAC_TAMPERED}" ;;
@@ -136,6 +137,7 @@ services:
   site: {repo: demo/site, build: {dockerfile: Dockerfile, target: assets, output: assets, args: {STAGING: "{name}"}}}
 limits: {ttl: $(q "$TTL"), expiry_interval: $(q "$EXPIRY_INTERVAL"), stagings: $stagings}
 YAML
+  roots_config
 }
 
 # Writes the control repository under CONTROL_DIR anew: one branch per

@@ -343,7 +343,7 @@ gcp_run_env() { # reconcile-job scheduler-job image built|reused build-url waite
 
 # stack-up's stdout with both stands: what QA needs of the local one (its
 # URLs, the tokens of the allowed account and the approver, the fake
-# GitHub's URL and tokens) and gcp.env but its attempt commands
+# GitHub's URL and tokens, the roots example's lines) and gcp.env but its attempt commands
 # (SANDCASTLE_GCP_ATTEMPT_*, 47's walk), small enough for the tail a runner
 # keeps; SANDCASTLE_STACK_ENV and SANDCASTLE_GCP_ENV name the files of all
 # the lines.
@@ -365,6 +365,7 @@ gcp_block() { # stack.env gcp.env
       SANDCASTLE_STACK_ENV "$1" \
       SANDCASTLE_GCP_ENV "$2"
   )
+  grep '^SANDCASTLE_ROOTS_' "$1" || true # the roots example's lines (stack-lib/roots.sh)
   grep -v '^SANDCASTLE_GCP_ATTEMPT_' "$2"
 }
 

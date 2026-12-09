@@ -185,6 +185,20 @@
 #   On a fresh stand the first create waits on one approval id listing two
 #   components: the stack (demo/infra, stack) then web's module (demo/web,
 #   deploy); a pending approval waits within the stand's TTL.
+#   SANDCASTLE_ROOTS_NETWORK_PAGE, SANDCASTLE_ROOTS_BOTH_PAGE (the pages on
+#   the fake GitHub of the roots example's pull requests, which every start
+#   opens once the config is approved, as demo-agent: demo/platform#1 changes
+#   the root network alone, #2 network and app, which follows it;
+#   stack-lib/roots.sh, demo/README.md), SANDCASTLE_ROOTS_NETWORK_APPROVE,
+#   SANDCASTLE_ROOTS_BOTH_APPROVE (the approver's command approving each
+#   one's roots: SANDCASTLE_APPROVER_CLI's path, then approve <id>, the id
+#   its roots reply shows, read again at every start; the literal <id> with
+#   SANDCASTLE_UNAPPROVED=1, which waits for no reply),
+#   SANDCASTLE_ROOTS_NETWORK_PUSH, SANDCASTLE_ROOTS_BOTH_PUSH (a curl that
+#   pushes a commit to that PR: a new head voids its id; the next start
+#   prints the new one). Each root's state file is in
+#   $SANDCASTLE_DATA_DIR/roots-state, outside the data directory; stack-down
+#   removes it.
 # The stand's shared state (the config's read_state): every fresh start
 # writes $SANDCASTLE_DATA_DIR/shared-state/terraform.tfstate, outside the
 # data directory serve's settings name (data/), a state of format version 4
@@ -360,6 +374,9 @@ if [[ -f "$STACK_DIR/stack.env" ]]; then
       pause
     done
     cli_lines
+    deadline=$((SECONDS + 60))
+    roots_env "$SANDCASTLE_GITHUB_URL" ||
+      echo "stack-up: the roots example's lines of $EPIC_ID are those of an earlier start" >&2
     cat "$STACK_DIR/stack.env"
     exit 0
   fi
@@ -391,6 +408,7 @@ demo_secret || fail "could not make the stand's env secret"
 shared_state_up || fail "could not make the stand's shared state"
 PACKAGE_URL="$(package_up "$PUBLISH_HOST")" || fail "the package server of $EPIC_ID did not start"
 control_repo "$PUBLISH_HOST" "$PACKAGE_URL" || fail "could not write the control repository of $EPIC_ID"
+platform_repo || fail "could not write the roots example's repository of $EPIC_ID"
 # serve's port first: the fake GitHub delivers webhooks to it
 SERVE_PORT="$(free_port)" || fail "found no free port for serve"
 GITHUB_PORT="$(github_launch 127.0.0.1:0 "$SERVE_PORT")"
@@ -403,4 +421,6 @@ done
 
 SERVE_PORT="$(serve_fresh "$GITHUB_URL" "$REGISTRY" "$SERVE_PORT")"
 fresh_env "$SERVE_PORT" "$GITHUB_URL" "$REGISTRY" >"$STACK_DIR/stack.env"
+deadline=$((SECONDS + 60))
+roots_env "$GITHUB_URL" || fail "the roots example's pull requests of $EPIC_ID got no roots reply"
 cat "$STACK_DIR/stack.env"

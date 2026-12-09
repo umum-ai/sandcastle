@@ -283,7 +283,8 @@ numbers are per repository.
 | PR `demo/hello#10` | open; head `pr-fixes`, body `Fixes #9` |
 
 The heads in `demo/web` and `demo/hello` greet `web from <branch>` and `hello
-from <branch>`. Only the issues and PRs of `demo/hello` take comments.
+from <branch>`. The issues and PRs of `demo/hello` and the PRs of the
+roots example ([below](#the-roots-example-demoplatform)) take comments.
 
 ```sh
 curl -s -X POST "$SANDCASTLE_GITHUB_URL/_stand/repos/demo/hello/issues/7/close"    # {"number":7,"state":"closed"}
@@ -299,3 +300,50 @@ GitHub's memory like pushes: a restart returns every issue and PR to its
 fixture's. The reads (`GET …/issues/<n>`, `…/pulls/<n>`, the open-PRs
 list `GET …/pulls?state=open|closed|all`, `per_page` default 30, at most
 100), the pages and the deliveries all show the current state.
+
+### The roots example: `demo/platform`
+
+`demo/platform` is an adopter's infrastructure repository with two long-lived
+roots ([docs/roots.md](../docs/roots.md)): `network` (`roots/network`) and
+`app` (`roots/app`), whose config entry `depends_on: [network]`. Unlike the
+repositories of `repos/`, it is written per stand, as the control repository
+is (`platform_repo` of `scripts/stack-lib/roots.sh`, under
+`$SANDCASTLE_DATA_DIR/platform`), because each root declares its own
+backend: the local one, its state file `network.tfstate` or `app.tfstate` in
+`$SANDCASTLE_DATA_DIR/roots-state`, an absolute path outside the data
+directory and any run's checkout, so every run of a root plans against the
+same state. Each root is one built-in `terraform_data` and its output: a
+real plan needs no provider and no cloud. `stack-down` removes the
+directory with the stand.
+
+| ref of `demo/platform` | what it is |
+|---|---|
+| `main` | both roots |
+| `network-change` | `main` with `network` changed: the head of `#1` |
+| `network-app-change` | `main` with `network` and `app` changed: the head of `#2` |
+
+The stand's config lists `demo/platform` among `repos` and both roots as
+`roots`. Once the config is approved, every start opens the two PRs as
+`demo-agent` (unless the fake GitHub has them open already), as opened
+deliveries to `serve`, waits for each one's roots reply and prints, per PR
+(`NETWORK` for `#1`, `BOTH` for `#2`): `SANDCASTLE_ROOTS_<PR>_PAGE`, its
+page; `SANDCASTLE_ROOTS_<PR>_APPROVE`, the approver's command approving the
+id its reply shows now (read again at every start; `<id>` with
+`SANDCASTLE_UNAPPROVED=1`, where serve selects nothing until a config is
+approved and a push); `SANDCASTLE_ROOTS_<PR>_PUSH`, the request that pushes
+a commit to it, which voids its id. `#1` selects `network` alone; `#2`
+selects both, and its approval plans `network` while `app` waits for
+`network`'s apply.
+
+```sh
+"$SANDCASTLE_APPROVER_LOGIN"
+eval "$SANDCASTLE_ROOTS_BOTH_APPROVE"      # or the page's form: demo-approver, `sandcastle approve <id>`
+"$SANDCASTLE_RECONCILE"                     # serve's pass runs at once too: the merge commit, the root run
+open "$SANDCASTLE_ROOTS_BOTH_PAGE"          # the one reply: network's plan, its link, app waiting
+eval "$SANDCASTLE_ROOTS_NETWORK_PUSH"       # a new head: #1's id is void, its reply shows the new one
+```
+
+The PRs, their comments and pushes live in the fake GitHub's memory: a
+restart of it forgets them. The next start opens them again, but `serve`
+has their heads recorded already and replies no more: that start waits a
+minute for the replies, says so, and prints the lines of the start before.
