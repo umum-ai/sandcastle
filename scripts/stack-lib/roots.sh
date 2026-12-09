@@ -150,7 +150,7 @@ roots_example() { # github-url
 # plan set it offers), read from the fake GitHub at SANDCASTLE_GITHUB_URL;
 # fails while there is none.
 roots_id() { # number [re]
-  local out json re="$2"
+  local out json re="${2-}"
   [[ -n "$re" ]] || re='under the id `([0-9a-f]{16})`'
   local marker="<!-- sandcastle-reply: roots-${PLATFORM_REPO%%/*}.$1.${PLATFORM_REPO#*/} -->\""
   out="$(github_api GET "/repos/$PLATFORM_REPO/issues/$1/comments?per_page=100")" || return 1

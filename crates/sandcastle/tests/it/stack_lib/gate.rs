@@ -36,7 +36,7 @@ esac
         let (code, out, _) = s.lib(&format!(
             // the fake docker; a removed gate is gone for the next create
             r#"export PATH={}:"$PATH" DOCKER_LOG={} RUNNING={running} GATE={gate:?}
-stand_docker() {{ if [[ "$1 $3" == "rm old-id" ]]; then GATE=""; fi; GATE="$GATE" docker "$@"; }}
+stand_docker() {{ if [[ "$1 ${{3-}}" == "rm old-id" ]]; then GATE=""; fi; GATE="$GATE" docker "$@"; }}
 {call}"#,
             bin.display(),
             log.display()
@@ -155,7 +155,10 @@ esac
     ));
     assert_eq!(code, 0, "{err}");
     let mut up = Command::new("bash")
-        .args(["-c", "source scripts/stack-lib.sh; registry_up 4243"])
+        .args([
+            "-c",
+            "set -euo pipefail; source scripts/stack-lib.sh; registry_up 4243",
+        ])
         .current_dir(ROOT)
         .env("XDG_STATE_HOME", s.state.path())
         .env("EPIC_ID", "t")
@@ -172,7 +175,10 @@ esac
     let holder = gate.split_whitespace().nth(2).unwrap();
     assert!(!holder.starts_with(&format!("{}@", up.id())), "{gate}");
     let (code, (), ()) = Command::new("bash")
-        .args(["-c", "source scripts/stack-lib.sh; registry_gate_take $$"])
+        .args([
+            "-c",
+            "set -euo pipefail; source scripts/stack-lib.sh; registry_gate_take $$",
+        ])
         .current_dir(ROOT)
         .env("XDG_STATE_HOME", s.state.path())
         .env("EPIC_ID", "t")

@@ -157,16 +157,19 @@ fn the_t3_entry_starts_both_stands_with_the_products_timers() {
         entry("stack-down"),
         format!("env {project}./scripts/stack-down.sh")
     );
-    // A command's own environment in an empty one, with stack-up's limit
-    // check and a config in place of the start of services.
+    // A command's own environment in an empty one but the login's HOME,
+    // with stack-up's limit check and a config in place of the start of
+    // services.
     let in_env = |command: &str, script: &str| {
         let prefix = command.strip_suffix("./scripts/stack-up.sh").unwrap();
-        let line =
-            format!("{prefix}bash -c 'source scripts/stack-lib.sh; check_limits && {script}'");
+        let line = format!(
+            "{prefix}bash -c 'set -euo pipefail; source scripts/stack-lib.sh; check_limits && {script}'"
+        );
         let out = Command::new("sh")
             .args(["-c", &line])
             .current_dir(ROOT)
             .env_clear()
+            .env("HOME", "/home/t3")
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -224,7 +227,11 @@ fn the_walks_start_the_local_stand_with_the_product_s_timers() {
 fn stack_up_prints_the_limits_in_effect() {
     let printed = |env: &str| {
         let script = "source scripts/stack-lib.sh; check_limits && stack_env 1 gh tok reg:5000";
-        lib(Some("a"), &format!("{env} bash -c '{script}'")).1
+        lib(
+            Some("a"),
+            &format!("{env} bash -c 'set -euo pipefail; {script}'"),
+        )
+        .1
     };
     let defaults = printed("");
     for line in [
@@ -288,8 +295,9 @@ fn stack_env_prints_the_reconcile_command_of_the_stand() {
         "{\"currentContext\":\"x\"}",
     )
     .unwrap();
-    let script =
-        format!("source {ROOT}/scripts/stack-lib.sh\nstack_scripts\nstack_env 1 gh tok reg:5000");
+    let script = format!(
+        "set -euo pipefail\nsource {ROOT}/scripts/stack-lib.sh\nstack_scripts\nstack_env 1 gh tok reg:5000"
+    );
     let out = Command::new("bash")
         .args(["-c", &script])
         .current_dir(&launch)

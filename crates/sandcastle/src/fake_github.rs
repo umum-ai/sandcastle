@@ -153,7 +153,7 @@ mod tests {
         let out = std::process::Command::new("bash")
             .args([
                 "-c",
-                "source scripts/stack-lib.sh && source scripts/stack-lib/gcp.sh && gcp_github_args https://serve.run.app sc-github-state-1",
+                "set -euo pipefail; source scripts/stack-lib.sh && source scripts/stack-lib/gcp.sh && gcp_github_args https://serve.run.app sc-github-state-1",
             ])
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
             .output()

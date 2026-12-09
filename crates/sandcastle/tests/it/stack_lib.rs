@@ -1,7 +1,8 @@
 //! What `scripts/stack-lib.sh` derives from `EPIC_ID` for `stack-up` and
 //! `stack-down`: the data directory, the Docker label and the pattern that
 //! selects the instance's processes. Ports are not derived: each daemon binds
-//! port 0 and the system gives it a free one.
+//! port 0 and the system gives it a free one. Every script of the stand runs
+//! here under the shell options its entry scripts set, `set -euo pipefail`.
 
 use std::{path::Path, process::Command};
 
@@ -26,6 +27,7 @@ mod package;
 mod registry;
 mod restart;
 mod stack;
+mod stack_up_and_down;
 mod stand_configs_reach;
 mod stand_opens_the_roots_example;
 mod stand_plans_the_roots_example_after_approval;
@@ -41,7 +43,9 @@ const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 fn lib(epic_id: Option<&str>, script: &str) -> (i32, String) {
     let mut bash = Command::new("bash");
     bash.arg("-c")
-        .arg(format!("source scripts/stack-lib.sh; {script}"))
+        .arg(format!(
+            "set -euo pipefail; source scripts/stack-lib.sh; {script}"
+        ))
         .current_dir(ROOT)
         .env("XDG_STATE_HOME", "/state")
         .env_remove("EPIC_ID")
@@ -69,7 +73,7 @@ fn lib_out(script: &str, env: &[(&str, &str)]) -> String {
     let mut bash = Command::new("bash");
     bash.arg("-c")
         .arg(format!(
-            "source scripts/stack-lib.sh; check_limits && {script}"
+            "set -euo pipefail; source scripts/stack-lib.sh; check_limits && {script}"
         ))
         .current_dir(ROOT)
         .env("XDG_STATE_HOME", "/state")
@@ -125,6 +129,8 @@ impl Stand {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
         std::fs::write(dir.join("settings.yaml"), "version: 1\n").unwrap();
+        // stack-up records each process it starts here before it waits for any
+        std::fs::write(dir.join("pids"), "").unwrap();
         let (code, _, err) = stand.lib(&format!(
             r#"stack_scripts && stack_env {serve} {github} tok 127.0.0.1:4243 >"$STACK_DIR/stack.env""#
         ));
@@ -140,7 +146,9 @@ impl Stand {
     fn lib(&self, script: &str) -> (i32, String, String) {
         let out = Command::new("bash")
             .arg("-c")
-            .arg(format!("source scripts/stack-lib.sh; {script}"))
+            .arg(format!(
+                "set -euo pipefail; source scripts/stack-lib.sh; {script}"
+            ))
             .current_dir(ROOT)
             .env("XDG_STATE_HOME", &self.home)
             // where stand scripts are linked when the stand's directory needs quoting
