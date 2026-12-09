@@ -355,6 +355,7 @@ the names it creates (its outputs repeat them):
 | `secrets` | the directory of the secret files, `/var/lib/sandcastle/secrets` in the image: each a link to the file Cloud Run mounts |
 | `env_secrets` | the ids of the adopter's Secret Manager secrets the instance reaches ([gcp secrets](gcp-secrets.md)); none when absent |
 | `build_secrets`, `build_token_secret` | the ids of the adopter's secrets a config's `build_secrets` may name, none when absent; the token secret `<prefix>-build-token` ([gcp secrets](gcp-secrets.md)) |
+| `read_state` | the shared states a config's `read_state` may name, each `gs://<bucket>/<prefix>` (the `gcs` backend's `<prefix>/default.tfstate`), none when absent ([gcp secrets](gcp-secrets.md#shared-states-in-bootstrapgcp)) |
 | `store_bucket` | the Store's bucket |
 | `state_bucket` | the stagings' IaC states |
 | `images_repository` | the Artifact Registry repository of the stagings' images, `<region>-docker.pkg.dev/<project>/<repository>` |
@@ -388,8 +389,8 @@ narrowest resource that holds it (`bootstrap/gcp/identities.tf`):
 
 | Identity | Runs | Can |
 |---|---|---|
-| service | `serve` and the reconcile job | run the converge job with overrides (`run.jobsExecutorWithOverrides` on the job) and read and list its executions (`run.viewer` on the job: the executor role has neither `run.executions.get` nor `.list`); invoke the reconcile job (`run.invoker` on that job alone: the Scheduler's tick calls it with this identity's token); read every instance secret, the App key among them (it mints the executions' tokens); write the whole Store bucket; read the state bucket (`unlock` reads the lock records). Metadata only (`secretmanager.viewer`) of each adopter secret in `env_secrets` and `build_secrets`, each alone (one grant for a name in both lists). Nothing on Artifact Registry or Cloud Build, at the project or on a repository: images are a staging's resources (decision 7), the deployer removes them |
-| deployer | the converge job | read the whole Store bucket, write it but `trust/` and `config/` (`objectAdmin` under an IAM condition excluding both prefixes); write the state bucket; stage and remove build contexts in the source bucket; read the settings secret and the adopter's `env_secrets` (each alone), never the App key's; look up the metadata of each adopter secret in `build_secrets` (`secretmanager.viewer`, each alone); add and destroy versions of the token secret (`secretmanager.secretVersionManager` on it alone); mint access tokens of the builder (`iam.serviceAccountTokenCreator` on the builder account alone, through `iamcredentials`); submit and list builds (`cloudbuild.builds.editor`); deploy Cloud Run services (`run.admin` under an IAM condition: never on the instance's own service and jobs, below) and read every Cloud Run resource (`run.viewer`); act as builder and runtime; push to the images repository, read it and remove from it (`artifactregistry.repoAdmin` on that repository alone: tags and versions, asset bundles among them) |
+| service | `serve` and the reconcile job | run the converge job with overrides (`run.jobsExecutorWithOverrides` on the job) and read and list its executions (`run.viewer` on the job: the executor role has neither `run.executions.get` nor `.list`); invoke the reconcile job (`run.invoker` on that job alone: the Scheduler's tick calls it with this identity's token); read every instance secret, the App key among them (it mints the executions' tokens); write the whole Store bucket; read the state bucket (`unlock` reads the lock records). Metadata only (`secretmanager.viewer`) of each adopter secret in `env_secrets` and `build_secrets`, each alone (one grant for a name in both lists). Read (`storage.objectViewer`) of each `read_state` state's object alone. Nothing on Artifact Registry or Cloud Build, at the project or on a repository: images are a staging's resources (decision 7), the deployer removes them |
+| deployer | the converge job | read the whole Store bucket, write it but `trust/` and `config/` (`objectAdmin` under an IAM condition excluding both prefixes); write the state bucket; stage and remove build contexts in the source bucket; read the settings secret and the adopter's `env_secrets` (each alone), never the App key's; look up the metadata of each adopter secret in `build_secrets` (`secretmanager.viewer`, each alone); read each `read_state` state's object alone (`storage.objectViewer`); add and destroy versions of the token secret (`secretmanager.secretVersionManager` on it alone); mint access tokens of the builder (`iam.serviceAccountTokenCreator` on the builder account alone, through `iamcredentials`); submit and list builds (`cloudbuild.builds.editor`); deploy Cloud Run services (`run.admin` under an IAM condition: never on the instance's own service and jobs, below) and read every Cloud Run resource (`run.viewer`); act as builder and runtime; push to the images repository, read it and remove from it (`artifactregistry.repoAdmin` on that repository alone: tags and versions, asset bundles among them) |
 | builder | Cloud Build | push to the images repository (images, and asset bundles from the asset publishing step); read the build source bucket; write logs; read the values of the adopter's `build_secrets` (each alone) and of the token secret (`secretmanager.secretAccessor`) |
 | runtime | the stagings' services | nothing yet |
 
@@ -449,9 +450,8 @@ kept) makes an instance in a project, in two steps of its variable `image`:
    `serve`'s secrets, one task retried once, 180 s) and the Cloud
    Scheduler job `<prefix>-tick` (enabling `cloudscheduler.googleapis.com`),
    which every 5 minutes POSTs the Run API's `…/jobs/<prefix>-reconcile:run`
-   with an OAuth token of the service identity, retrying a refused run
-   ([recovery](gcp-recovery.md#the-tick-and-its-retries)), its description the module's
-   labels (Scheduler jobs take none), all of that digest.
+   with an OAuth token of the service identity, retrying a refused run ([recovery](gcp-recovery.md#the-tick-and-its-retries)),
+   its description the module's labels (Scheduler jobs take none), all of that digest.
 
 Every bucket (the Store's, the state's, the build source) has soft delete
 off from its creation, uniform access and public access prevented. The
@@ -464,8 +464,8 @@ part and the control repository, the approvers (`serve`'s
 `SANDCASTLE_APPROVERS`) and the App's secrets.
 
 The variables `env_secrets` and `build_secrets` (secret ids of the adopter's
-secrets that a config may name) grant the identities what
-[gcp secrets](gcp-secrets.md#in-bootstrapgcp) says.
+secrets that a config may name) and `read_state` (the shared states it may
+read) grant what [gcp secrets](gcp-secrets.md#in-bootstrapgcp) says.
 
 The sizes are variables too, each with the default of milestone 48 (a CPU as
 Cloud Run takes it, `1` or `1000m`, a memory `512Mi` or `1Gi`): `serve_cpu` /

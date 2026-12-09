@@ -7,6 +7,7 @@ mod bootstrap_gcp;
 mod bootstrap_gcp_build_secrets;
 mod bootstrap_gcp_env_secrets;
 mod bootstrap_gcp_logs;
+mod bootstrap_gcp_read_state;
 mod bootstrap_gcp_tick;
 mod cli;
 #[path = "../../../sandcastle-server/tests/it/common/mod.rs"]

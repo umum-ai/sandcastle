@@ -106,6 +106,18 @@ variable "build_secrets" {
   }
 }
 
+variable "read_state" {
+  description = "The shared states a config's read_state may name, each gs://<bucket>/<prefix> (the gcs backend's <prefix>/default.tfstate): serve and the deployer read that object alone (read_state.tf). A bucket of the instance's own is refused."
+  type        = list(string)
+  default     = []
+  validation {
+    condition = alltrue([for s in var.read_state :
+      can(regex("^gs://[a-z0-9][a-z0-9._-]{1,61}[a-z0-9](/[^/\"\\\\]+)+$", s)) && !can(regex("/\\.\\.?(/|$)", s))
+    ])
+    error_message = "read_state: each gs://<bucket>/<prefix>, a bucket's name and /-separated segments, none empty, . or .., with no \" or \\."
+  }
+}
+
 variable "github_app_id" {
   description = "The GitHub App's id."
   type        = string

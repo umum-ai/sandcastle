@@ -123,8 +123,12 @@ fn settings_cloud_gcp_is_gcp_cloud_and_each_key_an_output() {
     let keys: Vec<String> = object(&gcp).keys().map(ToString::to_string).collect();
     // GcpCloud denies unknown fields and requires every one of its own
     let fields = keys.iter().fold(String::new(), |s, k| {
-        // env_secrets and build_secrets are the lists
-        let v = if k.ends_with("_secrets") { "[]" } else { "x" };
+        // env_secrets, build_secrets and read_state are the lists
+        let v = if k.ends_with("_secrets") || k == "read_state" {
+            "[]"
+        } else {
+            "x"
+        };
         s + "    " + k + ": " + v + "\n"
     });
     let yaml = format!(

@@ -119,3 +119,21 @@ The documented limit: the token lives an hour from its mint, and a build
 waits in the queue up to an hour (`queueTtl`) before its timeout starts;
 a build that runs past its token's lifetime fails where it uses the token
 (a package fetch), not at the fetch step, which reads the version alone.
+
+## Shared states in `bootstrap/gcp`
+
+The variable `read_state` (list of `gs://<bucket>/<prefix>`, default `[]`;
+a bucket's name, then `/`-separated segments, none empty, `.` or `..`, with
+no `"` nor `\`) names the shared states a config's `read_state` may name
+(PRD §12). On each it grants `roles/storage.objectViewer` to the service
+identity (`serve` and the reconcile job, which judge) and to the deployer
+(the converge job, which runs), a bucket IAM binding under a condition on
+the one object `projects/_/buckets/<bucket>/objects/<prefix>/default.tfstate`
+(`read_state.tf`): no write, nothing on the bucket's other objects, no list.
+The bucket needs uniform access (IAM conditions), and whoever applies the
+module the right to set its IAM policy, in whatever project it is. The plan
+fails (a `precondition` of the deployer's grant, `deployer_read_state`) for
+a bucket that is the stagings' state bucket, the Store's or the build
+source's: their names derive from the prefix and the project's number,
+which no variable's validation sees. The settings list them as
+`cloud.gcp.read_state`, an output too.

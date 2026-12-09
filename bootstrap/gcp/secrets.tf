@@ -39,6 +39,7 @@ locals {
     env_secrets        = var.env_secrets
     build_secrets      = var.build_secrets
     build_token_secret = google_secret_manager_secret.build_token.secret_id
+    read_state         = var.read_state
   }
   # each secret's data, base64: the signing key is 32 raw bytes
   secret_data = {
