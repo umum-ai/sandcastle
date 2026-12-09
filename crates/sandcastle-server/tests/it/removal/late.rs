@@ -3,8 +3,11 @@
 //! asset bundle's manifest put the core sent the registry), still unlanded
 //! after its staging was destroyed and removal passes saw nothing tagged,
 //! one interval and more apart. The image lands, and goes with the passes
-//! after it as an orphan; the manifest put meets its repository's blobs
-//! unlinked and is refused. No artifact, no `builds/` entry, no tag is left.
+//! after it as an orphan; the manifest put, accepted before the removal
+//! unlinked its repository's blobs, is cut by the collection's stop of the
+//! registry those freed bytes make due, or, with nothing to collect, lands
+//! and is found by the passes after it. No artifact, no `builds/` entry, no
+//! tag is left.
 
 use super::*;
 use sandcastle_core::providers::Image;
@@ -18,6 +21,11 @@ fn only(svc: &str) -> String {
     let lines = config.lines();
     let kept = lines.filter(|l| !l.starts_with("  ") || l.starts_with(&own));
     kept.flat_map(|l| [l, "\n"]).collect()
+}
+
+/// How many times the registry was stopped.
+fn stops(h: &Harness) -> usize {
+    h.registry.docker().iter().filter(|l| *l == "stop").count()
 }
 
 /// `aa`, building `svc` alone with the local `Buildx`, its execution dead
@@ -55,13 +63,20 @@ async fn late(svc: &str) {
     pass(&h).await;
     assert!(!published(), "nothing published yet");
     assert_eq!(keys(&h, "aa-1"), [] as [String; 0], "the claim went");
+    if !image {
+        assert_eq!(
+            stops(&h),
+            1,
+            "the freed bytes' collection stopped the registry"
+        );
+    }
 
     release.send(()).unwrap();
-    let refused = || {
+    let cut = || {
         let log = h.registry.log.lock().unwrap();
-        log.iter().any(|l| l.starts_with("refused "))
+        log.iter().any(|l| l.starts_with("cut "))
     };
-    while !(if image { published() } else { refused() }) {
+    while !(if image { published() } else { cut() }) {
         tokio::task::yield_now().await;
     }
     for _ in 0..3 {
@@ -106,4 +121,56 @@ async fn removal_late_local_build_of_an_image_leaves_no_image_tag_or_entry() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn removal_late_local_build_of_an_asset_leaves_no_artifact_tag_or_entry() {
     late("site").await;
+}
+
+/// `aa`'s asset push, validated by the registry and not yet written when
+/// its execution died, its bytes those `bb` pushed: the removal unlinks
+/// `aa`'s blobs, but nothing is free to collect, so the registry is never
+/// stopped and the claim waits; the put lands after two passes, and the
+/// passes after it remove the manifest, its tag and the claim, `bb`'s
+/// asset whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removal_late_local_build_of_an_accepted_asset_put_leaves_nothing_and_keeps_the_sharer() {
+    let h = Harness::with_buildx("test", &only("site"));
+    let ready = h.ready("bb", json!({})).await;
+    let digest = ready.builds["site"].digest.clone();
+    let blobs = h.registry.blobs_of("bb-1", &digest);
+    let (release, wait) = tokio::sync::oneshot::channel();
+    *h.registry.trap.lock().unwrap() = Some((Call::Push, Trap::Pause(wait)));
+    h.create("aa", json!({})).await.unwrap();
+    let (live, run) = h.spawn_run("aa", 1);
+    h.registry.trapped.notified().await;
+    assert_eq!(h.registry.repo("aa-1").blobs, h.registry.repo("bb-1").blobs);
+    run.abort();
+    h.executor.kill(&live);
+    h.destroy("aa").await.unwrap();
+    pass(&h).await;
+    assert_eq!(h.run("aa", 2).await.status, Status::Destroyed);
+    let (_, attempt) = claim(&h, "aa-1");
+
+    pass(&h).await;
+    h.advance(INTERVAL + 1);
+    pass(&h).await;
+    assert_eq!(h.registry.tagged("aa-1", &attempt), None);
+    assert!(h.registry.repo("aa-1").blobs.is_empty(), "unlinked");
+    assert_eq!(claim(&h, "aa-1").1, attempt, "the claim waits");
+    assert!(keys(&h, "aa-1").contains(&"sweep/aa-1/blobs".to_owned()));
+    assert_eq!(stops(&h), 0, "nothing to collect");
+
+    release.send(()).unwrap();
+    while h.registry.tagged("aa-1", &attempt).is_none() {
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..3 {
+        pass(&h).await;
+    }
+    let repo = h.registry.repo("aa-1");
+    assert!(repo.manifests.is_empty(), "{repo:?}");
+    assert!(repo.tags.is_empty(), "{repo:?}");
+    assert!(repo.blobs.is_empty(), "{repo:?}");
+    assert_eq!(keys(&h, "aa-1"), [] as [String; 0]);
+    assert_eq!(stops(&h), 0);
+    assert!(h.registry.files("bb-1", &digest).is_some());
+    assert!(blobs.iter().all(|b| h.registry.has_blob("bb-1", b)));
+    assert_eq!(h.buildx.builds().len(), 2);
 }

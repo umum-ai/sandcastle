@@ -52,8 +52,9 @@ impl Registry for FakeRegistry {
         };
         self.pushes.lock().unwrap().push(tag.into());
         let (repos, stored, log) = (self.repos.clone(), self.stored.clone(), self.log.clone());
-        let (trapped, inc, tag, put) = (
+        let (trapped, stops, inc, tag, put) = (
             self.trapped.clone(),
+            self.stops.clone(),
             inc.to_owned(),
             tag.to_owned(),
             digest.clone(),
@@ -61,18 +62,17 @@ impl Registry for FakeRegistry {
         let held = wait.is_some();
         let land = async move {
             if let Some(wait) = wait {
+                // held once validated: a stop of the registry cuts it
+                let sent = *stops.lock().unwrap();
                 trapped.notify_one();
                 wait.await;
+                if *stops.lock().unwrap() != sent {
+                    log.lock().unwrap().push(format!("cut {put}"));
+                    return false;
+                }
             }
-            // a manifest naming a blob its repository no longer links is
-            // refused, `MANIFEST_BLOB_UNKNOWN`, and nothing stored
             let mut repos = repos.lock().unwrap();
             let repo = repos.entry(inc).or_default();
-            if !(repo.blobs.contains(&layer) && repo.blobs.contains(&config)) {
-                drop(repos);
-                log.lock().unwrap().push(format!("refused {put}"));
-                return false;
-            }
             stored
                 .lock()
                 .unwrap()
@@ -90,7 +90,7 @@ impl Registry for FakeRegistry {
             land.await
         };
         if !landed {
-            return failed("400 Bad Request: MANIFEST_BLOB_UNKNOWN");
+            return failed("connection reset by peer");
         }
         tokio::task::yield_now().await;
         if matches!(error, Some(PushError::Lost)) {

@@ -41,10 +41,11 @@ use super::{REGISTRY, hex};
 /// digests to the caller. One call can be trapped ([`FakeRegistry::trap`]):
 /// delayed on the clock or paused, as a request sent and not yet answered (a
 /// delete lands when it is answered, also once its sender is gone), or
-/// failed; a trapped push's manifest put lands when answered, also once
-/// its sender is gone, unless its repository no longer links a blob it
-/// names: then it is refused as `MANIFEST_BLOB_UNKNOWN`, nothing stored
-/// (`refused <digest>` in the log).
+/// failed; a trapped push's manifest put was validated (its blobs linked)
+/// when it was trapped, as the registry checks them before it writes, and
+/// lands when answered, also once its sender is gone, whatever its
+/// repository links by then, unless a stop came first: a stop cuts it,
+/// nothing stored (`cut <digest>` in the log).
 ///
 /// Its storage keeps each digest's data (blob or manifest, with its bytes)
 /// apart from the links: an upload or a manifest put stores the data, a
@@ -110,8 +111,9 @@ pub struct FakeRegistry {
     /// Signalled when a paused collection starts waiting.
     pub free_paused: Arc<Notify>,
     /// Every stop so far: a stop cuts the requests in flight, so a trapped
-    /// presence check that a stop overtook fails as a reset connection.
-    pub stops: Mutex<u64>,
+    /// presence check or manifest put that a stop overtook fails as a reset
+    /// connection.
+    pub stops: Arc<Mutex<u64>>,
 }
 
 /// A trapped call's wait for its answer, if it is trapped.
@@ -198,7 +200,7 @@ impl FakeRegistry {
             faults: Mutex::default(),
             free_pause: Mutex::default(),
             free_paused: Arc::default(),
-            stops: Mutex::default(),
+            stops: Arc::default(),
         }
     }
 

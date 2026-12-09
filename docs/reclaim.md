@@ -14,10 +14,12 @@ removed. The sweeper of a live incarnation deletes only a manifest: its other
 artifacts may share a blob (every asset has the same empty config). Removing
 an incarnation deletes, after its manifests, every blob of that record by
 digest in its repository (an answer that the blob is unknown counts as done),
-so the registry answers not found for each there, and refuses a manifest
-naming one (`MANIFEST_BLOB_UNKNOWN`): a dead push's claim, which found
-nothing at its tag, outlasts this unlinking and is asked once more after it,
-then goes before the record ([removal](removal.md#removal-with-the-staging));
+so the registry answers not found for each there; a manifest put the
+registry already validated still lands after that: while a dead push's
+claim found nothing at its tag, the record stays with it, naming the
+reclamation's counter read at the unlinking, its digests owed at once, and
+both go once a run raised the counter and cleared its hold
+([removal](removal.md#removal-with-the-staging));
 another incarnation's
 artifact with the same blob keeps it in its own repository. A push also
 records, before its first upload, the digest of the manifest it will put (kept
@@ -58,7 +60,9 @@ the first pass that sees it dead; an *unfinished* run (a holder's failure, a
 takeover) is always resumed through its end (collection repeated, the registry
 started and answering, what was freed reported, the batch retired), never
 ended by the fresh run's early exit, and what the run freed (digests and
-bytes) stays recoverable by the taker.
+bytes) stays recoverable by the taker. A counter higher than one a removal recorded,
+with no hold, tells it that a run stopped the registry since and started it
+again.
 
 ## Collection on the local adapter
 

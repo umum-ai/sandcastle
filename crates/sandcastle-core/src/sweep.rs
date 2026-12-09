@@ -128,6 +128,12 @@ pub struct Blobs {
     pub digests: BTreeSet<String>,
     #[serde(default)]
     pub manifests: BTreeSet<String>,
+    /// The reclamation's counter read when a removal unlinked these blobs
+    /// while a dead push's claim found nothing at its tag: claim and record
+    /// stay until a run raised it and cleared its hold (the registry
+    /// stopped in between, ending any put it had accepted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fenced: Option<u64>,
 }
 
 /// The blob record of `inc` with its generation; `None` when it has none.
@@ -163,9 +169,12 @@ pub fn add_blobs(
 ) -> Result<(), StoreError> {
     loop {
         let (generation, mut blobs) = read_blobs(store, inc)?.unwrap_or_default();
-        if digests.iter().all(|d| blobs.digests.contains(d)) && blobs.manifests.contains(manifest) {
+        let known = digests.iter().all(|d| blobs.digests.contains(d));
+        if known && blobs.manifests.contains(manifest) && blobs.fenced.is_none() {
             return Ok(());
         }
+        // a push begun after a fence is not ended by the stop it waits for
+        blobs.fenced = None;
         blobs.digests.extend(digests.iter().cloned());
         blobs.manifests.insert(manifest.to_owned());
         let value = serde_json::to_vec(&blobs).expect("a blob record serializes");

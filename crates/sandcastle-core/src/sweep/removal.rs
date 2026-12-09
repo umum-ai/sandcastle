@@ -13,7 +13,7 @@ use crate::{
 };
 
 use super::{
-    Deleting, REGISTRY_ANSWER, Record, Removal, Sweeper, answered, asset_key, blobs_key,
+    Blobs, Deleting, REGISTRY_ANSWER, Record, Removal, Sweeper, answered, asset_key, blobs_key,
     holds::{Of, delete, no_answer},
     put_at, read, read_blobs, records,
 };
@@ -26,8 +26,11 @@ impl Sweeper<'_> {
     /// execution lives, stays until a later pass sees it end; a failed
     /// attempt's tag goes as a claim's), then, once no claim stays and no
     /// manifest of it can be left in its repository, every blob it pushed,
-    /// by digest; then a dead local push's claim that found nothing at its
-    /// tag is asked once more, the registry now refusing its manifest; and
+    /// by digest; a dead local push's claim that found nothing at its tag
+    /// stays, asked every pass, with the blob record, which the first such
+    /// pass marks with the reclamation's counter (its digests owed), until a
+    /// run raised it and cleared its hold: the registry stopped since, so
+    /// no put it accepted can land, and the claim is asked once more; and
     /// the blob record last. Each delete of a key is conditional on the
     /// generation read: of passes that overlap, the one that wins writes the
     /// line.
@@ -43,7 +46,7 @@ impl Sweeper<'_> {
             }
         }
         // claims whose dead local push may still put a manifest: asked once
-        // more once the registry refuses it
+        // more once the registry stopped since the fence
         let (mut stays, mut waits) = (false, Vec::new());
         for key in store.list(&format!("{}{inc}/", builds::BUILDS))? {
             match self.remove_entry(of, &key, &whose, false, done).await {
@@ -61,7 +64,16 @@ impl Sweeper<'_> {
         if stays || !store.list(&records(inc, "assets"))?.is_empty() {
             return Ok(());
         }
+        // read once the waiting claims' executions were seen dead: only a
+        // stop of the registry after this ends what they sent it
         let blobs = read_blobs(store, inc)?;
+        let (_, reclaim) = reclaim::read(store)?;
+        let fenced = blobs.as_ref().and_then(|(_, b)| b.fenced);
+        if !waits.is_empty()
+            && fenced.is_some_and(|at| reclaim.hold.is_some() || reclaim.counter <= at)
+        {
+            return Ok(());
+        }
         for digest in blobs.iter().flat_map(|(_, b)| &b.digests) {
             let reference = self.registry.reference(inc, digest);
             match answered(self.clock, self.registry.delete_blob(inc, digest)).await {
@@ -75,9 +87,25 @@ impl Sweeper<'_> {
             }
             fault!(self.faults, "remove-after-blob");
         }
-        // the fence: with no blob of its repository linked, the registry
-        // refuses any manifest put (`MANIFEST_BLOB_UNKNOWN`), so what a
-        // waiting claim's tag shows now is final
+        if let (false, Some((generation, record)), None) = (waits.is_empty(), &blobs, fenced) {
+            // the fence: the registry checks a manifest's blobs before it
+            // writes it and its tag, so a put it accepted lands whatever is
+            // unlinked now; owed first, so the bytes, once free, make a
+            // collection due, whose stop ends every accepted put
+            let owed = record.digests.iter().chain(&record.manifests);
+            reclaim::owe(store, inc, owed.cloned().collect())?;
+            let record = Blobs {
+                fenced: Some(reclaim.counter),
+                ..record.clone()
+            };
+            let value = serde_json::to_vec(&record).expect("a blob record serializes");
+            return match store.put(&blobs_key(inc), &value, *generation) {
+                Ok(_) | Err(StoreError::Conflict(_)) => Ok(()),
+                Err(e) => Err(e.into()),
+            };
+        }
+        // the registry stopped since the fence (or no push began: no
+        // record), so what a waiting claim's tag shows now is final
         for key in waits {
             if self.remove_entry(of, &key, &whose, true, done).await? != Left::Gone {
                 return Ok(());
@@ -106,8 +134,8 @@ impl Sweeper<'_> {
     /// stays), so that the pass that wins the delete names it; then that
     /// goes (an image's tag; an asset's manifest, through its record), then
     /// the entry. A dead local execution's asset claim that made nothing
-    /// [`Left::Waits`] unless `fenced`: the manifest its push put may land
-    /// still, until the incarnation's blobs are unlinked. A dead local
+    /// [`Left::Waits`] unless `stopped`: the manifest its push put may land
+    /// still, until the registry stopped after the incarnation's fence. A dead local
     /// execution's image claim that made nothing goes: an image its
     /// `docker load` lands later is an orphan ([`super::orphans`]).
     async fn remove_entry(
@@ -115,7 +143,7 @@ impl Sweeper<'_> {
         of: &Of<'_>,
         key: &str,
         whose: &str,
-        fenced: bool,
+        stopped: bool,
         done: &mut Vec<String>,
     ) -> anyhow::Result<Left> {
         loop {
@@ -160,7 +188,7 @@ impl Sweeper<'_> {
                         return Ok(Left::Stays);
                     };
                     let pushed = output == Output::Assets && !self.builder.publishes();
-                    if gone.is_none() && pushed && !fenced {
+                    if gone.is_none() && pushed && !stopped {
                         return Ok(Left::Waits);
                     }
                     let removing = Entry::Removing {

@@ -152,10 +152,23 @@ local builder cannot tell a running attempt from an absent one; a dead local
 execution's claim whose attempt made nothing yet does not end what its tool
 handed on before it died (the image to the daemon's `docker load`, an
 asset's manifest put to the registry), which can land at any time: an asset
-claim's stays until the incarnation's blobs are unlinked, after which the
-registry refuses a manifest of that repository (`MANIFEST_BLOB_UNKNOWN`), and
-is asked once more: a tag found then is removed as the claim's, an absent one
-is final, and the claim goes before the blob record; an image claim's goes at
+claim's is asked for its tag by every pass, a tag found removed as the
+claim's; while it finds none it stays, with the incarnation's blob record,
+until the registry was stopped after its execution was seen dead: the
+registry checks a manifest's blobs before it writes the manifest and its
+tag, so a put it accepted lands whatever is unlinked after, and only a
+stopped registry holds no request. The pass that first finds such a claim
+unlinks the incarnation's blobs, owes their digests to the reclamation
+(their bytes, once no repository links them, make a collection due) and
+writes the reclamation's counter on the blob record; a later pass that reads
+a higher counter and no hold ([reclaim](reclaim.md#the-run-and-its-hold))
+unlinks the blobs again and asks the tag once more: a tag found then is
+removed as the claim's, an absent one is final, and the claim goes before
+the blob record. A registry stopped by hand raises no counter, bytes another
+repository links make no collection due, and with no
+`cloud.local.registry_container` nothing is reclaimed: such a claim and its
+blob record stay, one tag lookup a pass, until its put lands or a collection
+of the instance ends; an image claim's goes at
 once, and on the local adapter every removing pass, after the incarnations,
 lists the instance's images and removes each tag of the builder
 (`Builder::tag`) that no `builds/` entry's attempt and no image record of any
