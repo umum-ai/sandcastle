@@ -188,3 +188,30 @@ async fn unreachable_secret_is_a_config_problem_over_the_cli() {
         .await
         .refused(&refused);
 }
+
+/// Criterion 5 over the CLI: `config` shows a pending config's problem of a
+/// build secret's source the instance does not reach, naming its id and
+/// the source, as REST does.
+#[tokio::test]
+async fn build_secrets_problems_over_the_cli() {
+    let s = Stand::new().await;
+    s.login().await;
+    let text = CONFIG.replace("{instance}", "test");
+    let mapped = text.replacen(
+        "\nrepos: [",
+        "\nbuild_secrets: {pkg_token: gone}\nrepos: [",
+        1,
+    );
+    assert_ne!(mapped, text);
+    common::push_config(&s.h.github, &s.h.settings, &mapped);
+    sandcastle_server::reconcile(&s.h.new_ops()).await;
+    let configs = s.cli(&["config"]).await.yaml();
+    assert_eq!(configs, s.get("/config").await);
+    let problems = configs["pending"]["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let problem = problems[0].as_str().unwrap();
+    assert!(
+        problem.starts_with("build_secrets.pkg_token: the secret gone cannot be looked up"),
+        "{problem}"
+    );
+}

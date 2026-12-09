@@ -105,7 +105,7 @@ async fn env_secret_follows_its_bundle() {
 }
 
 /// The pending config's problems, as `GET /v1/config` shows them.
-async fn problems(h: &Harness) -> Vec<String> {
+pub(super) async fn problems(h: &Harness) -> Vec<String> {
     let pending = configs(&h.router).await["pending"].clone();
     let problems = pending["problems"].as_array().unwrap().iter();
     problems.map(|p| p.as_str().unwrap().to_owned()).collect()

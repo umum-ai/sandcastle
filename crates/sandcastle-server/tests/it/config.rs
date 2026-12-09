@@ -22,6 +22,7 @@ use sandcastle_core::{
 use serde_json::{Value, json};
 use sha2::Digest as _;
 
+mod build_secrets;
 mod pending;
 mod runs_on;
 mod secret_values;
