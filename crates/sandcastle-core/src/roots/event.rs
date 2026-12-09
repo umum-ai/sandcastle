@@ -205,7 +205,7 @@ impl Ops {
 
     /// The PR's revision as GitHub shows it now, and its base branch's
     /// commit; `None` when it has no such PR.
-    pub(super) async fn snapshot(&self, basis: &Basis) -> Result<Option<Snapshot>, OpError> {
+    pub(crate) async fn snapshot(&self, basis: &Basis) -> Result<Option<Snapshot>, OpError> {
         let what = format!("pull request {}#{}", basis.repo, basis.number);
         let read = self.bounded(&what, self.github.pull_revision(&basis.repo, basis.number));
         let Some(revision) = read.await.map_err(|e| unavailable(format!("{e:#}")))? else {

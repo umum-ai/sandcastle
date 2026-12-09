@@ -67,10 +67,15 @@ impl Ops {
             generation = put(store, &reply, generation)?
                 .ok_or_else(|| anyhow::anyhow!("its record changed meanwhile"))?;
         }
+        // the head a reply showing a plan set may be shown on
+        let mut planned = None;
         if reply.surface == crate::roots::ROOTS {
             // computed again from the PR's record, its latest selection
             let basis = reply.issue()?;
             if let Some((_, pr)) = crate::roots::read(store, &basis)? {
+                if pr.approved.as_ref().is_some_and(|a| a.plan.is_some()) {
+                    planned = Some((basis.clone(), pr.head.clone()));
+                }
                 let body = crate::roots::body(&pr, &basis.repo);
                 if body != reply.body {
                     (reply.body, reply.shown) = (body, false);
@@ -106,6 +111,17 @@ impl Ops {
         }
         if reply.shown {
             return Ok(None);
+        }
+        // a push whose delivery has not come shows no plan of the old head,
+        // also in an edit retried after GitHub refused it
+        if let Some((basis, head)) = planned {
+            let live = self
+                .snapshot(&basis)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            if live.is_none_or(|(revision, _)| revision.head != head) {
+                return Ok(None);
+            }
         }
         self.show(generation, reply, look).await
     }

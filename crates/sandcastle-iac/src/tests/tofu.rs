@@ -27,8 +27,11 @@ fn root(data: &Path) -> PlanRequest {
     }
 }
 
+/// Files, each its path and its content.
+type Files = Vec<(String, String)>;
+
 /// Every file under `dir`, relative to it, with its content.
-fn files(dir: &Path) -> Vec<(String, String)> {
+fn files(dir: &Path) -> Files {
     let mut found = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
     while let Some(next) = todo.pop() {
@@ -52,7 +55,7 @@ fn files(dir: &Path) -> Vec<(String, String)> {
 struct Watched {
     inner: Recorder,
     tree: PathBuf,
-    seen: Mutex<Vec<(Vec<(String, String)>, bool)>>,
+    seen: Mutex<Vec<(Files, bool)>>,
 }
 
 #[async_trait]

@@ -405,3 +405,37 @@ async fn push_after_plan_asks_for_a_new_approval() {
         "{body}"
     );
 }
+
+/// An edit of the reply refused by GitHub once a pass put the set on the
+/// PR's record is retried by a later pass only while the PR's live head is
+/// still the record's: a push between the two, its delivery not come yet,
+/// shows no plan of the old head.
+#[tokio::test]
+async fn a_refused_plan_reply_shows_no_plan_after_a_push() {
+    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let plans = FakePlans::new();
+    let (n, _, start) = approved(&mut w, NET_DNS.name).await;
+    let set = run(&w, &start, &plans).await.unwrap();
+    let before = w.reply(n).await;
+    comment_writes(&w, true).await;
+    w.pass().await;
+    assert_eq!(plan_set(&w, n).map(|s| s.id), Some(set.clone()));
+    assert_eq!(w.reply(n).await, before);
+    w.push(NET_DNS.name, &[("roots/dns/main.tf", "# dns, again\n")])
+        .await;
+    comment_writes(&w, false).await;
+    w.pass().await;
+    let body = w.reply(n).await;
+    assert_eq!(body, before);
+    assert!(!body.contains(&set) && !body.contains("Plan set"), "{body}");
+}
+
+/// Switches the fake's refusal of the bot's comment writes.
+async fn comment_writes(w: &RootsWorld, refused: bool) {
+    let request = axum::http::Request::post("/_stand/comment-writes")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(axum::body::Body::from(format!("refused={refused}")))
+        .unwrap();
+    let (status, answer) = w.fake(request).await;
+    assert_eq!(status, 200, "{answer}");
+}
