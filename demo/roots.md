@@ -95,6 +95,7 @@ For the repository the start prints:
 | line | what it is |
 |---|---|
 | `SANDCASTLE_ROOTS_UNLOCK_<ROOT>` (`NETWORK`, `APP`), `…_COMMENT` | an approver's unlock of that root with the CLI, and the comment, on any PR of `demo/platform` |
+| `SANDCASTLE_ROOTS_UNLOCK_<ROOT>_POST_COMMENT`, `…_POST_COMMENT_OUTSIDER` | the commands that post that comment on `BOTH`'s PR: as the approver, and as `demo-outsider`, no approver: outside `allow`, it may write to the repository |
 | `SANDCASTLE_ROOTS_SLOW_APPLY` | the stand's script `roots-slow`: the next apply that changes a root takes 5 minutes, those after it none (the root's `local-exec` takes the file it leaves) |
 | `SANDCASTLE_ROOTS_INTERRUPT` | the stand's script `roots-interrupt`: kills the stand's apply run, `tofu` with it, as a lost node would, and takes back an armed slow apply |
 | `SANDCASTLE_ROOTS_DRIFT_<ROOT>` | the stand's script `roots-drift`: another text of that root applied by `tofu` on its state, outside Sandcastle |
@@ -139,7 +140,7 @@ hand: `eval "$SANDCASTLE_ROOTS_UNLOCK_NETWORK"`, or its comment on either PR;
 "$SANDCASTLE_ROOTS_SLOW_APPLY"             # before the apply
 "$SANDCASTLE_APPROVER_CLI" apply <id>      # the set #1's reply offers
 "$SANDCASTLE_RECONCILE"                    # the apply run starts; the status reads applying
-"$SANDCASTLE_ROOTS_INTERRUPT"              # fails, saying so, while no apply run runs
+"$SANDCASTLE_ROOTS_INTERRUPT"              # fails, saying what to run first, while no apply run runs
 "$SANDCASTLE_RECONCILE"
 eval "$SANDCASTLE_ROOTS_NETWORK_STATUS"    # network: apply_interrupted, still held by #1
 eval "$SANDCASTLE_ROOTS_UNLOCK_NETWORK"    # replanned: true

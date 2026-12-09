@@ -207,23 +207,31 @@ roots_example() { # github-url
     printf "SANDCASTLE_ROOTS_%s_MOVE_BASE='%s commit'\n" "$pull" "$(script_path base-move)"
     printf "SANDCASTLE_ROOTS_%s_MOVE_BASE_TO_HEAD='%s head %s'\n" "$pull" "$(script_path base-move)" "${numbers[k]}"
   done
-  roots_commands
+  roots_commands "${numbers[-1]}"
 }
 
 # The commands of the example that belong to no one pull request: per root,
 # an approver's unlock of it with the CLI and by comment (on any PR of the
-# repository) and the script that makes it drift; the scripts that make the
+# repository), the commands that post that comment on PR <number> as the
+# approver and as demo-outsider (may write to the repository, outside allow,
+# no approver), and the script that makes it drift; the scripts that make the
 # next apply slow and that interrupt a running one; the drift plan, run now,
 # and the reading of a root's output in it, <run> as the drift plan's answer
-# and the drift issue name it.
-roots_commands() {
-  local root cli
+# and the drift issue name it. Notes, comment lines: the order of the slow
+# apply and the interrupt, and the plan sets a drift makes stale.
+roots_commands() { # number
+  local root cli unlock
   cli="$(script_path approver-cli)"
   for root in network app; do
     printf "SANDCASTLE_ROOTS_UNLOCK_%s='%s unlock-root %s %s'\n" "${root^^}" "$cli" "$PLATFORM_REPO" "$root"
     printf "SANDCASTLE_ROOTS_UNLOCK_%s_COMMENT='sandcastle unlock-root %s %s'\n" "${root^^}" "$PLATFORM_REPO" "$root"
+    unlock="\"$PLATFORM_REPO#$1\" \"sandcastle unlock-root $PLATFORM_REPO $root\""
+    echo "SANDCASTLE_ROOTS_UNLOCK_${root^^}_POST_COMMENT='$(script_path comment) $APPROVER $unlock'"
+    echo "SANDCASTLE_ROOTS_UNLOCK_${root^^}_POST_COMMENT_OUTSIDER='$(script_path comment) demo-outsider $unlock'"
+    echo "# SANDCASTLE_ROOTS_DRIFT_${root^^}: a plan set of $root made before the drift is stale"
     printf "SANDCASTLE_ROOTS_DRIFT_%s='%s %s'\n" "${root^^}" "$(script_path roots-drift)" "$root"
   done
+  echo "# SANDCASTLE_ROOTS_SLOW_APPLY: arm the slow apply first, then apply the plan set, then interrupt it; a set without changes is not slowed"
   printf "SANDCASTLE_ROOTS_%s='%s'\n" \
     SLOW_APPLY "$(script_path roots-slow)" \
     INTERRUPT "$(script_path roots-interrupt)" \
@@ -257,7 +265,7 @@ descendants() { # pid
 roots_interrupt() {
   local pids tree pid until=$((SECONDS + 10))
   pids="$(pgrep -f "${BIN_RE%'( |$)'} root-apply ")" || {
-    echo "roots-interrupt: no apply run of $EPIC_ID runs" >&2
+    echo "roots-interrupt: no apply run of $EPIC_ID runs: first arm the slow apply ($(script_path roots-slow)), then apply a plan set that has changes ($(script_path approver-cli) apply <plan-set-id>, the id from the PR's reply), then interrupt it" >&2
     return 1
   }
   tree="$(for pid in $pids; do descendants "$pid"; done)"

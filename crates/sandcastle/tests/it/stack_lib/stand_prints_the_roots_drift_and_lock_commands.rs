@@ -259,7 +259,15 @@ fn stand_prints_the_roots_drift_and_lock_commands_interrupt_this_stands_apply_al
 
     let (code, _, err) = s.up("roots_interrupt");
     assert_eq!(code, 1, "{err}");
-    assert!(err.contains("no apply run"), "{err}");
+    let path = |name: &str| s.dir().join(name).display().to_string();
+    let refusal = format!(
+        "roots-interrupt: no apply run of t runs: first arm the slow apply ({}), then apply a \
+         plan set that has changes ({} apply <plan-set-id>, the id from the PR's reply), then \
+         interrupt it",
+        path("roots-slow"),
+        path("approver-cli")
+    );
+    assert_eq!(err, refusal);
 }
 
 /// A root's apply ends at once, but the one after `roots-slow`, alone: the

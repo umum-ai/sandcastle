@@ -169,9 +169,9 @@
 #   their numbers),
 #   SANDCASTLE_COMMENT (the path of a script, run as copied with an account
 #   (demo-agent, demo-outsider, demo-approver, demo-reader or
-#   demo-bot[bot], another App's bot), an issue or pull request number (1 to 11) and a
-#   body: posts that comment on the issue or PR through the fake GitHub's
-#   API and prints its JSON,
+#   demo-bot[bot], another App's bot), an issue or pull request number (1 to 11)
+#   of demo/hello, or <owner>/<repo>#<number>, and a body: posts that comment
+#   on the issue or PR through the fake GitHub's API and prints its JSON,
 #   its id among it; with edit and a comment id in place of the number,
 #   replaces the body of that comment, its author's only), e.g.
 #     "$SANDCASTLE_COMMENT" demo-agent 1 'sandcastle list'
@@ -222,12 +222,17 @@
 #   STATUS alone. For the repository: SANDCASTLE_ROOTS_UNLOCK_NETWORK,
 #   SANDCASTLE_ROOTS_UNLOCK_APP (the approver's CLI unlocking that root) and
 #   each one's _COMMENT (the same as a comment on a PR of the repository),
+#   _POST_COMMENT and _POST_COMMENT_OUTSIDER (SANDCASTLE_COMMENT's path
+#   posting that comment on the second PR as demo-approver, and as
+#   demo-outsider: outside allow, may write to the repository, no approver),
 #   SANDCASTLE_ROOTS_SLOW_APPLY (the script roots-slow: the next apply that
-#   changes a root takes 5 minutes, long enough to interrupt),
+#   changes a root takes 5 minutes, long enough to interrupt; a note says it
+#   is armed before the apply),
 #   SANDCASTLE_ROOTS_INTERRUPT (the script roots-interrupt: kills the
 #   stand's apply run and its tofu), SANDCASTLE_ROOTS_DRIFT_NETWORK,
 #   SANDCASTLE_ROOTS_DRIFT_APP (the script roots-drift: changes that root
-#   outside Sandcastle), SANDCASTLE_ROOTS_DRIFT_PLAN (the approver's CLI
+#   outside Sandcastle; a note says it makes an earlier plan set stale),
+#   SANDCASTLE_ROOTS_DRIFT_PLAN (the approver's CLI
 #   running the drift plan now) and SANDCASTLE_ROOTS_DRIFT_OUTPUT (the same
 #   CLI's drift-plan <run> <root>, reading that root's output in a run).
 #   Each root's state file is in

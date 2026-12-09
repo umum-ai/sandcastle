@@ -36,6 +36,7 @@ mod stand_prints_the_roots_apply_commands;
 mod stand_prints_the_roots_drift_and_lock_commands;
 mod stand_prints_the_roots_example;
 mod stand_prints_the_roots_status_and_base_move;
+mod stand_prints_the_roots_unlock_comments;
 mod stand_roots_state_lasts_between_runs;
 mod stand_shared_state;
 mod stand_walks_the_roots_example;

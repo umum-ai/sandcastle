@@ -22,12 +22,14 @@ use super::*;
 /// them), listed newest first, and each one's comments: the roots reply
 /// showing the id of its place in `ids`, or none while `ids` is empty,
 /// offering the plan set of its place in `sets` to apply when there is one.
-/// Every request is a line of `seen`.
+/// Every request is a line of `seen`; a comment posted on a PR is in
+/// `posted` (its PR, the bearer token and the body sent).
 #[derive(Default)]
 pub(super) struct Github {
     pub(super) ids: Mutex<Vec<String>>,
     pub(super) sets: Mutex<Vec<String>>,
     pub(super) opened: Mutex<Vec<String>>,
+    pub(super) posted: Mutex<Vec<(String, String, String)>>,
     taken: usize,
     seen: Mutex<Vec<String>>,
 }
@@ -50,11 +52,15 @@ impl Github {
                 let mut conn = conn.unwrap();
                 let mut reader = BufReader::new(conn.try_clone().unwrap());
                 let (mut first, mut line, mut length) = (String::new(), String::new(), 0);
+                let mut token = String::new();
                 reader.read_line(&mut first).unwrap();
                 while reader.read_line(&mut line).unwrap() > 2 {
                     let lower = line.to_ascii_lowercase();
                     if let Some(n) = lower.strip_prefix("content-length:") {
                         length = n.trim().parse().unwrap();
+                    }
+                    if let Some(sent) = line.strip_prefix("Authorization: Bearer ") {
+                        sent.trim().clone_into(&mut token);
                     }
                     line.clear();
                 }
@@ -62,7 +68,15 @@ impl Github {
                 reader.read_exact(&mut body).unwrap();
                 let body = String::from_utf8(body).unwrap();
                 let first = first.trim_end().trim_end_matches(" HTTP/1.1").to_owned();
-                let (status, answer) = me.answer(&first, &body);
+                let on = (first.strip_prefix("POST /repos/demo/platform/issues/"))
+                    .and_then(|r| r.strip_suffix("/comments"));
+                let (status, answer) = if let Some(n) = on {
+                    let comment = (n.to_owned(), token, body);
+                    me.posted.lock().unwrap().push(comment);
+                    ("201 Created", "{}".into())
+                } else {
+                    me.answer(&first, &body)
+                };
                 me.seen.lock().unwrap().push(first);
                 let _ = write!(
                     conn,

@@ -121,20 +121,21 @@ account_token() { # account
   esac
 }
 # Posts <body> as <account>'s comment on the demo issue or pull request
-# <number> of ISSUE_REPO through the fake GitHub's API (as GitHub's POST
+# <number> of ISSUE_REPO, or of the repository of <owner>/<repo>#<number>,
+# through the fake GitHub's API (as GitHub's POST
 # /repos/{owner}/{repo}/issues/{number}/comments), or with `edit
 # <comment-id>` replaces that comment's body (its author only; PATCH
 # /repos/{owner}/{repo}/issues/comments/{comment_id}), and prints the
 # comment's JSON (its id among it); on a refusal, or no answer, says the
 # status and the answer on stderr and fails. Bash builtins only, as exchange.
-comment() { # account <number>|edit <comment-id> body
+comment() { # account [<owner>/<repo>#]<number>|edit <comment-id> body
   local method=POST path token body out code json
   if [[ "${2:-}" == edit && $# == 4 ]]; then
     method=PATCH path="/repos/$ISSUE_REPO/issues/comments/$3" body="$4"
-  elif [[ $# == 3 && "$2" =~ ^[0-9]+$ ]]; then
-    path="/repos/$ISSUE_REPO/issues/$2/comments" body="$3"
+  elif [[ $# == 3 && "$2" =~ ^(([A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*)#)?([0-9]+)$ ]]; then
+    path="/repos/${BASH_REMATCH[2]:-$ISSUE_REPO}/issues/${BASH_REMATCH[3]}/comments" body="$3"
   else
-    echo "comment: give an account, an issue or pull request number ($ISSUES $PULLS) and a body, or an account, edit, a comment id and a body" >&2
+    echo "comment: give an account, an issue or pull request number of $ISSUE_REPO ($ISSUES $PULLS), or <owner>/<repo>#<number>, and a body, or an account, edit, a comment id and a body" >&2
     return 2
   fi
   token="$(account_token "$1")" || {
