@@ -13,7 +13,7 @@ use super::{
     BOTS, ISSUE_REPO, MAX_COMMENT_CHARS, USERS,
     comments::{Comments, too_long},
     escape,
-    issues::{issue_title, page_path, pull},
+    issues::{issue_title, page_path},
     page::page,
     request::{Params, RepoRef, base},
 };
@@ -24,7 +24,7 @@ pub(super) async fn issue_page(
     State(comments): State<Arc<Comments>>,
     UrlPath((owner, repo, number)): RepoRef,
 ) -> Response {
-    let Some((number, title)) = issue_title(&owner, &repo, &number) else {
+    let Some((number, title)) = issue_title(&comments.states, &owner, &repo, &number) else {
         return page(StatusCode::NOT_FOUND, "Not Found", "<p>No such issue.</p>");
     };
     let all = comments.posted.lock().unwrap();
@@ -57,7 +57,7 @@ pub(super) async fn issue_page(
         };
         format!(
             "<p id=\"{id}\">{what}: {state}</p><form method=\"post\" action=\"/_stand/{id}\"><input type=\"hidden\" name=\"refused\" value=\"{flipped}\"><input type=\"hidden\" name=\"back\" value=\"{}\"><button>{button}</button></form>",
-            page_path(number),
+            page_path(&comments.states, number),
         )
     };
     let switch = [
@@ -77,10 +77,13 @@ pub(super) async fn issue_page(
         .states
         .current(ISSUE_REPO, number)
         .map_or("open", |s| s.state());
-    let head = pull(ISSUE_REPO, number).map_or(String::new(), |p| {
-        let gone = if p.head_deleted { " (deleted)" } else { "" };
-        format!("<p id=\"pull\">head {}{gone}, {state}</p>", escape(p.head))
-    });
+    let head = comments
+        .states
+        .pull(ISSUE_REPO, number)
+        .map_or(String::new(), |p| {
+            let gone = if p.head_deleted { " (deleted)" } else { "" };
+            format!("<p id=\"pull\">head {}{gone}, {state}</p>", escape(p.head))
+        });
     let body = format!(
         "{switch}<p>{ISSUE_REPO}#{number}</p>{head}<ol id=\"comments\">{shown}</ol><form method=\"post\"><label>As <select name=\"login\">{accounts}</select></label><br><textarea name=\"body\" rows=\"4\" cols=\"60\"></textarea><br><label>Created at <input name=\"created_at\" placeholder=\"now, or 2026-12-07T10:00:00Z\"></label><br><button>Comment</button></form>"
     );
@@ -96,7 +99,7 @@ pub(super) async fn issue_post(
     UrlPath((owner, repo, number)): RepoRef,
     Form(params): Form<Params>,
 ) -> Response {
-    let Some((number, _)) = issue_title(&owner, &repo, &number) else {
+    let Some((number, _)) = issue_title(&comments.states, &owner, &repo, &number) else {
         return page(StatusCode::NOT_FOUND, "Not Found", "<p>No such issue.</p>");
     };
     let login = params
@@ -131,7 +134,7 @@ pub(super) async fn issue_post(
     comments.create(&base(&headers), number, login, body, created_at);
     (
         StatusCode::SEE_OTHER,
-        [(header::LOCATION, page_path(number))],
+        [(header::LOCATION, page_path(&comments.states, number))],
     )
         .into_response()
 }

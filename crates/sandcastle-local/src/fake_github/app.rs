@@ -28,7 +28,7 @@ use super::{
 pub const SECOND_OWNER: &str = "demo-second";
 
 /// The id of the installation holding the repository `full_name`.
-fn installation_of(full_name: &str) -> u64 {
+pub(super) fn installation_of(full_name: &str) -> u64 {
     let owner = full_name.split_once('/').map_or("", |(owner, _)| owner);
     if owner.eq_ignore_ascii_case(SECOND_OWNER) {
         2
@@ -107,7 +107,7 @@ pub(super) async fn repo_installation(
         "repository_selection": "all",
         "access_tokens_url": format!("{base}/app/installations/{id}/access_tokens"),
         "permissions": permissions(),
-        "events": ["issue_comment"],
+        "events": ["issue_comment", "pull_request"],
     }))
     .into_response()
 }

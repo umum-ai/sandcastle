@@ -76,7 +76,7 @@ pub(super) async fn compare(
 /// A line diff of `old` and `new`, every line of both: kept ones prefixed
 /// `  `, removed `- `, added `+ ` (a longest common subsequence; the
 /// stand's files are small).
-fn diff(old: &str, new: &str) -> String {
+pub(super) fn diff(old: &str, new: &str) -> String {
     let (a, b): (Vec<_>, Vec<_>) = (old.lines().collect(), new.lines().collect());
     // lcs[i][j]: the common length of a[i..] and b[j..]
     let mut lcs = vec![vec![0usize; b.len() + 1]; a.len() + 1];

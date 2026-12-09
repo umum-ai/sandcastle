@@ -1,6 +1,6 @@
 //! The fake's kept state ([`Repos::with_state`]): what it records, kept
 //! across a restart. Everything a request or a delivery changes (the
-//! comments and their deliveries, the states of issues and PRs, the pushes,
+//! comments and their deliveries, the PRs created, the states of issues and PRs, the pushes,
 //! the moved default branches, the user and installation tokens with their
 //! requests and revocations, the armed revocation, the switches, the
 //! App's delivery log) is one record, [`KEY`],
@@ -42,7 +42,7 @@ use super::{
     comments::{Comment, Comments},
     hook_log::Entry,
     oauth::Oauth,
-    states::Status,
+    states::{Created, Status},
     tokens::{Record, Tokens},
 };
 
@@ -64,6 +64,9 @@ struct Snapshot {
     pushes: BTreeMap<String, BTreeMap<String, usize>>,
     /// Repository → number → status.
     states: BTreeMap<String, BTreeMap<u64, Status>>,
+    /// The PRs created, in the order created.
+    #[serde(default)]
+    pulls: Vec<Created>,
     user_tokens: HashMap<String, String>,
     comments: Vec<Comment>,
     next_id: u64,
@@ -140,6 +143,7 @@ impl Persist {
             moved: self.repos.moved.lock().unwrap().clone(),
             pushes,
             states,
+            pulls: self.repos.states.created(),
             user_tokens: self.oauth.tokens.lock().unwrap().clone(),
             comments: self.comments.posted.lock().unwrap().clone(),
             next_id: self.comments.next_id.load(Ordering::SeqCst),
@@ -153,6 +157,7 @@ impl Persist {
 
     /// Puts `s` in memory, in place of what memory holds.
     fn restore(&self, s: Snapshot) {
+        self.repos.states.restore_created(s.pulls);
         let mut made = self.repos.pushes.lock().unwrap();
         for ((repo, branch), commits) in made.iter_mut() {
             let kept = s.pushes.get(repo).and_then(|b| b.get(branch));
@@ -162,8 +167,9 @@ impl Persist {
         drop(made);
         for (repo, branches) in s.pushes {
             for (branch, count) in branches {
-                let pull = super::PULLS
-                    .iter()
+                let pulls = self.repos.states.pulls().into_iter();
+                let pull = pulls
+                    .filter(|p| p.fork.is_none())
                     .find(|p| p.repo == repo && p.head == branch);
                 let key = (repo.clone(), branch);
                 let made = || {

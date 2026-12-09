@@ -1,5 +1,6 @@
-//! The deliveries of the comments' `issue_comment` events to the
-//! installation's webhook URL, and `/_stand/deliveries/{comment_id}`.
+//! The deliveries of the comments' `issue_comment` events (and the signing
+//! and sending of every event) to the installation's webhook URL, and
+//! `/_stand/deliveries/{comment_id}`.
 
 use std::sync::Arc;
 
@@ -15,11 +16,63 @@ use super::{
     ISSUE_REPO, ISSUES,
     comments::{Comment, Comments, comment_json},
     hook_log::{Sent, delivery_headers},
-    issues::{ISSUE_AUTHOR, MERGED_AT, account, page_path, pull},
+    issues::{ISSUE_AUTHOR, MERGED_AT, account, page_path},
     oauth::random_hex,
 };
 
+/// A repository as a delivery's `repository` shows it.
+pub(super) fn repository(base: &str, full_name: &str, id: u64) -> serde_json::Value {
+    let (owner, name) = full_name.split_once('/').unwrap_or_default();
+    json!({
+        "id": id,
+        "node_id": format!("R_{id}"),
+        "name": name,
+        "full_name": full_name,
+        "private": false,
+        "owner": {"login": owner, "id": 100, "type": "Organization"},
+        "html_url": format!("{base}/{full_name}"),
+        "url": format!("{base}/repos/{full_name}"),
+    })
+}
+
 impl Comments {
+    /// Sends `payload` as GitHub delivers the event `event` (`action`), in
+    /// the background: signed over the exact bytes sent, each attempt in the
+    /// App's delivery log (`hook_log`), `about` its log line. The bytes
+    /// sent; none without an installation, when nothing is sent.
+    pub(super) fn send_event(
+        &self,
+        (event, action): (&str, &str),
+        payload: &serde_json::Value,
+        about: String,
+    ) -> Option<String> {
+        let installation = self.installation.as_ref()?;
+        let body = serde_json::to_string(payload).expect("JSON");
+        let signed = sandcastle_core::webhook::signature(
+            installation.webhook_secret.as_bytes(),
+            body.as_bytes(),
+        );
+        let guid = random_hex(32);
+        let guid = format!(
+            "{}-{}-{}-{}-{}",
+            &guid[..8],
+            &guid[8..12],
+            &guid[12..16],
+            &guid[16..20],
+            &guid[20..]
+        );
+        let sent = Sent {
+            headers: delivery_headers(event, &guid, signed),
+            guid,
+            event: event.into(),
+            action: action.into(),
+            body: body.clone(),
+            about,
+        };
+        self.log.send(Arc::new(sent), false);
+        Some(body)
+    }
+
     /// Delivers the `issue_comment` event `action` of `comment` by `sender`,
     /// as GitHub does, in the background: its JSON signed over the exact
     /// bytes sent, each attempt in the App's delivery log (`hook_log`).
@@ -32,9 +85,9 @@ impl Comments {
         sender: &str,
         from: Option<&str>,
     ) {
-        let Some(installation) = self.installation.clone() else {
+        if self.installation.is_none() {
             return;
-        };
+        }
         let count = self
             .posted
             .lock()
@@ -42,8 +95,7 @@ impl Comments {
             .iter()
             .filter(|c| c.number == comment.number)
             .count();
-        let (owner, name) = ISSUE_REPO.split_once('/').unwrap_or_default();
-        let pull = pull(ISSUE_REPO, comment.number);
+        let pull = self.states.pull(ISSUE_REPO, comment.number);
         let status = self.states.current(ISSUE_REPO, comment.number);
         let title = ISSUES.iter().find(|(n, _)| *n == comment.number);
         let title = pull.map(|p| p.title).or_else(|| title.map(|(_, t)| *t));
@@ -56,21 +108,12 @@ impl Comments {
                 "title": title.unwrap_or_default(),
                 "state": status.map_or("open", |s| s.state()),
                 "url": format!("{base}/repos/{ISSUE_REPO}/issues/{}", comment.number),
-                "html_url": format!("{base}{}", page_path(comment.number)),
+                "html_url": format!("{base}{}", page_path(&self.states, comment.number)),
                 "user": account(ISSUE_AUTHOR),
                 "comments": count,
             },
-            "comment": comment_json(base, comment),
-            "repository": {
-                "id": 1,
-                "node_id": "R_1",
-                "name": name,
-                "full_name": ISSUE_REPO,
-                "private": false,
-                "owner": {"login": owner, "id": 100, "type": "Organization"},
-                "html_url": format!("{base}/{ISSUE_REPO}"),
-                "url": format!("{base}/repos/{ISSUE_REPO}"),
-            },
+            "comment": comment_json(&self.states, base, comment),
+            "repository": repository(base, ISSUE_REPO, 1),
             "sender": account(sender),
             "installation": {"id": 1, "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uMQ=="},
         });
@@ -87,32 +130,10 @@ impl Comments {
         if let Some(from) = from {
             payload["changes"] = json!({"body": {"from": from}});
         }
-        let body = serde_json::to_string(&payload).expect("JSON");
-        let mut deliveries = self.deliveries.lock().unwrap();
-        deliveries.insert(comment.id, body.clone());
-        drop(deliveries);
-        let signed = sandcastle_core::webhook::signature(
-            installation.webhook_secret.as_bytes(),
-            body.as_bytes(),
-        );
-        let guid = random_hex(32);
-        let guid = format!(
-            "{}-{}-{}-{}-{}",
-            &guid[..8],
-            &guid[8..12],
-            &guid[12..16],
-            &guid[16..20],
-            &guid[20..]
-        );
-        let sent = Sent {
-            headers: delivery_headers("issue_comment", &guid, signed),
-            guid,
-            event: "issue_comment".into(),
-            action: action.into(),
-            body,
-            about: format!("issue_comment {action} of comment {}", comment.id),
-        };
-        self.log.send(Arc::new(sent), false);
+        let about = format!("issue_comment {action} of comment {}", comment.id);
+        if let Some(body) = self.send_event(("issue_comment", action), &payload, about) {
+            self.deliveries.lock().unwrap().insert(comment.id, body);
+        }
     }
 }
 

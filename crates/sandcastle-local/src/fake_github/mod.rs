@@ -39,13 +39,42 @@
 //! - `GET /repos/{owner}/{repo}/pulls/{number}` → the pull request as
 //!   GitHub shapes it (`{url, html_url, number, state, title, merged, head:
 //!   {label, ref, sha, repo}, base: {label, ref, sha, repo}}`, each `repo`
-//!   `{id, name, full_name, owner: {login}}`, and `body`) for the PRs of
-//!   [`PULLS`], numbered per repository (those of `demo/web` too); 404 for
-//!   any other number, an issue's too. A same-repository PR's head is its
-//!   head branch as it is now (pushes included), or, for a PR whose head
-//!   branch was deleted, its last head, a commit served by its SHA alone (as
-//!   GitHub keeps `refs/pull/N/head`); `state` and `merged` are the current
-//!   ones (below)
+//!   `{id, name, full_name, owner: {login}}`, `body`, and `commits`,
+//!   `additions`, `deletions`, `changed_files`) for the PRs of [`PULLS`],
+//!   numbered per repository (those of `demo/web` too), and those created
+//!   (below); 404 for any other number, an issue's too. A same-repository
+//!   PR's head is its head branch as it is now (pushes included), or, for a
+//!   PR whose head branch was deleted, its last head, a commit served by its
+//!   SHA alone (as GitHub keeps `refs/pull/N/head`); its base is its base
+//!   branch now (a fixture's: the repository's default branch); `state` and
+//!   `merged` are the current ones (below); `changed_files` counts every
+//!   file of the files route (below) uncapped, `commits` is 1 and a commit
+//!   per push
+//! - `GET /repos/{owner}/{repo}/pulls/{number}/files` (`per_page`, default
+//!   30, at most 100; `page` from 1) → the PR's files by filename, each
+//!   `{sha, filename, status, additions, deletions, changes, blob_url,
+//!   raw_url, contents_url}` (and `previous_filename` for `renamed`), at
+//!   most 3000 over all pages as GitHub lists them (those past the 3000th
+//!   never), with the `Link` header of `rel="next"` and `rel="last"` while a
+//!   next page exists; 404 for no such PR. The files are the difference
+//!   between the tree of the PR's base and the tree of its head, both now:
+//!   `added`, `removed`, `modified` (other bytes or exec bit; `additions` and
+//!   `deletions` by a line diff), and a removed path whose exact bytes and
+//!   exec bit an added path has `renamed` to it (each removed and added file
+//!   paired once, in path order). A fork's PR lists none (its head is not
+//!   here)
+//! - `POST /repos/{owner}/{repo}/pulls` (JSON `{title, head, base, body?}`,
+//!   `head` a branch or `<owner>:<branch>` of the repository's owner) with a
+//!   token as a comment's (a demo account's or a live installation token;
+//!   else 401 `Bad credentials`) → 201 and the PR as `GET …/pulls/{number}`
+//!   shapes it: open, from the repository itself, numbered above every issue
+//!   and PR the repository has; 422 `{message: "Validation Failed", errors}`
+//!   when `head` or `base` is no branch of the repository or a field is
+//!   missing, when they are the same, or when an open PR from that head into
+//!   that base exists; 404 for an unknown repository. A PR created is a PR as
+//!   the fixtures are to every route: read, listed, an issue to the issues
+//!   API, commented on and paged where [`ISSUE_REPO`]'s are, pushed to,
+//!   closed and merged; it lives in memory (and in the kept state)
 //! - `GET /repos/{owner}/{repo}/pulls?state=open|closed|all` (default `open`;
 //!   `per_page`, default 30, at most 100; `page` from 1) → an array of the
 //!   repository's PRs in that state, newest (highest number) first, each
@@ -74,6 +103,15 @@
 //!   → `{number, ref, sha, greeting}`; 404 for no such PR, 422 for a fork's.
 //!   The branch then resolves to the new commit; every earlier head stays
 //!   served by its SHA. Pushes live in memory (and in the kept state)
+//! - with an [`Installation`], creating a PR delivers GitHub's
+//!   `pull_request` event `opened` (sent by the token's account), and a
+//!   push to a PR `synchronize` with `before` and `after`, its old and new
+//!   head SHAs (sent by the PR's author, `demo-agent`): `{action, number,
+//!   pull_request, repository, sender, installation}`, `pull_request` the PR
+//!   as `GET …/pulls/{number}` shows it then, for a PR of any repository the
+//!   fake serves; signed, sent, logged and redeliverable as the comments'
+//!   deliveries are (below), each an entry of the App's delivery log with
+//!   `event` `pull_request` and its `action`
 //!
 //! - `GET /tampered-releases/{tag}/{file}`: a release source of `IaC`
 //!   binaries laid out as `OpenTofu`'s (tag `v<version>`, files `tofu_…`; an
@@ -104,8 +142,9 @@
 //!   (`Host`): [`DEMO_DOCUMENT`], a public client whose redirect URI is the
 //!   demo page, and [`WRONG_DOCUMENTS`], each unusable in one way
 //!
-//! - the issues [`ISSUES`] and the pull requests [`PULLS`] of [`ISSUE_REPO`]
-//!   (a PR is an issue to the comments API, as on GitHub) and their
+//! - the issues [`ISSUES`] and the pull requests ([`PULLS`] and those
+//!   created) of [`ISSUE_REPO`] (a PR is an issue to the comments API, as
+//!   on GitHub) and their
 //!   comments, in memory: `GET /repos/{owner}/{repo}/issues/{number}` →
 //!   the issue `{number, title, state, html_url, user}`, or a PR the same
 //!   with `pull_request` (`url`, `html_url`, `merged_at`, set once merged),
@@ -165,7 +204,8 @@
 //!
 //! - with an [`Installation`], the App authenticating as itself: `GET
 //!   /repos/{owner}/{repo}/installation` → the installation `{id,
-//!   account, app_id, app_slug, access_tokens_url, permissions, …}` (id 2
+//!   account, app_id, app_slug, access_tokens_url, permissions, events,
+//!   …}` (`events` `issue_comment` and `pull_request`; id 2
 //!   for the repositories of [`SECOND_OWNER`], id 1 for every other one
 //!   served; 404 for a repository not served), and `POST
 //!   /app/installations/{1|2}/access_tokens` → 201 `{token, expires_at,
@@ -239,7 +279,7 @@
 //! What the fake records lives in memory, and a restart forgets it, unless
 //! it keeps a state ([`Repos::with_state`]; `fake-github --state-dir` or
 //! `--state-bucket`): then everything a request or a delivery changes (the
-//! comments and deliveries, the issues' and PRs' states, the pushes, the
+//! comments and deliveries, the PRs created, the issues' and PRs' states, the pushes, the
 //! moved default branches, the user and installation tokens with their
 //! requests and revocations, the armed revocation, the switches, the
 //! App's delivery log) is one record of a
@@ -288,6 +328,8 @@ mod oauth;
 mod page;
 mod permissions;
 mod persist;
+mod pull_events;
+mod pull_files;
 mod pulls;
 mod repos;
 mod request;

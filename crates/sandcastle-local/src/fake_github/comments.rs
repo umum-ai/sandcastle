@@ -50,12 +50,12 @@ pub(super) struct Comment {
     pub(super) updated_at: String,
 }
 
-pub(super) fn comment_json(base: &str, c: &Comment) -> serde_json::Value {
+pub(super) fn comment_json(states: &States, base: &str, c: &Comment) -> serde_json::Value {
     json!({
         "id": c.id,
         "node_id": format!("IC_{}", c.id),
         "url": format!("{base}/repos/{ISSUE_REPO}/issues/comments/{}", c.id),
-        "html_url": format!("{base}{}#issuecomment-{}", page_path(c.number), c.id),
+        "html_url": format!("{base}{}#issuecomment-{}", page_path(states, c.number), c.id),
         "issue_url": format!("{base}/repos/{ISSUE_REPO}/issues/{}", c.number),
         "body": c.body,
         "user": account(&c.login),
@@ -188,7 +188,7 @@ pub(super) async fn create_comment(
     if comments.refuses(&login) {
         return unavailable();
     }
-    let Some((number, _)) = issue_title(&owner, &repo, &number) else {
+    let Some((number, _)) = issue_title(&comments.states, &owner, &repo, &number) else {
         return not_found("Not Found");
     };
     let body = match comment_body(&request) {
@@ -197,7 +197,11 @@ pub(super) async fn create_comment(
     };
     let base = base(&headers);
     let comment = comments.create(&base, number, &login, &body, None);
-    (StatusCode::CREATED, Json(comment_json(&base, &comment))).into_response()
+    (
+        StatusCode::CREATED,
+        Json(comment_json(&comments.states, &base, &comment)),
+    )
+        .into_response()
 }
 
 /// `GET /repos/{owner}/{repo}/issues/{number}/comments`: a page of them,
@@ -213,7 +217,7 @@ pub(super) async fn list_comments(
         given.filter(|n| *n > 0).unwrap_or(default)
     };
     let (per_page, page) = (number_of("per_page", 30).min(100), number_of("page", 1));
-    let Some((number, _)) = issue_title(&owner, &repo, &number) else {
+    let Some((number, _)) = issue_title(&comments.states, &owner, &repo, &number) else {
         return not_found("Not Found");
     };
     let base = base(&headers);
@@ -223,7 +227,7 @@ pub(super) async fn list_comments(
         .filter(|c| c.number == number)
         .skip((page - 1).saturating_mul(per_page))
         .take(per_page)
-        .map(|c| comment_json(&base, c))
+        .map(|c| comment_json(&comments.states, &base, c))
         .collect();
     drop(all);
     Json(listed).into_response()
@@ -271,5 +275,5 @@ pub(super) async fn edit_comment(
     };
     let base = base(&headers);
     comments.deliver(&base, "edited", &edited.0, &login, Some(&edited.1));
-    Json(comment_json(&base, &edited.0)).into_response()
+    Json(comment_json(&comments.states, &base, &edited.0)).into_response()
 }

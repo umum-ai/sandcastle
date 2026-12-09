@@ -17,19 +17,19 @@ use serde_json::{Value, json};
 use super::*;
 
 /// A request the webhook got: its headers and bytes.
-type Got = (HeaderMap, Vec<u8>);
+pub(super) type Got = (HeaderMap, Vec<u8>);
 
 /// A webhook of the test's: every request it got (headers and bytes), and
 /// the status it answers.
 #[derive(Clone, Default)]
-struct Hook {
-    got: Arc<Mutex<Vec<Got>>>,
-    status: Arc<AtomicU16>,
+pub(super) struct Hook {
+    pub(super) got: Arc<Mutex<Vec<Got>>>,
+    pub(super) status: Arc<AtomicU16>,
 }
 
 impl Hook {
     /// Serves it on a loopback port: its URL.
-    async fn serve(&self) -> String {
+    pub(super) async fn serve(&self) -> String {
         self.status.store(204, Ordering::SeqCst);
         let hook = self.clone();
         let router = axum::Router::new().fallback(
@@ -45,7 +45,7 @@ impl Hook {
     }
 }
 
-fn fake(url: &str, clock: Arc<ManualClock>) -> Router {
+pub(super) fn fake(url: &str, clock: Arc<ManualClock>) -> Router {
     router_with_app(demo(), None, Some(installation(url)), clock)
 }
 
@@ -77,7 +77,7 @@ pub(super) async fn comment(router: &Router, body: &str) -> u64 {
 }
 
 /// `method path` as the App (its JWT at `now`): status, `Link`, body.
-async fn as_app(
+pub(super) async fn as_app(
     router: &Router,
     method: &str,
     path: &str,

@@ -18,6 +18,8 @@ mod contents;
 mod hooks;
 mod kept;
 mod oauth;
+mod pull_events;
+mod pull_files;
 mod pulls;
 mod revoke;
 mod scopes;

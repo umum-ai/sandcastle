@@ -17,7 +17,9 @@ use super::documents::client_document;
 use super::issue_page::{issue_page, issue_post};
 use super::oauth::{Oauth, access_token, authorize_decision, authorize_page, demo_callback, user};
 use super::permissions::permission;
-use super::pulls::{pull_request, pulls, push};
+use super::pull_events::{create_pull, push};
+use super::pull_files::pull_files;
+use super::pulls::{pull_request, pulls};
 use super::states::{close, merge, reopen};
 use super::tampered::tampered_release;
 use super::tokens::{Tokens, guard, tokens_page};
@@ -32,6 +34,7 @@ pub(super) fn all(
     comments: Arc<Comments>,
     tokens: Arc<Tokens>,
 ) -> Router {
+    let repositories = repositories(repos, &comments);
     let comments = Router::new()
         .route(
             "/repos/{owner}/{repo}/issues/{number}/comments",
@@ -86,21 +89,35 @@ pub(super) fn all(
         .route("/demo/callback", get(demo_callback))
         .route("/clients/{name}", get(client_document))
         .with_state(oauth);
+    repositories
+        .merge(oauth)
+        .merge(comments)
+        .merge(app)
+        .layer(axum::middleware::from_fn_with_state(tokens, guard))
+}
+
+/// The repositories' routes, and the `IaC` release sources.
+fn repositories(repos: Arc<Repos>, comments: &Arc<Comments>) -> Router {
+    // the PRs created and pushed to are delivered: their handlers take the
+    // comments' state, which sends
+    let create = post(create_pull).with_state(comments.clone());
+    let pushed = post(push).with_state(comments.clone());
     Router::new()
         .route("/repos/{owner}/{repo}", get(repository))
         .route("/repos/{owner}/{repo}/branches/{branch}", get(branch))
         .route("/repos/{owner}/{repo}/commits/{reference}", get(commit))
-        .route("/repos/{owner}/{repo}/pulls", get(pulls))
+        .route("/repos/{owner}/{repo}/pulls", get(pulls).merge(create))
         .route("/repos/{owner}/{repo}/pulls/{number}", get(pull_request))
+        .route(
+            "/repos/{owner}/{repo}/pulls/{number}/files",
+            get(pull_files),
+        )
         .route("/repos/{owner}/{repo}/issues/{number}", get(issues::issue))
         .route(
             "/_stand/repos/{owner}/{repo}/default-branch",
             post(move_default),
         )
-        .route(
-            "/_stand/repos/{owner}/{repo}/pulls/{number}/push",
-            post(push),
-        )
+        .route("/_stand/repos/{owner}/{repo}/pulls/{number}/push", pushed)
         .route(
             "/_stand/repos/{owner}/{repo}/pulls/{number}/merge",
             post(merge),
@@ -127,8 +144,4 @@ pub(super) fn all(
         .route("/tampered-releases/{tag}/{file}", get(tampered_release))
         .route("/silent-releases/{*rest}", get(std::future::pending::<()>))
         .with_state(repos)
-        .merge(oauth)
-        .merge(comments)
-        .merge(app)
-        .layer(axum::middleware::from_fn_with_state(tokens, guard))
 }

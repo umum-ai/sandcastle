@@ -15,6 +15,16 @@ pub(super) type Params = HashMap<String, String>;
 pub(super) type Repo = UrlPath<(String, String)>;
 pub(super) type RepoRef = UrlPath<(String, String, String)>;
 
+/// A list's page as GitHub takes it: `per_page` (default 30, at most 100)
+/// and `page` (from 1).
+pub(super) fn paging(params: &Params) -> (usize, usize) {
+    let number_of = |name: &str, default: usize| {
+        let given = params.get(name).and_then(|v| v.parse::<usize>().ok());
+        given.filter(|n| *n > 0).unwrap_or(default)
+    };
+    (number_of("per_page", 30).min(100), number_of("page", 1))
+}
+
 pub(super) fn not_found(message: &str) -> Response {
     (StatusCode::NOT_FOUND, Json(json!({"message": message}))).into_response()
 }

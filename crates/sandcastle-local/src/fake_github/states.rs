@@ -1,5 +1,6 @@
 //! The state of the stand's issues and pull requests, which
-//! `/_stand/…/close`, `…/reopen` and `…/merge` change, in memory.
+//! `/_stand/…/close`, `…/reopen` and `…/merge` change, and the pull requests
+//! created, in memory.
 
 use std::{
     collections::HashMap,
@@ -15,8 +16,7 @@ use axum::{
 use serde_json::json;
 
 use super::{
-    ISSUE_REPO, ISSUES, Repos,
-    issues::pull,
+    ISSUE_REPO, ISSUES, PULLS, Pull, Repos,
     request::{RepoRef, not_found},
 };
 
@@ -33,30 +33,143 @@ impl Status {
     }
 }
 
-/// The current [`Status`] of every issue and PR that changed since the start;
-/// the others have their fixture's.
+/// The current [`Status`] of every issue and PR that changed since the start
+/// (the others have their fixture's), and the PRs created
+/// (`POST /repos/{owner}/{repo}/pulls`).
 #[derive(Debug, Default)]
-pub(super) struct States(pub(super) Mutex<HashMap<(String, u64), Status>>);
+pub(super) struct States(
+    pub(super) Mutex<HashMap<(String, u64), Status>>,
+    /// The PRs created, in the order created; leaked, as a fixture of
+    /// [`PULLS`] lives for the whole process.
+    Mutex<Vec<&'static Pull>>,
+);
 
-/// What the fixtures say of `repo`'s issue or PR `number`; none if no such.
-fn initial(repo: &str, number: u64) -> Option<Status> {
-    if let Some(p) = pull(repo, number) {
-        return Some(Status {
-            open: p.state == "open",
-            merged: p.merged,
-        });
+/// A created PR as the kept state holds it (`persist`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct Created {
+    repo: String,
+    number: u64,
+    title: String,
+    body: String,
+    head: String,
+    base: String,
+}
+
+impl Created {
+    fn of(p: &Pull) -> Self {
+        Self {
+            repo: p.repo.into(),
+            number: p.number,
+            title: p.title.into(),
+            body: p.body.into(),
+            head: p.head.into(),
+            base: p.base.unwrap_or_default().into(),
+        }
     }
-    let issue = repo == ISSUE_REPO && ISSUES.iter().any(|(n, _)| *n == number);
-    issue.then_some(Status {
-        open: true,
-        merged: false,
-    })
+
+    /// The PR: open, from a branch of its own repository.
+    fn leak(self) -> &'static Pull {
+        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        Box::leak(Box::new(Pull {
+            repo: leak(self.repo),
+            number: self.number,
+            title: leak(self.title),
+            body: leak(self.body),
+            head: leak(self.head),
+            base: Some(leak(self.base)),
+            state: "open",
+            merged: false,
+            fork: None,
+            head_deleted: false,
+        }))
+    }
 }
 
 impl States {
+    /// The pull request `number` of `repo` (`owner/name`): a fixture of
+    /// [`PULLS`] or one created.
+    pub(super) fn pull(&self, repo: &str, number: u64) -> Option<&'static Pull> {
+        self.pulls()
+            .into_iter()
+            .find(|p| p.repo == repo && p.number == number)
+    }
+
+    /// Every pull request: the fixtures, then those created.
+    pub(super) fn pulls(&self) -> Vec<&'static Pull> {
+        let created = self.1.lock().unwrap();
+        PULLS.iter().chain(created.iter().copied()).collect()
+    }
+
+    /// Creates an open PR of `repo` from `head` into `base`, numbered above
+    /// every issue and PR the repository has.
+    pub(super) fn create(
+        &self,
+        repo: &str,
+        (title, body): (&str, &str),
+        (head, base): (&str, &str),
+    ) -> &'static Pull {
+        let issues = ISSUES
+            .iter()
+            .map(|(n, _)| *n)
+            .filter(|_| repo == ISSUE_REPO);
+        let mut created = self.1.lock().unwrap();
+        let pulls = PULLS.iter().chain(created.iter().copied());
+        let numbers = pulls.filter(|p| p.repo == repo).map(|p| p.number);
+        let number = issues.chain(numbers).max().unwrap_or(0) + 1;
+        let pull = Created {
+            repo: repo.into(),
+            number,
+            title: title.into(),
+            body: body.into(),
+            head: head.into(),
+            base: base.into(),
+        }
+        .leak();
+        created.push(pull);
+        drop(created);
+        pull
+    }
+
+    /// The PRs created, as the kept state holds them.
+    pub(super) fn created(&self) -> Vec<Created> {
+        let created = self.1.lock().unwrap();
+        created.iter().map(|p| Created::of(p)).collect()
+    }
+
+    /// Puts `kept` in place of the PRs created, leaking only those not in
+    /// memory yet (the kept state is restored at every request).
+    pub(super) fn restore_created(&self, kept: Vec<Created>) {
+        let mut created = self.1.lock().unwrap();
+        let restored = kept
+            .into_iter()
+            .map(|c| {
+                let known = created.iter().copied();
+                let mut known = known.filter(|p| p.repo == c.repo && p.number == c.number);
+                known.next().unwrap_or_else(|| c.leak())
+            })
+            .collect();
+        *created = restored;
+    }
+
+    /// What the fixtures say of `repo`'s issue or PR `number` (a created PR
+    /// is open); none if no such.
+    fn initial(&self, repo: &str, number: u64) -> Option<Status> {
+        if let Some(p) = self.pull(repo, number) {
+            return Some(Status {
+                open: p.state == "open",
+                merged: p.merged,
+            });
+        }
+        let issue = repo == ISSUE_REPO && ISSUES.iter().any(|(n, _)| *n == number);
+        issue.then_some(Status {
+            open: true,
+            merged: false,
+        })
+    }
+
     /// The current status of `repo`'s issue or PR `number`; none if no such.
     pub(super) fn current(&self, repo: &str, number: u64) -> Option<Status> {
-        let initial = initial(repo, number)?;
+        let initial = self.initial(repo, number)?;
         let all = self.0.lock().unwrap();
         Some(
             all.get(&(repo.to_owned(), number))
@@ -73,7 +186,7 @@ impl States {
         number: u64,
         f: impl FnOnce(Status) -> Result<Status, &'static str>,
     ) -> Option<Result<Status, &'static str>> {
-        let initial = initial(repo, number)?;
+        let initial = self.initial(repo, number)?;
         let mut all = self.0.lock().unwrap();
         let slot = all.entry((repo.to_owned(), number)).or_insert(initial);
         let changed = f(*slot);
@@ -105,7 +218,7 @@ fn answer(
             .into_response(),
         Some(Ok(status)) => {
             let mut body = json!({"number": number, "state": status.state()});
-            if pull(&repo, number).is_some() {
+            if repos.states.pull(&repo, number).is_some() {
                 body["merged"] = status.merged.into();
             }
             Json(body).into_response()
@@ -139,7 +252,7 @@ pub(super) async fn merge(
 ) -> Response {
     let is_pull = number
         .parse()
-        .is_ok_and(|n| pull(&format!("{owner}/{repo}"), n).is_some());
+        .is_ok_and(|n| repos.states.pull(&format!("{owner}/{repo}"), n).is_some());
     if !is_pull {
         return not_found("Not Found");
     }

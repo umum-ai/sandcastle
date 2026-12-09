@@ -12,8 +12,9 @@ use axum::{
 use serde_json::json;
 
 use super::{
-    PULLS, Pull, Repos, USERS,
+    Repos, USERS,
     request::{RepoRef, base, not_found},
+    states::States,
 };
 
 /// The demo repository whose issues the stand comments on, and its issues
@@ -22,7 +23,7 @@ pub const ISSUE_REPO: &str = "demo/hello";
 ///
 /// 7 is named by two open PRs of `demo/web` and 8 by three others (one
 /// closed, one merged, one from a fork), by words of their bodies
-/// ([`PULLS`]).
+/// ([`PULLS`](super::PULLS)).
 pub const ISSUES: [(u64, &str); 4] = [
     (1, "Try Sandcastle from a comment"),
     (2, "Another issue to comment on"),
@@ -76,14 +77,9 @@ pub(super) fn account(login: &str) -> serde_json::Value {
     json!({"login": login, "id": id, "type": kind})
 }
 
-/// The pull request `number` of `repo` (`owner/name`), if the fake serves one.
-pub(super) fn pull(repo: &str, number: u64) -> Option<&'static Pull> {
-    PULLS.iter().find(|p| p.repo == repo && p.number == number)
-}
-
 /// The path of the page of the issue or PR `number` of [`ISSUE_REPO`].
-pub(super) fn page_path(number: u64) -> String {
-    let kind = if pull(ISSUE_REPO, number).is_some() {
+pub(super) fn page_path(states: &States, number: u64) -> String {
+    let kind = if states.pull(ISSUE_REPO, number).is_some() {
         "pull"
     } else {
         "issues"
@@ -92,15 +88,20 @@ pub(super) fn page_path(number: u64) -> String {
 }
 
 /// The title of a known issue or PR of `owner/repo` that takes comments
-/// (those of [`ISSUE_REPO`]).
-pub(super) fn issue_title(owner: &str, repo: &str, number: &str) -> Option<(u64, &'static str)> {
+/// (those of [`ISSUE_REPO`], the PRs created too).
+pub(super) fn issue_title(
+    states: &States,
+    owner: &str,
+    repo: &str,
+    number: &str,
+) -> Option<(u64, &'static str)> {
     let number: u64 = number.parse().ok()?;
     if format!("{owner}/{repo}") != ISSUE_REPO {
         return None;
     }
     let issues = ISSUES.iter().copied();
-    let pulls = PULLS
-        .iter()
+    let pulls = states.pulls().into_iter();
+    let pulls = pulls
         .filter(|p| p.repo == ISSUE_REPO)
         .map(|p| (p.number, p.title));
     let (_, title) = issues.chain(pulls).find(|(n, _)| *n == number)?;
@@ -108,7 +109,8 @@ pub(super) fn issue_title(owner: &str, repo: &str, number: &str) -> Option<(u64,
 }
 
 /// `GET /repos/{owner}/{repo}/issues/{number}`: an issue of [`ISSUE_REPO`]
-/// ([`ISSUES`]) or a pull request of any repository ([`PULLS`]), which
+/// ([`ISSUES`]) or a pull request of any repository ([`PULLS`](super::PULLS), or one
+/// created), which
 /// GitHub's issues API answers too, with `pull_request`; 404 for any other.
 /// Its `state` is the current one.
 pub(super) async fn issue(
@@ -124,7 +126,7 @@ pub(super) async fn issue(
         .ok_or_else(|| not_found("Not Found"))?;
     let base = base(&headers);
     let user = account(ISSUE_AUTHOR);
-    let Some(pull) = pull(&full_name, number) else {
+    let Some(pull) = repos.states.pull(&full_name, number) else {
         let title = ISSUES.iter().find(|(n, _)| *n == number).map(|(_, t)| t);
         let html_url = format!("{base}/{full_name}/issues/{number}");
         let body = json!({"number": number, "title": title, "state": status.state(), "html_url": html_url, "user": user});
