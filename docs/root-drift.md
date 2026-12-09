@@ -1,0 +1,90 @@
+# Root drift
+
+Where a repository's default branch and its long-lived roots ([roots](roots.md))
+part, Sandcastle says so in two places on GitHub: the status of the commit a
+hand merge put on a base, and the repository's one drift issue. This document
+holds both reporters (a PR merged by hand, the daily drift plan), the issue and
+its publisher, and the read of a drift plan's output. On Google Cloud, where no
+root runs yet, none of it is made.
+
+## The record
+
+Both reporters write one record per repository, `root-drift/<owner>.<repo>`
+(`roots/drift.rs`), each by a write conditional on the generation read and taken
+again after another's, so reports that overlap keep every entry. What GitHub
+shows is rendered from that record alone.
+
+## A PR merged by hand
+
+Sandcastle advances a PR's base only once every root it selects is applied
+([root runs](root-runs.md#the-base-advanced-and-the-pr-merged)). So a PR that
+GitHub reads merged while a root it selects is not applied by its current
+approval (approved or never approved) was merged by someone else. It is found by
+its `closed` delivery, or by any pass that finds its base moved, and recorded
+before its selection is taken again: the PR, the commit that merge put on the
+base (GitHub's `merge_commit_sha` of the merged PR: a merge commit, a squash, or
+the head the base was moved to) and the roots not applied then.
+
+A pass sets a failing status on that commit, never on a later tip, under the
+context `sandcastle/roots`: its description names the roots not applied, its link
+is the drift issue (the repository's issues while it has none). The PR's roots
+flow goes on ([root runs](root-runs.md#the-merge-commit)): an approver approves
+and applies on the PR as before. Each of those roots the PR's current approval
+applies is marked applied; once all are, the status turns `success` and the entry
+reads resolved. The status is read before it is set, so one whose answer was lost
+is not set twice.
+
+A base moved by a direct push, not through a PR, is no hand merge: the drift plan
+finds what it changes.
+
+## The drift issue
+
+One issue per repository holding roots (`roots/drift_issue.rs`), opened by the App
+with the first thing to report (a hand merge, or a root a drift plan found not
+clear), then edited in place: the PRs not applied, the last 20 resolved, and each
+root's state by the last drift plans. Its body opens with a mark of its own, a
+comment Markdown does not show: when GitHub's answer to the creation was lost, the
+next pass finds the issue by that mark among those the App opened, and opens no
+other. An issue someone closed is opened again by the next edit; one deleted is
+replaced.
+
+One process writes at a time, by a claim on the record (`publisher`) that a dead
+process's successor takes over. A pass edits only when the body it renders is not
+the one GitHub shows. The issue is pinned by GraphQL `pinIssue`; GitHub pins three
+issues of a repository at most, and a refused pin leaves the issue unpinned and is
+asked again by each pass until it is taken.
+
+## The daily drift plan
+
+The first pass of a UTC day claims the day's drift run (`roots/drift_plan.rs`): the
+record `drift-run`, written conditionally on the generation read, so two passes
+start one. `POST /v1/drift-plans` ([rest](rest.md)) or `sandcastle drift-plan`
+([cli](cli.md)) claims one at any time, whatever the day's did, and answers the run
+under way when there is one.
+
+The claim reads, for each repository of the config's roots, the tip of its default
+branch, and mints a token that reads the contents of that repository alone. A root a
+PR holds ([root locks](root-locks.md)) is skipped. While no repository can be read
+nothing is claimed, and a later pass tries again; one among others that cannot be
+read has its roots listed failed.
+
+The run is `sandcastle drift-run --settings <file> --run <id> --launch <key>` on the
+local adapter, launched as a root run ([root runs](root-runs.md#the-root-run)), its
+tokens in `SANDCASTLE_GITHUB_TOKENS`, its log `<data>/logs/drift-<id>.log`. It checks
+each repository out apart and runs in each root's directory `init`, then `plan
+-lock=false -detailed-exitcode`: exit 0 is clear, 2 drifted, anything else failed. It
+saves no plan and writes no state, and takes neither a hold nor the state's lock, so
+it never stands in an apply's way. Its work directory goes when it ends.
+
+A pass then records the outcomes. A root found as it was keeps its entry (clear
+again; held by the same PR; the same output on the same commit), so a day without
+changes edits nothing. A run found dead is ended, not started again: the roots it did
+not plan read failed until the next run.
+
+## The output of a drift plan
+
+Each output is kept under `drift-plans/<run>/<root>` while a repository's drift links
+it. The issue, which anyone who reads the repository reads, links
+`<public_url>/v1/drift-plans/<run>/<root>`: a REST read behind Sandcastle's access
+tokens, `allow` checked on the call ([auth](auth.md)), never a capability link.
+`sandcastle drift-plan <run> <root>` reads the same.

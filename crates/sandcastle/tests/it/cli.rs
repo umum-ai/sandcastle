@@ -34,6 +34,7 @@ mod length;
 mod login;
 mod pulls;
 mod roots;
+mod roots_drift;
 mod roots_lock;
 mod roots_status;
 

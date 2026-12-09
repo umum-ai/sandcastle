@@ -161,5 +161,11 @@ one. Links in answers look the same either way. The password and the
 `Authorization` header that carries it reach no config, environment, log, tool
 output or answer.
 
+The output of a root's drift plan has no such link: the drift issue, which
+every reader of the repository reads, links `GET
+/v1/drift-plans/{run}/{root}`, which takes an access token and checks `allow`
+on the call, whatever the link password is ([root
+drift](root-drift.md#the-output-of-a-drift-plan)).
+
 On the stand:
 [demo/locks.md](../demo/locks.md#the-link-password-on-the-stand).

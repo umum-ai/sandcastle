@@ -13,7 +13,8 @@ without a valid token any path, method or body under `/v1`, known or not, gets
 instance for an account in the current config's `allow`, read at each call;
 on `GET /v1/config`, `POST /v1/config/{id}`, `POST /v1/approvals/{id}`,
 `POST /v1/plan-sets/{id}/apply`,
-`POST /v1/root-locks/{owner}/{repo}/{root}/unlock` and
+`POST /v1/root-locks/{owner}/{repo}/{root}/unlock`,
+`POST /v1/drift-plans` and
 `POST /v1/stagings/{name}/unlock/{lock}` an approver's passes too, in `allow`
 or not, and while nothing is approved.
 Being an approver grants no staging operation: those routes still need
@@ -41,6 +42,8 @@ MCP's (`sandcastle-server`'s `links.rs`).
 | `POST /v1/plan-sets/{id}/apply` (no body; approvers only) | none: never over MCP | `{id, basis, roots, by}`: the plan set, its PR (`owner/repo#N`), the roots it applies in `depends_on` order and the approver; the admission is written and a pass starts the apply run ([root applies](root-applies.md#apply)) |
 | `GET /v1/roots/{owner}/{repo}/{number}` (approvers and accounts of `allow`) | none: never over MCP | `{basis, head, base, base_sha, approval, approved, approved_by, roots: [{root, state, set, merge_commit, holder, holder_url, waits_for, waits_for_url}], sets: [{id, state, roots}], merge_commit, merged, github: {merged, base_tip} \| null}`: a PR's roots, each selected root's state in `depends_on` order, its plan sets, Sandcastle's merge record and GitHub's view of the PR as read ([roots](roots.md#the-roots-status)) |
 | `POST /v1/root-locks/{owner}/{repo}/{root}/unlock` (no body; approvers only; `Idempotency-Key` its request id) | none: never over MCP | `{repo, root, pr, set, by, at, replanned, approval}`: the root released, the PR that held it and the set whose admission took it, the approver and when, whether the root is planned again for that PR, and that PR's approval id then ([root locks](root-locks.md#unlock)); the same request again answers the same |
+| `POST /v1/drift-plans` (no body; approvers and accounts of `allow`) | none: never over MCP | `{run, running, roots, skipped}`: the drift plan started now, or the one under way (`running` true), the roots it plans and those skipped with the PR holding each ([root drift](root-drift.md#the-daily-drift-plan)) |
+| `GET /v1/drift-plans/{run}/{root}` (accounts of `allow`) | none: never over MCP | `{run, root, repo, commit, at, state, output}`: a root's plan in a drift run, `state` `clear`, `drifted` or `failed` ([root drift](root-drift.md#the-output-of-a-drift-plan)); `not_found` once the drift issue links it no more |
 
 Who may approve, and what an approval does: [trust](trust.md#approvals); a
 config's approval: [trust](trust.md#config-approval). What `unlock` checks and
@@ -134,6 +137,7 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `root_held` | 409 | `apply` of a plan set holding a root another pull request holds ([root locks](root-locks.md#the-holds)); the message names that PR; nothing is admitted or held |
 | `root_not_held` | 409 | `unlock` of a root no pull request holds ([root locks](root-locks.md#unlock)); nothing changes |
 | `root_applying` | 409 | `unlock` of a root whose holding apply has a root with no outcome yet (admitted, queued or running) ([root locks](root-locks.md#unlock)); nothing changes |
+| `no_roots` | 409 | a drift plan asked for while the config in effect has no `roots` ([root drift](root-drift.md)) |
 | `plan_set_applied` | 409 | `apply` of a plan set whose apply run was claimed (applying, applied, failed or interrupted); nothing changes |
 | `wrong_lock` | 409 | `unlock` with a lock id other than the one the waiting seq names; nothing changes |
 | `stale_lock` | 409 | `unlock` while the record now on the state is gone, or has another id or generation (a replacement with the same id included; the backend is read at each call); nothing changes |
@@ -142,7 +146,7 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `unknown_basis` | 422 | GitHub shows no issue or pull request of the basis's number in its repository (its issues API answers 404 or 410: no such number, or a repository Sandcastle may not read); nothing is admitted or changed, and no comment is written |
 | `request_id_reused` | 422 | the request id was used for another command |
 | `config_problems` | 422 | `approve-config` of the pending config while it has problems, each named in the message (its reach problems are judged anew at the approval, whatever the last pass showed); on `gcp` also of one without problems whose repositories span more than one installation of the GitHub App (`its repositories span 2 installations of the GitHub App, …: installation 1 holds …; installation 2 holds …`); the current config is unchanged, nothing starts |
-| `roots_unsupported` | 501 | an approval of a PR's root approval id on an instance on Google Cloud: long-lived roots do not run there yet; by comment in the command's reply; nothing changes ([roots](roots.md#approval)) |
+| `roots_unsupported` | 501 | an approval of a PR's root approval id, or a drift plan, on an instance on Google Cloud: long-lived roots do not run there yet; by comment in the command's reply; nothing changes ([roots](roots.md#approval)) |
 | `internal` | 500 | Sandcastle failed (the Store, the executor) |
 | `github` | 502 | GitHub did not answer a resolve: a ref, a default branch, the read of a basis (whether it is an issue or a pull request, and a PR's head), the read of a service repository's open PRs (for the PRs linked to a basis), or the lookup of a service's branch named like the basis PR's head branch ([GitHub](github.md#composition-from-a-basis)); nothing is admitted. On `gcp`, `approve-config` when the App's lookup of a repository's installation fails (GitHub's error or no answer, or the App not installed there); nothing is approved |
 

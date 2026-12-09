@@ -12,8 +12,10 @@ PR's base branch to that commit once every root is applied: [root
 runs](root-runs.md); an approver's apply of a plan set by an apply run:
 [root applies](root-applies.md); the hold of a root by the PR whose apply
 of it was admitted, and a PR waiting for it: [root locks](root-locks.md).
-What follows a failed or an interrupted apply is a later milestone's
-([roadmap](roadmap.md)).
+An interrupted
+apply is planned again by an approver's unlock ([root
+locks](root-locks.md#unlock)); a PR merged by hand before its roots were
+applied, and the daily plan that finds drift: [root drift](root-drift.md).
 
 ## The config's roots
 

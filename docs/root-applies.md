@@ -128,6 +128,6 @@ dead, by `launched(<launch key>)`. A run reported dead, as `alive` reports
 an exited process and never by a timer, is ended on its record: every root
 without an outcome (`pending` or `applying`) reads `apply interrupted` and
 waits for an approver; roots already applied stay applied and are not
-applied again; no pass starts the run again. What an approver then does
-(`unlock` of a root) is a later milestone's. A test fault point,
+applied again; no pass starts the run again. An approver's `unlock` of
+a root plans it again ([root locks](root-locks.md#unlock)). A test fault point,
 `between-root-applies`, stops a run after a root's outcome is written.

@@ -30,6 +30,7 @@ gets its row in the change that brings it.
 | `docs/root-locks.md` | a change touches a root's lock: the holds an apply's admission takes, a PR waiting for a hold, the approval a hold's end carries, a closed PR's holds |
 | `docs/root-runs.md` | a change touches the write token, a PR's merge commit, its root runs, plan sets and dependent sets, or the advance of its base |
 | `docs/root-applies.md` | a change touches an approver's apply of a plan set, the live revision a pass reads, the apply run, an interrupted apply |
+| `docs/root-drift.md` | a change touches the status of a PR merged by hand, the drift issue, the daily drift plan or its output's read |
 | `docs/app.md` | a change touches the GitHub App: its credentials, webhook deliveries or replies |
 | `docs/gcp.md` | a change touches the Google Cloud adapter, its credentials, identities or settings, or `bootstrap/gcp` |
 | `docs/gcp-tests.md` | a change touches how the Google Cloud adapter is tested: its doubles of Google's APIs, the contract suite against a real project |

@@ -143,7 +143,12 @@ and only an approver releases a hold early (`sandcastle unlock-root
 PR's roots reply for the ids and the state, or read them without it: `GET
 /v1/roots/{owner}/{repo}/{number}`, `sandcastle roots <owner/repo#N>` (each
 root's state, the plan set to apply, whether Sandcastle merged the PR); then
-ask a human; never approve or apply yourself. Only the newest plan set
+ask a human; never approve or apply yourself. A PR merged on
+GitHub before its roots were applied turns its merge's commit red (status
+`sandcastle/roots`) and is listed in the repository's pinned drift issue, beside
+the roots a daily plan finds drifted: `sandcastle drift-plan` plans them again
+now, `sandcastle drift-plan <run> <root>` reads a plan's output. Never merge
+such a PR by hand, nor fix drift yourself: tell a human. Only the newest plan set
 applies: an older one is `void_plan_set`. Once every root is applied
 Sandcastle moves the PR's base branch to its merge commit, and the PR reads
 merged: the reply says every root is applied and the base branch is at the

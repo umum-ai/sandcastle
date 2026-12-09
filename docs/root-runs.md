@@ -38,7 +38,8 @@ branch's commit:
   selected follow those paths; the old id goes void, and a new id is made
   only when roots remain selected. The reply shows that selection;
 - a PR GitHub reads `merged` makes no commit while its base branch's
-  commit contains its head (GitHub's compare of the head to that commit
+  commit contains the commit its merge put there (`merge_commit_sha`: a
+  squash holds no head; GitHub's compare of it to the base's commit
   reads `ahead` or `identical`): its merge commit is the base's commit
   itself ([below](#the-base-advanced-and-the-pr-merged)). GitHub's
   `merged` is historical, so a base moved off the head since (force-moved
