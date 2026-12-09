@@ -48,7 +48,7 @@ impl Write for Text {
 /// The example started, the approver walking PR #2 with what it printed.
 pub(super) struct Walk {
     pub(super) e: Example,
-    plans: Arc<FakePlans>,
+    pub(super) plans: Arc<FakePlans>,
     tokens: tempfile::TempDir,
     /// The root runs and apply runs this test ran.
     planned: usize,
@@ -81,7 +81,8 @@ impl Walk {
         self.run_cli(&args).await
     }
 
-    async fn run_cli(&self, args: &[&str]) -> (i32, String) {
+    /// `sandcastle <args>` as [`Self::cli`] runs a printed command.
+    pub(super) async fn run_cli(&self, args: &[&str]) -> (i32, String) {
         let url = self.e.url.trim_end_matches('/');
         let vars = BTreeMap::from([
             ("SANDCASTLE_URL".to_owned(), self.e.url.clone()),
@@ -199,6 +200,14 @@ impl Walk {
     pub(super) async fn main(&self) -> String {
         let (_, branch) = self.e.f.read(&format!("/repos/{REPO}/branches/main")).await;
         branch["commit"]["sha"].as_str().unwrap().to_owned()
+    }
+
+    /// Whether Sandcastle's status on the commit `sha` is failing.
+    pub(super) async fn red(&self, sha: &str) -> bool {
+        let path = format!("/repos/{REPO}/commits/{sha}/status");
+        let (_, read) = self.e.f.read(&path).await;
+        let statuses = read["statuses"].as_array().unwrap();
+        (statuses.iter()).any(|s| s["context"] == "sandcastle/roots" && s["state"] == "failure")
     }
 
     /// PR #2's head on the fake GitHub.

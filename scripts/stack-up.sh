@@ -187,9 +187,10 @@
 #   deploy); a pending approval waits within the stand's TTL.
 #   SANDCASTLE_ROOTS_NETWORK_PAGE, SANDCASTLE_ROOTS_BOTH_PAGE (the pages on
 #   the fake GitHub of the roots example's pull requests, which every start
-#   opens once the config is approved, as demo-agent: demo/platform#1 changes
-#   the root network alone, #2 network and app, which follows it;
-#   stack-lib/roots.sh, demo/README.md), SANDCASTLE_ROOTS_NETWORK_APPROVE,
+#   opens once the config is approved, as demo-agent, and finds by their head
+#   branches, whatever their numbers: the first changes the root network
+#   alone, the second network and app, which follows it;
+#   stack-lib/roots.sh, demo/roots.md), SANDCASTLE_ROOTS_NETWORK_APPROVE,
 #   SANDCASTLE_ROOTS_BOTH_APPROVE (the approver's command approving each
 #   one's roots: SANDCASTLE_APPROVER_CLI's path, then approve <id>, the id
 #   its roots reply shows, read again at every start),
@@ -205,7 +206,10 @@
 #   one an earlier start opened before it, whose delivery selected nothing),
 #   SANDCASTLE_ROOTS_NETWORK_PUSH, SANDCASTLE_ROOTS_BOTH_PUSH (a curl that
 #   pushes a commit to that PR: a new head voids its id; the next start
-#   prints the new one), SANDCASTLE_ROOTS_NETWORK_STATUS,
+#   prints the new one), SANDCASTLE_ROOTS_NETWORK_HAND_MERGE,
+#   SANDCASTLE_ROOTS_BOTH_HAND_MERGE (a curl that squashes that PR onto main
+#   as someone on GitHub would, its roots applied or not; none once merged),
+#   SANDCASTLE_ROOTS_NETWORK_STATUS,
 #   SANDCASTLE_ROOTS_BOTH_STATUS (the approver's command reading that PR's
 #   roots: SANDCASTLE_APPROVER_CLI's path, then roots demo/platform#N),
 #   SANDCASTLE_ROOTS_NETWORK_MOVE_BASE, SANDCASTLE_ROOTS_BOTH_MOVE_BASE and
@@ -215,7 +219,18 @@
 #   someone else, to a new commit or to that PR's head, which the fake
 #   GitHub makes when Sandcastle's next advance of main arrives, so its
 #   roots read applied_unmerged); a PR Sandcastle merged gets its PAGE and
-#   STATUS alone. Each root's state file is in
+#   STATUS alone. For the repository: SANDCASTLE_ROOTS_UNLOCK_NETWORK,
+#   SANDCASTLE_ROOTS_UNLOCK_APP (the approver's CLI unlocking that root) and
+#   each one's _COMMENT (the same as a comment on a PR of the repository),
+#   SANDCASTLE_ROOTS_SLOW_APPLY (the script roots-slow: the next apply that
+#   changes a root takes 5 minutes, long enough to interrupt),
+#   SANDCASTLE_ROOTS_INTERRUPT (the script roots-interrupt: kills the
+#   stand's apply run and its tofu), SANDCASTLE_ROOTS_DRIFT_NETWORK,
+#   SANDCASTLE_ROOTS_DRIFT_APP (the script roots-drift: changes that root
+#   outside Sandcastle), SANDCASTLE_ROOTS_DRIFT_PLAN (the approver's CLI
+#   running the drift plan now) and SANDCASTLE_ROOTS_DRIFT_OUTPUT (the same
+#   CLI's drift-plan <run> <root>, reading that root's output in a run).
+#   Each root's state file is in
 #   $SANDCASTLE_DATA_DIR/roots-state, outside the data directory; stack-down
 #   removes it.
 # The stand's shared state (the config's read_state): every fresh start

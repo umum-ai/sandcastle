@@ -33,6 +33,7 @@ mod stand_opens_the_roots_example;
 mod stand_plans_the_roots_example_after_approval;
 mod stand_prints_approval;
 mod stand_prints_the_roots_apply_commands;
+mod stand_prints_the_roots_drift_and_lock_commands;
 mod stand_prints_the_roots_example;
 mod stand_prints_the_roots_status_and_base_move;
 mod stand_roots_state_lasts_between_runs;

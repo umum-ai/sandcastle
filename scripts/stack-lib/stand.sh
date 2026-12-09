@@ -36,7 +36,11 @@
 #   URL);
 # - base-move: base_move of its arguments (commit, or head <number>): a move
 #   of the roots example's base by someone else, armed for Sandcastle's next
-#   advance of it (stack-lib/roots.sh).
+#   advance of it (stack-lib/roots.sh);
+# - roots-slow, roots-interrupt, roots-drift: roots_slow, roots_interrupt and
+#   roots_drift (its argument network or app) of the roots example: the next
+#   apply made slow, a running apply killed, a root changed outside
+#   Sandcastle (stack-lib/roots.sh).
 # Each is printed as a path that needs no quoting, so that it also runs as
 # `eval "$SANDCASTLE_RECONCILE"` once stack.env is evaluated: where the stand's
 # directory needs quoting (a space in XDG_STATE_HOME, say), that path is a link
@@ -57,7 +61,7 @@ stack_scripts() {
   # only serve gets the approvers (serve_start), whatever the caller exports
   printf '#!/usr/bin/env bash\nexec env -u %s %q reconcile --settings %q\n' "$APPROVERS_VAR" "$RUN" "$STACK_DIR/settings.yaml" \
     >"$STACK_DIR/reconcile"
-  for action in github-stop github-start registry-get registry-blob exchange redeem refresh agent-login approver-login stack-change config-change iac-source comment base-move; do
+  for action in github-stop github-start registry-get registry-blob exchange redeem refresh agent-login approver-login stack-change config-change iac-source comment base-move roots-slow roots-interrupt roots-drift; do
     printf '#!/usr/bin/env bash\nset -euo pipefail\nexport EPIC_ID=%q XDG_STATE_HOME=%q\nsource %q\nsource "$STACK_DIR/stack.env"\n%s "$@"\n' \
       "$EPIC_ID" "${XDG_STATE_HOME:-$HOME/.local/state}" "$ROOT/scripts/stack-lib.sh" "${action/-/_}" \
       >"$STACK_DIR/$action"
@@ -73,7 +77,7 @@ stack_scripts() {
   # the login its hint names
   printf '#!/usr/bin/env bash\nset -euo pipefail\nurl="$(sed -n "s/^SANDCASTLE_URL=//p" %q)"\nexec env -u SANDCASTLE_TOKEN SANDCASTLE_URL="$url" SANDCASTLE_TOKEN_DIR=%q SANDCASTLE_LOGIN=%q %q "$@"\n' \
     "$STACK_DIR/stack.env" "$STACK_DIR/approver-cli-tokens" "$(script_path approver-login)" "$BIN" >"$STACK_DIR/approver-cli"
-  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR/cli" "$STACK_DIR/approver-cli" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange,redeem,refresh,agent-login,approver-login,stack-change,config-change,iac-source,comment,base-move}
+  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR/cli" "$STACK_DIR/approver-cli" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange,redeem,refresh,agent-login,approver-login,stack-change,config-change,iac-source,comment,base-move,roots-slow,roots-interrupt,roots-drift}
   for name in $STAND_SCRIPTS; do
     link="$(script_path "$name")"
     [[ "$link" != "$STACK_DIR/$name" ]] || continue
@@ -85,7 +89,7 @@ stack_scripts() {
 }
 
 # The scripts stack_scripts writes that stack-up prints, and stack-down unlinks.
-STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob exchange redeem refresh cli agent-login approver-cli approver-login stack-change config-change iac-source comment base-move"
+STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob exchange redeem refresh cli agent-login approver-cli approver-login stack-change config-change iac-source comment base-move roots-slow roots-interrupt roots-drift"
 
 # Logs the stand's CLI (cli) in as demo-agent by exchanging demo-agent's
 # GitHub token, given on its standard input, and says whom it logged in.

@@ -15,6 +15,7 @@ The walks, each in its own document:
 - [locks.md](locks.md): [A foreign lock on the stand](locks.md#a-foreign-lock-on-the-stand), [Containers outside the state on the stand](locks.md#containers-outside-the-state-on-the-stand), [The link password on the stand](locks.md#the-link-password-on-the-stand)
 - [comments.md](comments.md): [Commands by comment](comments.md#commands-by-comment)
 - [pulls.md](pulls.md): [Pull requests on the stand](pulls.md#pull-requests-on-the-stand), [Commands by comment on pull requests](pulls.md#commands-by-comment-on-pull-requests)
+- [roots.md](roots.md): [The roots example: `demo/platform`](roots.md#the-roots-example-demoplatform), [A lock between the two PRs](roots.md#a-lock-between-the-two-prs), [An interrupted apply and its unlock](roots.md#an-interrupted-apply-and-its-unlock), [A merge by hand](roots.md#a-merge-by-hand), [A root made to drift](roots.md#a-root-made-to-drift)
 - [basis.md](basis.md): [A basis over the CLI, REST and MCP](basis.md#a-basis-over-the-cli-rest-and-mcp)
 - [app.md](app.md): [The GitHub App on the stand](app.md#the-github-app-on-the-stand)
 - [gcp.md](gcp.md): [The Google Cloud stand](gcp.md#the-google-cloud-stand), its counterpart in a Google Cloud project (`gcp-up.sh`, `gcp-down.sh`; run by `stack-up` and `stack-down` when `SANDCASTLE_GCP_TEST_PROJECT` is set)
@@ -284,7 +285,7 @@ numbers are per repository.
 
 The heads in `demo/web` and `demo/hello` greet `web from <branch>` and `hello
 from <branch>`. The issues and PRs of `demo/hello` and the PRs of the
-roots example ([below](#the-roots-example-demoplatform)) take comments.
+roots example ([roots.md](roots.md)) take comments.
 
 ```sh
 curl -s -X POST "$SANDCASTLE_GITHUB_URL/_stand/repos/demo/hello/issues/7/close"    # {"number":7,"state":"closed"}
@@ -300,90 +301,3 @@ GitHub's memory like pushes: a restart returns every issue and PR to its
 fixture's. The reads (`GET …/issues/<n>`, `…/pulls/<n>`, the open-PRs
 list `GET …/pulls?state=open|closed|all`, `per_page` default 30, at most
 100), the pages and the deliveries all show the current state.
-
-### The roots example: `demo/platform`
-
-`demo/platform` is an adopter's infrastructure repository with two long-lived
-roots ([docs/roots.md](../docs/roots.md)): `network` (`roots/network`) and
-`app` (`roots/app`), whose config entry `depends_on: [network]`. Unlike the
-repositories of `repos/`, it is written per stand, as the control repository
-is (`platform_repo` of `scripts/stack-lib/roots.sh`, under
-`$SANDCASTLE_DATA_DIR/platform`), because each root declares its own
-backend: the local one, its state file `network.tfstate` or `app.tfstate` in
-`$SANDCASTLE_DATA_DIR/roots-state`, an absolute path outside the data
-directory and any run's checkout, so every run of a root plans against the
-same state. Each root is one built-in `terraform_data` and its output: a
-real plan needs no provider and no cloud. `stack-down` removes the
-directory with the stand.
-
-| ref of `demo/platform` | what it is |
-|---|---|
-| `main` | both roots |
-| `network-change` | `main` with `network` changed: the head of `#1` |
-| `network-app-change` | `main` with `network` and `app` changed: the head of `#2` |
-
-The stand's config lists `demo/platform` among `repos` and both roots as
-`roots`. Once the config is approved, every start opens the two PRs as
-`demo-agent` (unless the fake GitHub has them open already), as opened
-deliveries to `serve`, waits for each one's roots reply and prints, per PR
-(`NETWORK` for `#1`, `BOTH` for `#2`): `SANDCASTLE_ROOTS_<PR>_PAGE`, its
-page; `SANDCASTLE_ROOTS_<PR>_APPROVE`, the approver's command approving the
-id its reply shows now (read again at every start);
-`SANDCASTLE_ROOTS_<PR>_APPLY` and `SANDCASTLE_ROOTS_<PR>_APPLY_COMMENT`, the
-approver's CLI command and the comment that apply the plan set its reply
-offers (the id of its `sandcastle apply <id>` line, read again at every
-start; no plan set exists before the PR is approved and planned, so then both
-carry the placeholder `<plan-set-id>` beside a note in `stack.env`: take the
-id from the reply once its plan is shown, and put it in place of the
-placeholder, as a comment on the PR or in the CLI's command);
-`SANDCASTLE_ROOTS_<PR>_PUSH`, the request that pushes
-a commit to it, which voids its id; `SANDCASTLE_ROOTS_<PR>_STATUS`, the
-approver's CLI command reading its roots (`sandcastle roots
-demo/platform#N`, [roots](../docs/roots.md#the-roots-status));
-`SANDCASTLE_ROOTS_<PR>_MOVE_BASE` and `SANDCASTLE_ROOTS_<PR>_MOVE_BASE_TO_HEAD`,
-the stand's script `base-move` (`base-move commit`, `base-move head <N>`)
-that arms the fake GitHub's move of `demo/platform`'s `main` by someone
-else, to a new commit or to the PR's current head, made when Sandcastle's
-next `updateRefs` of `main` arrives, before it is judged: so the moved base
-shows without racing `serve`. The start's step takes the id the reply asks
-an approval of now, never a struck-through one; on a PR Sandcastle merged
-it pushes nothing and prints only its page and status command. With `SANDCASTLE_UNAPPROVED=1` the
-start opens no PR and prints none of these lines: serve selects nothing
-until a config is approved, and the first start after the approval opens
-them (a PR open already whose reply shows no id, opened while no config was
-approved, gets a push from that start, so serve selects its roots). `#1`
-selects `network` alone; `#2`
-selects both, and its approval plans `network` while `app` waits for
-`network`'s apply.
-
-```sh
-"$SANDCASTLE_APPROVER_LOGIN"
-eval "$SANDCASTLE_ROOTS_BOTH_APPROVE"      # or the page's form: demo-approver, `sandcastle approve <id>`
-"$SANDCASTLE_RECONCILE"                     # serve's pass runs at once too: the merge commit, the root run
-open "$SANDCASTLE_ROOTS_BOTH_PAGE"          # the one reply: network's plan, its link, app waiting
-# the reply offers the plan set: `sandcastle apply <id>` by comment ($SANDCASTLE_ROOTS_BOTH_APPLY_COMMENT) or the CLI
-# ($SANDCASTLE_ROOTS_BOTH_APPLY), with the id from the reply (the next start prints them with it)
-eval "$SANDCASTLE_ROOTS_NETWORK_PUSH"       # a new head: #1's id is void, its reply shows the new one
-eval "$SANDCASTLE_ROOTS_BOTH_STATUS"        # the PR, its id, each root's state, the sets, the merge record
-```
-
-What an approver sees on `#2` ([roots](../docs/roots.md#what-an-approver-sees)):
-`network` applied, the reply offers `app`'s plan set and strikes
-`network`'s through (an apply of it is refused `void_plan_set`); `app`
-applied, Sandcastle moves `main` to its merge commit: the PR's page on the
-fake GitHub reads merged, the reply says the roots are applied and the PR
-merged with the merge commit (its approval paragraph no longer says the
-base branch is not moved), and the status command shows `merged: true`
-beside GitHub's `merged` and `main`'s tip. With the base move armed before
-`app`'s apply (`eval "$SANDCASTLE_ROOTS_BOTH_MOVE_BASE"`), the write is
-refused and `main` stays where someone moved it: both roots read
-`applied_unmerged`, the reply keeps what was applied on which merge commit,
-and a new id is asked for, which the next start prints in its approve
-command. Moved to the head instead (`…_MOVE_BASE_TO_HEAD`), the PR reads
-merged on GitHub, and approving the new id plans the roots on `main`
-itself and records the PR merged there with no write.
-
-The PRs, their comments and pushes live in the fake GitHub's memory: a
-restart of it forgets them. The next start opens them again, but `serve`
-has their heads recorded already and replies no more: that start waits a
-minute for the replies, says so, and prints the lines of the start before.

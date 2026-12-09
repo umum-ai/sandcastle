@@ -348,6 +348,8 @@ gcp_run_env() { # reconcile-job scheduler-job image built|reused build-url waite
 # keeps; SANDCASTLE_STACK_ENV and SANDCASTLE_GCP_ENV name the files of all
 # the lines.
 gcp_block() { # stack.env gcp.env
+  # first: what a tail too short for all of it drops is in SANDCASTLE_STACK_ENV
+  grep -E '^(# )?SANDCASTLE_ROOTS_' "$1" || true # the roots example's lines (stack-lib/roots.sh)
   (
     source "$1"
     printf '%s=%q\n' \
@@ -365,7 +367,6 @@ gcp_block() { # stack.env gcp.env
       SANDCASTLE_STACK_ENV "$1" \
       SANDCASTLE_GCP_ENV "$2"
   )
-  grep -E '^(# )?SANDCASTLE_ROOTS_' "$1" || true # the roots example's lines (stack-lib/roots.sh)
   grep -v '^SANDCASTLE_GCP_ATTEMPT_' "$2"
 }
 

@@ -17,19 +17,30 @@ use super::approval::approving_bin;
 use super::*;
 
 /// The fake GitHub's double: `demo/hello` (the stand's readiness), the
-/// example's PRs, opened by `POST /repos/demo/platform/pulls` numbered from
-/// 1, and each one's comments: the roots reply showing `ids[n - 1]`, or none
-/// while `ids` is empty, offering the plan set `sets[n - 1]` to apply when
-/// there is one. Every request is a line of `seen`.
+/// example's PRs, opened by `POST /repos/demo/platform/pulls` numbered after
+/// the `taken` first numbers (issues, and a PR of someone's, the last of
+/// them), listed newest first, and each one's comments: the roots reply
+/// showing the id of its place in `ids`, or none while `ids` is empty,
+/// offering the plan set of its place in `sets` to apply when there is one.
+/// Every request is a line of `seen`.
 #[derive(Default)]
 pub(super) struct Github {
     pub(super) ids: Mutex<Vec<String>>,
     pub(super) sets: Mutex<Vec<String>>,
     pub(super) opened: Mutex<Vec<String>>,
+    taken: usize,
     seen: Mutex<Vec<String>>,
 }
 
 impl Github {
+    /// One whose first `taken` numbers are taken.
+    pub(super) fn after(taken: usize) -> Self {
+        Self {
+            taken,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn serve(self: &Arc<Self>) -> u16 {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -82,11 +93,22 @@ impl Github {
                 .unwrap();
             let mut opened = self.opened.lock().unwrap();
             opened.push(head.to_owned());
-            return ("201 Created", pull(opened.len(), head));
+            return ("201 Created", pull(self.taken + opened.len(), head));
+        }
+        if request == "GET /repos/demo/platform/pulls?state=all&per_page=100" {
+            let opened = self.opened.lock().unwrap().clone();
+            let example = (1..).map(|k| self.taken + k).zip(opened.iter());
+            let mut listed: Vec<String> = example.map(|(n, head)| pull(n, head)).collect();
+            listed.reverse();
+            listed.extend((self.taken > 0).then(|| pull(self.taken, "someones")));
+            return ("200 OK", format!("[{}]", listed.join(",")));
         }
         if let Some(n) = request.strip_prefix("GET /repos/demo/platform/pulls/") {
             let n: usize = n.parse().unwrap();
-            let head = self.opened.lock().unwrap().get(n - 1).cloned();
+            let example = n.checked_sub(self.taken + 1);
+            let head = example.and_then(|k| self.opened.lock().unwrap().get(k).cloned());
+            let someones = (n == self.taken).then(|| "someones".to_owned());
+            let head = head.or(someones);
             return head.map_or_else(
                 || ("404 Not Found", r#"{"message":"Not Found"}"#.into()),
                 |head| ("200 OK", pull(n, &head)),
@@ -97,10 +119,11 @@ impl Github {
             .and_then(|r| r.strip_suffix("/comments?per_page=100"));
         if let Some(n) = comments {
             let n: usize = n.parse().unwrap();
-            let Some(id) = self.ids.lock().unwrap().get(n - 1).cloned() else {
+            let k = n - self.taken - 1;
+            let Some(id) = self.ids.lock().unwrap().get(k).cloned() else {
                 return ("200 OK", "[]".into());
             };
-            let set = self.sets.lock().unwrap().get(n - 1).cloned();
+            let set = self.sets.lock().unwrap().get(k).cloned();
             let offer = set.map_or_else(String::new, |set| {
                 format!("The plans are saved under the plan set `{set}`: an approver applies them with `sandcastle apply {set}`.\\n")
             });
