@@ -41,9 +41,7 @@ stagings.
 - **bootstrap module**: an adapter's OpenTofu module that creates an
   instance in a cloud (`bootstrap/gcp`).
 - **build secret**: a secret a service's build gets as a BuildKit secret,
-  named by the config's `build_secrets` and the service's `build.secrets`;
-  never a build argument, a layer or part of the build key
-  ([builds](../builds.md)); `builder-access-token` is one minted per build.
+  never a build argument ([builds](../builds.md)).
 - **bundle**: exactly what one apply ran, stored as
   `bundles/<incarnation>/<digest>` before it runs; destroy, expiry and replay
   run from it ([bundles](../bundles.md)).
