@@ -15,8 +15,8 @@ ROOTS_STATE_DIR="$STACK_DIR/roots-state"
 # The example's pull requests, in the order the start opens them (so the
 # k-th is the repository's PR #k on the fake), each `<head branch>:<stem>`:
 # the first changes network alone, the second network and app. stack-up
-# prints SANDCASTLE_ROOTS_<stem>_PAGE, _APPROVE, _APPLY, _APPLY_COMMENT and
-# _PUSH of each.
+# prints SANDCASTLE_ROOTS_<stem>_PAGE, _STATUS, _APPROVE, _APPLY,
+# _APPLY_COMMENT, _PUSH, _MOVE_BASE and _MOVE_BASE_TO_HEAD of each.
 ROOTS_PULLS=(network-change:NETWORK network-app-change:BOTH)
 
 # The config's roots (stack_control prints them).
@@ -84,7 +84,14 @@ platform_repo() {
 # and the comment that apply the plan set its reply offers (the placeholder
 # <plan-set-id> and a note, a comment line, while it offers none: no plan
 # set exists before the PR is approved and planned), and the request that
-# pushes to it. With SANDCASTLE_UNAPPROVED=1 no config is approved: it opens
+# pushes to it, the approver's command that reads its roots' status, and
+# the base-move commands that arm a move of the base by someone else (to a
+# new commit, or to the PR's current head) at Sandcastle's next advance of
+# it. A PR whose reply says Sandcastle merged it gets its page and its
+# status command alone: nothing is pushed to it, nothing asks to approve or
+# apply it. A PR whose base moved before Sandcastle's merge (its roots read
+# applied_unmerged) shows its new approval id, which the approve command
+# carries. With SANDCASTLE_UNAPPROVED=1 no config is approved: it opens
 # nothing, prints nothing and waits for nothing (a later start, once the
 # approver approved the config, opens them).
 roots_example() { # github-url
@@ -131,17 +138,59 @@ roots_example() { # github-url
       }
       pause
     done
+    printf 'SANDCASTLE_ROOTS_%s_PAGE=%q\n' "$pull" "$1/$PLATFORM_REPO/pull/${numbers[k]}"
+    printf "SANDCASTLE_ROOTS_%s_STATUS='%s roots %s#%s'\n" "$pull" "$(script_path approver-cli)" "$PLATFORM_REPO" "${numbers[k]}"
+    if roots_id "${numbers[k]}" 'the pull request is merged: the base branch `[^`]*` is at the merge commit `([0-9a-f]{40})`' >/dev/null; then
+      continue
+    fi
     plan_set="$(roots_id "${numbers[k]}" 'applies them with `sandcastle apply ([0-9a-f]{16})`')" || {
       plan_set="<plan-set-id>"
       echo "# SANDCASTLE_ROOTS_${pull}_APPLY: no plan set yet, <plan-set-id> is taken from the PR's reply once its plan is shown"
     }
-    printf 'SANDCASTLE_ROOTS_%s_PAGE=%q\n' "$pull" "$1/$PLATFORM_REPO/pull/${numbers[k]}"
     printf "SANDCASTLE_ROOTS_%s_APPROVE='%s approve %s'\n" "$pull" "$(script_path approver-cli)" "$id"
     printf "SANDCASTLE_ROOTS_%s_APPLY='%s apply %s'\n" "$pull" "$(script_path approver-cli)" "$plan_set"
     printf "SANDCASTLE_ROOTS_%s_APPLY_COMMENT='sandcastle apply %s'\n" "$pull" "$plan_set"
     printf "SANDCASTLE_ROOTS_%s_PUSH='curl -sS -X POST %s/_stand/repos/%s/pulls/%s/push'\n" \
       "$pull" "$1" "$PLATFORM_REPO" "${numbers[k]}"
+    printf "SANDCASTLE_ROOTS_%s_MOVE_BASE='%s commit'\n" "$pull" "$(script_path base-move)"
+    printf "SANDCASTLE_ROOTS_%s_MOVE_BASE_TO_HEAD='%s head %s'\n" "$pull" "$(script_path base-move)" "${numbers[k]}"
   done
+}
+
+# The body of base-move's request to the fake GitHub for <to> (commit, or
+# head <number>); fails on any other.
+base_move_body() { # commit | head <number>
+  case "${1-}:$#" in
+    commit:1) printf '{"files":{"BASE_MOVED.md":"main moved by someone else\\n"},"armed":true}' ;;
+    head:2) [[ "$2" =~ ^[1-9][0-9]*$ ]] && printf '{"head_of":%s,"armed":true}' "$2" ;;
+    *) return 1 ;;
+  esac
+}
+
+# base-move: arms a move of PLATFORM_REPO's base branch main by someone
+# else, which the fake GitHub makes when the next ref update of main
+# arrives (Sandcastle's advance of the base to its merge commit), before
+# it judges it: `commit` moves main to a new commit of its own, `head
+# <number>` to that PR's current head. Sandcastle's advance is then refused,
+# the base stays where the move put it, and the PR's roots read
+# applied_unmerged (docs/root-applies.md). Nothing moves until that update
+# arrives; a later base-move replaces one armed before; a restart of the
+# fake GitHub forgets it.
+base_move() { # commit | head <number>
+  local body out
+  body="$(base_move_body "$@")" || {
+    echo "base-move: give commit, or head <number> of a pull request of $PLATFORM_REPO: '$*'" >&2
+    return 2
+  }
+  out="$(github_api POST "/_stand/repos/$PLATFORM_REPO/branches/main/push" "" "$body")" || {
+    echo "base-move: the fake GitHub at $SANDCASTLE_GITHUB_URL does not answer" >&2
+    return 1
+  }
+  [[ "${out%%$'\n'*}" == 200 ]] || {
+    echo "base-move: the fake GitHub refused it: $out" >&2
+    return 1
+  }
+  echo "base-move: armed: main of $PLATFORM_REPO moves ($*) when Sandcastle's next advance of it arrives" >&2
 }
 
 # The id the roots reply on PR <number> of PLATFORM_REPO shows now: by default

@@ -34,8 +34,10 @@ mod stand_plans_the_roots_example_after_approval;
 mod stand_prints_approval;
 mod stand_prints_the_roots_apply_commands;
 mod stand_prints_the_roots_example;
+mod stand_prints_the_roots_status_and_base_move;
 mod stand_roots_state_lasts_between_runs;
 mod stand_shared_state;
+mod stand_walks_the_roots_example;
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 

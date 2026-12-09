@@ -70,7 +70,7 @@ impl Example {
 
     /// `roots_example` of the fake GitHub, as the start runs it, after the
     /// shell's assignments `vars`: its output.
-    async fn step(&mut self, vars: &str) -> String {
+    pub(super) async fn step(&mut self, vars: &str) -> String {
         let s = std::mem::replace(&mut self.s, Stand::new());
         let base = self.f.base.clone();
         let vars = vars.to_owned();
@@ -87,14 +87,23 @@ impl Example {
 
     /// The value of `key` in the step's output.
     pub(super) fn printed(&self, key: &str) -> String {
-        let line = self
-            .out
-            .lines()
-            .find_map(|l| l.strip_prefix(&format!("{key}=")));
-        let value = line.unwrap_or_else(|| panic!("{key} in {}", self.out));
-        value.trim_matches('\'').to_owned()
+        printed_in(&self.out, key).unwrap_or_else(|| panic!("{key} in {}", self.out))
     }
 
+    /// Runs `script` after stack-lib.sh in the stand's directory: its code,
+    /// stdout and stderr.
+    pub(super) fn lib(&self, script: &str) -> (i32, String, String) {
+        self.s.lib(script)
+    }
+}
+
+/// The value of `key` in the output `out` of the start's step, if printed.
+pub(super) fn printed_in(out: &str, key: &str) -> Option<String> {
+    let line = out.lines().find_map(|l| l.strip_prefix(&format!("{key}=")));
+    line.map(|value| value.trim_matches('\'').to_owned())
+}
+
+impl Example {
     /// PR `n`'s record.
     pub(super) fn record(&self, n: u64) -> RootPr {
         let basis = basis(n);

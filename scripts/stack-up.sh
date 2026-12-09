@@ -205,7 +205,17 @@
 #   one an earlier start opened before it, whose delivery selected nothing),
 #   SANDCASTLE_ROOTS_NETWORK_PUSH, SANDCASTLE_ROOTS_BOTH_PUSH (a curl that
 #   pushes a commit to that PR: a new head voids its id; the next start
-#   prints the new one). Each root's state file is in
+#   prints the new one), SANDCASTLE_ROOTS_NETWORK_STATUS,
+#   SANDCASTLE_ROOTS_BOTH_STATUS (the approver's command reading that PR's
+#   roots: SANDCASTLE_APPROVER_CLI's path, then roots demo/platform#N),
+#   SANDCASTLE_ROOTS_NETWORK_MOVE_BASE, SANDCASTLE_ROOTS_BOTH_MOVE_BASE and
+#   SANDCASTLE_ROOTS_NETWORK_MOVE_BASE_TO_HEAD,
+#   SANDCASTLE_ROOTS_BOTH_MOVE_BASE_TO_HEAD (the stand's script base-move,
+#   then commit, or head N: it arms a move of demo/platform's main by
+#   someone else, to a new commit or to that PR's head, which the fake
+#   GitHub makes when Sandcastle's next advance of main arrives, so its
+#   roots read applied_unmerged); a PR Sandcastle merged gets its PAGE and
+#   STATUS alone. Each root's state file is in
 #   $SANDCASTLE_DATA_DIR/roots-state, outside the data directory; stack-down
 #   removes it.
 # The stand's shared state (the config's read_state): every fresh start
