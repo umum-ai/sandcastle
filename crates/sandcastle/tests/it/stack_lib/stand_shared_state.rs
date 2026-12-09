@@ -105,13 +105,14 @@ fn stand_shared_state_local() {
 /// with the key from its creation (as the fake GitHub's state's), writes
 /// the object `shared/default.tfstate`, both before the bootstrap's
 /// variables name it, and lists it as the bootstrap's `read_state` and the
-/// config's; gcp-down removes that bucket and counts it in its inventory
-/// (`shared-state=<count>`, 1 while it is left). Neither touches the
-/// owner's bucket, listed among the project's.
+/// config's, on a project whose Cloud Storage API is off until gcp-up
+/// enables it (the shim refuses a call of it before); gcp-down removes that
+/// bucket and counts it in its inventory (`shared-state=<count>`, 1 while it
+/// is left). Neither touches the owner's bucket, listed among the project's.
 #[test]
 fn stand_shared_state_gcp() {
     let shims = Shims::new("ya29.t");
-    shims.answer("apis", APIS);
+    shims.answer("apis", &APIS.replace("storage.googleapis.com\n", ""));
     shims.answer("buckets", &format!("{OWNERS}\t\n"));
     let (code, _, err) = gcp_up(&shims, A);
     assert_eq!(code, 0, "{err}");
@@ -136,6 +137,11 @@ fn stand_shared_state_gcp() {
     let up = read(format!("{ROOT}/scripts/gcp-up.sh"));
     let at = |s: &str| up.find(s).unwrap_or_else(|| panic!("{s}"));
     assert!(at("gcloud storage cp \"$S/shared-state\"") < at("stand.tfvars.json\" <<JSON"));
+    let enabled = gcloud
+        .lines()
+        .position(|l| l.starts_with("services enable ") && l.contains("storage.googleapis.com"));
+    let first = gcloud.lines().position(|l| l.starts_with("storage "));
+    assert!(enabled.unwrap() < first.unwrap(), "{gcloud}");
     let dir = shims.stand("fixmate-r0", A);
     let vars: serde_json::Value =
         serde_json::from_str(&read(dir.join("stand.tfvars.json"))).unwrap();

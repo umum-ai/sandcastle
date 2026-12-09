@@ -17,9 +17,13 @@ echo "$*" >>"$D/gcloud.log"
 while IFS= read -r p; do [[ "$*" == $p ]] && { echo "ERROR: refused: $*" >&2; exit 1; }; done <"$D/fail"
 answer() { cat "$D/answers/$1" 2>/dev/null || true; }
 # Secret Manager answers only once its API is enabled (`services enable`
-# adds it to the listing of `apis`), as Google refuses SERVICE_DISABLED
+# adds each it names to the listing of `apis`), as Google refuses
+# SERVICE_DISABLED; Cloud Storage too, once a test gives that listing (on by
+# default in a project, it is off only where the listing lacks it)
 [[ "$1" != secrets ]] || grep -qx secretmanager.googleapis.com "$D/answers/apis" 2>/dev/null ||
   { echo "ERROR: (gcloud.$1.$2) PERMISSION_DENIED: Secret Manager API has not been used in project before or it is disabled. reason: SERVICE_DISABLED" >&2; exit 1; }
+[[ "$1" != storage || ! -f "$D/answers/apis" ]] || grep -qx storage.googleapis.com "$D/answers/apis" 2>/dev/null ||
+  { echo "ERROR: (gcloud.$1.$2) HTTPError 403: Cloud Storage API has not been used in project before or it is disabled. reason: SERVICE_DISABLED" >&2; exit 1; }
 # with `live`, a removal drops the lines whose field <n> (or its last
 # segment) is <name> from the listing of <kind>
 drop() { # kind n name
@@ -60,7 +64,7 @@ case "$*" in
   'projects describe '*) echo 123456789012 ;;
   'config get account') echo stand@example.com ;;
   'iam service-accounts describe '*uniqueId*) set -- $*; echo "id-${4%%@*}" ;;
-  'services enable '*) echo "$3" >>"$D/answers/apis" ;;
+  'services enable '*) shift 2; for a; do [[ "$a" == --* ]] || echo "$a" >>"$D/answers/apis"; done ;;
   # a secret the listing of `secrets` holds: its owner (the key's label)
   'secrets describe '*--format=*) set -- $*
     awk -F'\t' -v x="$3" '{f = $1; sub(/.*\//, "", f)} f == x {print $2; found = 1} END {exit !found}' "$D/answers/secrets" 2>/dev/null || exit 1 ;;

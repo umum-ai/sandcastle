@@ -133,7 +133,8 @@ first judges the resolved source, its directory and an existing lock again
 (alias, overlap, [trust](trust.md#config-approval)) and refuses, naming it,
 before any change; on `gcp` a run of the instance's identity first asks
 Cloud Storage for its own write permissions on the source's bucket and
-fails on any or on no answer ([gcp secrets](gcp-secrets.md#shared-states-in-bootstrapgcp)).
+fails on any or on no answer (an error, or none within 30 s on the injected
+clock) ([gcp secrets](gcp-secrets.md#shared-states-in-bootstrapgcp)).
 `sandcastle import` reads the bundle's sources with the operator's
 credentials into a new directory of `./sandcastle-import`, first of all,
 before it removes or pulls anything there and before it runs the IaC, and

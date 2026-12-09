@@ -179,12 +179,13 @@ M="$GCP_DIR/module"
 mkdir -p "$M"
 cp bootstrap/gcp/*.tf "$M/"
 # The stand's env secret (gcp.sh: GCP_ENV_SECRET), an adopter's secret of the
-# project the bootstrap grants (env_secrets), so it exists before it applies:
-# Secret Manager enabled first (on a new project the bootstrap's apply
-# would enable it only after), and a secret of that name written only when
-# it is this key's (step 1 saw none of another while the API was off).
-gcloud services enable secretmanager.googleapis.com "${P[@]}" >&2 ||
-  die "could not enable Secret Manager in $GCP_PROJECT"
+# project the bootstrap grants (env_secrets), and its shared state below
+# (read_state), so both exist before it applies: Secret Manager and Cloud
+# Storage enabled first (on a new project the bootstrap's apply would enable
+# them only after), and a secret of that name written only when it is this
+# key's (step 1 saw none of another while the API was off).
+gcloud services enable secretmanager.googleapis.com storage.googleapis.com "${P[@]}" >&2 ||
+  die "could not enable Secret Manager and Cloud Storage in $GCP_PROJECT"
 if ! owner="$(gcloud secrets describe "$GCP_ENV_SECRET" "${P[@]}" --format="value(labels.$KEY)" 2>/dev/null)"; then
   gcloud secrets create "$GCP_ENV_SECRET" "${P[@]}" --replication-policy=automatic --labels="$KEY=$EPIC_ID" >&2 ||
     die "could not create the secret $GCP_ENV_SECRET"

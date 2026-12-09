@@ -162,7 +162,7 @@ fn gcp_up_creates_the_env_secret_and_passes_it_to_the_bootstrap() {
             .position(|l| l == line)
             .unwrap_or_else(|| panic!("{line} in {gcloud}"))
     };
-    let enable = format!("services enable secretmanager.googleapis.com {P}");
+    let enable = format!("services enable secretmanager.googleapis.com storage.googleapis.com {P}");
     assert!(at(&enable) < at(&create) && at(&create) < at(&add));
     assert_eq!(
         gcloud.matches(&format!("secrets create {name} ")).count(),
