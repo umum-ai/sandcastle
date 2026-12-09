@@ -273,5 +273,5 @@ async fn no_drift_on_google_cloud() {
     assert_eq!(w.h.store.list("root-drift/").unwrap(), Vec::<String>::new());
     assert_eq!(issue(&w).await, None);
     let (code, refused) = rest(&w, "POST", Some(APPROVER), "").await;
-    assert_eq!((code, &refused["code"]), (409, &json!("roots_unsupported")));
+    assert_eq!((code, &refused["code"]), (501, &json!("roots_unsupported")));
 }

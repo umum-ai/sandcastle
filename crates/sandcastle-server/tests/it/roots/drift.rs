@@ -15,21 +15,21 @@ use crate::common::{
 use super::*;
 
 use applying::{apply_start, rest_apply, run_apply};
-use holding::{NET, passes, plan_next, plan_pr, pr};
+use holding::{NET, move_main, passes, plan_next, plan_pr, pr};
 use planning::{APPROVER, NET_DNS, approve};
 
-/// The open issues of [`PLATFORM`] that are no pull request, as GitHub
-/// lists them.
+/// The issues of [`PLATFORM`] titled as a drift issue, as GitHub lists
+/// them.
 async fn issues(w: &RootsWorld) -> Vec<Value> {
     let (code, listed) = w.f.read(&format!("/repos/{PLATFORM}/issues")).await;
     assert_eq!(code, 200, "{listed}");
     let all = listed.as_array().unwrap().iter();
-    all.filter(|i| i.get("pull_request").is_none())
+    all.filter(|i| i["title"].as_str().is_some_and(|t| t.contains("drift")))
         .cloned()
         .collect()
 }
 
-/// [`PLATFORM`]'s drift issue, the only issue there: its number and body.
+/// [`PLATFORM`]'s drift issue, the only one there: its number and body.
 pub async fn issue(w: &RootsWorld) -> Option<(u64, String)> {
     let issues = issues(w).await;
     assert!(issues.len() < 2, "{issues:?}");
@@ -61,13 +61,20 @@ async fn status(w: &RootsWorld, sha: &str) -> Option<(String, String, String)> {
     Some((text("state"), text("description"), text("target_url")))
 }
 
-/// Merges PR `n` on GitHub as someone, by `method` (`merge`, `squash`), its
-/// delivery handled: the commit that merge put on the base.
-async fn merge_by_hand(w: &mut RootsWorld, n: u64, method: &str) -> String {
+/// Squashes PR `n` onto its base on GitHub as someone, the delivery
+/// handled: the commit that merge put on the base.
+async fn merge_by_hand(w: &mut RootsWorld, n: u64) -> String {
     let path = format!("/_stand/repos/{PLATFORM}/pulls/{n}/merge");
-    let (code, merged) = w.post(0, &path, &json!({ "merge_method": method })).await;
+    let (code, merged) = w.post(0, &path, &json!({"merge_method": "squash"})).await;
     assert_eq!(code, 200, "{merged}");
-    assert!(w.handled().await.is_success());
+    // the bot's own comments are delivered too: until this one is handled
+    let recorded = |w: &RootsWorld| {
+        let (_, drift) = drift_read(&*w.h.store, PLATFORM).unwrap();
+        drift.merges.contains_key(&pr(n))
+    };
+    while !recorded(w) {
+        w.f.answers.recv().await.unwrap();
+    }
     let sha = w.pull(n).await["merge_commit_sha"]
         .as_str()
         .unwrap()
@@ -100,10 +107,12 @@ async fn apply_all(w: &mut RootsWorld, n: u64, plans: &Arc<FakePlans>) {
 async fn a_hand_merge_turns_its_commit_red() {
     let mut w = RootsWorld::new(&[NET_DNS, NET], false).await;
     let plans = FakePlans::new();
-    // approved and planned, never applied
+    // approved and planned, never applied; its head pushed to the base, a
+    // merge a pass finds
     let (n, _) = plan_pr(&mut w, NET_DNS.name, &plans).await;
-    let merged = merge_by_hand(&mut w, n, "merge").await;
-    w.pass().await;
+    let merged = w.record(n).head;
+    move_main(&w, &json!({ "head_of": n })).await;
+    passes(&w, 2).await;
     let (state, description, url) = status(&w, &merged).await.expect("a status");
     assert_eq!(state, "failure");
     assert_eq!(
@@ -126,7 +135,7 @@ async fn a_hand_merge_turns_its_commit_red() {
     assert_eq!(status(&w, &merged).await.unwrap().0, "failure");
     // never approved
     let n = w.open(NET.name).await;
-    let merged = merge_by_hand(&mut w, n, "merge").await;
+    let merged = merge_by_hand(&mut w, n).await;
     w.pass().await;
     let (state, description, _) = status(&w, &merged).await.expect("a status");
     assert_eq!(state, "failure");
@@ -137,7 +146,7 @@ async fn a_hand_merge_turns_its_commit_red() {
 async fn one_drift_issue_per_repository() {
     let mut w = RootsWorld::new(&[NET_DNS, NET], false).await;
     let (one, two) = (w.open(NET_DNS.name).await, w.open(NET.name).await);
-    let first = merge_by_hand(&mut w, one, "merge").await;
+    let first = merge_by_hand(&mut w, one).await;
     let (code, _) = w.post(0, "/_stand/issues/drop-next", &json!({})).await;
     assert_eq!(code, 200);
     w.pass().await;
@@ -146,7 +155,7 @@ async fn one_drift_issue_per_repository() {
     let (_, drift) = drift_read(&*w.h.store, PLATFORM).unwrap();
     assert_eq!(drift.issue, None);
     w.pass().await;
-    let second = merge_by_hand(&mut w, two, "merge").await;
+    let second = merge_by_hand(&mut w, two).await;
     passes(&w, 2).await;
     let (same, body) = issue(&w).await.unwrap();
     assert_eq!(same, number);
@@ -174,7 +183,7 @@ async fn both_reporters_keep_their_entries() {
             .await
             .unwrap()
     );
-    merge_by_hand(&mut w, n, "merge").await;
+    merge_by_hand(&mut w, n).await;
     // two passes at once record and publish both
     tokio::join!(w.pass(), w.pass());
     w.pass().await;
@@ -187,25 +196,17 @@ async fn both_reporters_keep_their_entries() {
 async fn a_refused_pin_is_retried() {
     let mut w = RootsWorld::new(&[NET], false).await;
     // three issues of others are pinned
-    let mut others = Vec::new();
-    for i in 0..3 {
-        let path = format!("/_stand/repos/{PLATFORM}/issues");
-        let (code, made) = w
-            .post(0, &path, &json!({"title": format!("other {i}")}))
-            .await;
-        assert_eq!(code, 201, "{made}");
-        let number = made["number"].as_u64().unwrap();
-        let (code, _) = w.post(0, &format!("{path}/{number}/pin"), &json!({})).await;
-        assert_eq!(code, 200);
-        others.push(number);
+    for other in [1, 2, 7] {
+        let path = format!("/_stand/repos/{PLATFORM}/issues/{other}/pin");
+        assert_eq!(w.post(0, &path, &json!({})).await.0, 200);
     }
     let n = w.open(NET.name).await;
-    merge_by_hand(&mut w, n, "merge").await;
+    merge_by_hand(&mut w, n).await;
     passes(&w, 2).await;
     let (_, drift) = drift_read(&*w.h.store, PLATFORM).unwrap();
     let number = drift.issue.expect("opened all the same");
     assert!(!drift.pinned);
-    let unpin = format!("/_stand/repos/{PLATFORM}/issues/{}/unpin", others[0]);
+    let unpin = format!("/_stand/repos/{PLATFORM}/issues/1/unpin");
     assert_eq!(w.post(0, &unpin, &json!({})).await.0, 200);
     w.pass().await;
     let (_, drift) = drift_read(&*w.h.store, PLATFORM).unwrap();
@@ -217,7 +218,7 @@ async fn a_hand_merge_is_resolved_by_its_applies() {
     let mut w = RootsWorld::new(&[NET_DNS], false).await;
     let plans = FakePlans::new();
     let n = w.open(NET_DNS.name).await;
-    let merged = merge_by_hand(&mut w, n, "merge").await;
+    let merged = merge_by_hand(&mut w, n).await;
     w.pass().await;
     assert_eq!(status(&w, &merged).await.unwrap().0, "failure");
     apply_all(&mut w, n, &plans).await;
@@ -232,7 +233,7 @@ async fn a_squash_merge_is_resolved() {
     let mut w = RootsWorld::new(&[NET_DNS], false).await;
     let plans = FakePlans::new();
     let n = w.open(NET_DNS.name).await;
-    let merged = merge_by_hand(&mut w, n, "squash").await;
+    let merged = merge_by_hand(&mut w, n).await;
     let base = w.push("main", &[("README.md", "later\n")]).await;
     w.pass().await;
     assert_eq!(status(&w, &merged).await.unwrap().0, "failure");
