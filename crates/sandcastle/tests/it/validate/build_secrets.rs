@@ -11,8 +11,15 @@ fn with_build_secrets(yaml: &str, ids: &str, mapping: &str) -> String {
     let lines = yaml.lines().filter(|l| !l.starts_with("build_secrets:"));
     let lines = lines.map(|line| match line.find("secrets: [") {
         Some(at) if line.starts_with("  ") => {
-            let end = at + line[at..].find("], ").unwrap() + 3;
-            format!("{}{}", &line[..at], &line[end..])
+            // the list and its comma, after it or else before it
+            let mut end = at + line[at..].find(']').unwrap() + 1;
+            let mut start = at;
+            if line[end..].starts_with(", ") {
+                end += 2;
+            } else if line[..start].ends_with(", ") {
+                start -= 2;
+            }
+            format!("{}{}", &line[..start], &line[end..])
         }
         _ => line.to_owned(),
     });
