@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use crate::{
+    basis::Basis,
     config::{Config, Configs, CurrentConfig},
     control::{self, Current},
     events::{self, Event, What},
@@ -23,6 +24,14 @@ use super::{
     read,
     trusted::show_again,
 };
+
+/// What an approval answers: a manifest's trust, or a PR's roots.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(untagged)]
+pub enum Approval {
+    Trust(Approved),
+    Roots(crate::roots::RootsApproved),
+}
 
 impl Ops {
     /// The approved config in effect now (`config/current`, read at each
@@ -162,6 +171,44 @@ impl Ops {
         ))
     }
 
+    /// Approves `id` as `actor` over REST or with the CLI: as
+    /// [`Ops::approve_on`] with no basis.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ops::approve_on`].
+    pub async fn approve(&self, actor: &str, id: &str) -> Result<Approval, OpError> {
+        self.approve_on(actor, id, None).await
+    }
+
+    /// Approves `id` as `actor`, given by comment on the issue or PR `on`
+    /// (none over REST and the CLI): refused with `not_approver` unless
+    /// `actor` is an approver. A PR's root approval id, current or void, is
+    /// approved as [`Ops::approve_roots`] does; any other id is a pending
+    /// manifest's ([`Ops::approve_manifest`]).
+    ///
+    /// # Errors
+    ///
+    /// With `not_approver`, or as the approval of a root id or of a
+    /// manifest.
+    pub async fn approve_on(
+        &self,
+        actor: &str,
+        id: &str,
+        on: Option<&Basis>,
+    ) -> Result<Approval, OpError> {
+        if !self.approver(actor) {
+            return Err(err(
+                "not_approver",
+                format!("{actor} is not an approver of this instance"),
+            ));
+        }
+        if let Some(roots) = self.approve_roots(actor, id, on).await? {
+            return Ok(Approval::Roots(roots));
+        }
+        self.approve_manifest(actor, id).await.map(Approval::Trust)
+    }
+
     /// Approves the pending manifest `id` as `actor` (PRD §11.1): refused
     /// with `not_approver` unless `actor` is an approver, and with
     /// `unknown_approval` unless `id` is the pending manifest of a staging
@@ -179,13 +226,7 @@ impl Ops {
     ///
     /// When the staging found waiting for approval `id` has no approval recorded
     /// on its result, which a waiting staging always has.
-    pub async fn approve(&self, actor: &str, id: &str) -> Result<Approved, OpError> {
-        if !self.approver(actor) {
-            return Err(err(
-                "not_approver",
-                format!("{actor} is not an approver of this instance"),
-            ));
-        }
+    async fn approve_manifest(&self, actor: &str, id: &str) -> Result<Approved, OpError> {
         let store = &*self.store;
         let mut pending = None;
         for key in store.list(JOURNALS)? {

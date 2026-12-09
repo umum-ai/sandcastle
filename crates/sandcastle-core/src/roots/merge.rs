@@ -1,0 +1,176 @@
+//! The merge commits of approved PRs, made by a pass of `serve` or
+//! `sandcastle reconcile`, the only holders of the write token.
+//!
+//! For a PR whose current approval id an approver approved and that has no
+//! merge commit yet, the pass reads GitHub: the PR's head and base branch
+//! with that branch's commit, then its test merge. A head other than the
+//! recorded one (a push whose delivery has not come) makes nothing: its
+//! delivery voids the id. A base moved since the id makes nothing under it:
+//! the PR's selection is taken again on the moved base. A mergeability not
+//! computed yet, or a test merge whose parents are not the approved base
+//! commit and head (GitHub lags behind a move), is waited for: a later pass
+//! takes the PR up again, and the pass goes on meanwhile. An unmergeable PR
+//! is recorded so. Else Sandcastle creates its own commit of the test
+//! merge's tree with those two parents and records its SHA: no branch
+//! moves.
+
+use crate::{
+    basis::Basis,
+    config::Config,
+    ops::{OpError, Ops},
+    providers::NewCommit,
+};
+
+use super::{ROOT_PRS, RootPr, event::unavailable, put, read};
+
+/// What a pass did of one PR's approval.
+enum Done {
+    /// Nothing to do, or waiting on GitHub: a later pass looks again.
+    Nothing,
+    Line(String),
+}
+
+impl Ops {
+    /// Makes the merge commit of each approved PR that waits for one
+    /// ([`super::merge`]): one line per thing done. A PR that fails is told
+    /// on stderr and left to a later pass; the others go on.
+    ///
+    /// # Errors
+    ///
+    /// When the Store fails to list the PRs' records.
+    pub(crate) async fn merge_commits(&self, done: &mut Vec<String>) -> Result<(), OpError> {
+        let keys = self.store.list(ROOT_PRS)?;
+        let Some(config) = self.current()? else {
+            return Ok(());
+        };
+        // the write token's repositories: every root's, of the PR's
+        // installation alone (the client keeps those)
+        let mut writable: Vec<String> = config.roots.all().iter().map(|r| r.repo.clone()).collect();
+        writable.sort_unstable();
+        writable.dedup();
+        for key in keys {
+            let pr = read_key(&*self.store, &key);
+            let Some(basis) = pr.and_then(|pr| Basis::parse(&pr.basis).ok()) else {
+                continue;
+            };
+            match self.merge_commit(&config, &basis, &writable).await {
+                Ok(Done::Line(line)) => done.push(line),
+                Ok(Done::Nothing) => {}
+                Err(e) => eprintln!("the merge commit of {}#{}: {e}", basis.repo, basis.number),
+            }
+        }
+        Ok(())
+    }
+
+    async fn merge_commit(
+        &self,
+        config: &Config,
+        basis: &Basis,
+        writable: &[String],
+    ) -> Result<Done, OpError> {
+        let Some((generation, mut pr)) = read(&*self.store, basis)? else {
+            return Ok(Done::Nothing);
+        };
+        let Some(id) = pending(&pr).map(str::to_owned) else {
+            return Ok(Done::Nothing);
+        };
+        let shown = pr.basis.clone();
+        let Some((revision, base_sha)) = self.snapshot(basis).await? else {
+            return Ok(Done::Nothing);
+        };
+        if revision.head != pr.head {
+            // a push whose delivery has not come: it voids the id
+            return Ok(Done::Nothing);
+        }
+        if revision.base != pr.base || base_sha != pr.base_sha {
+            self.select(config, basis, &pr.head, true).await?;
+            return Ok(Done::Line(format!(
+                "{shown}: its base {} moved to {base_sha}: nothing is made under approval {id}, its roots \
+                 are selected again",
+                revision.base
+            )));
+        }
+        let what = format!("the test merge of {shown}");
+        let merge = self.bounded(&what, self.github.test_merge(&basis.repo, basis.number));
+        let merge = merge.await.map_err(|e| unavailable(format!("{e:#}")))?;
+        let Some(merge) = merge.filter(|m| m.head == pr.head) else {
+            return Ok(Done::Nothing);
+        };
+        let (approved, parents) = (
+            pr.approved.as_mut().expect("pending"),
+            [base_sha, pr.head.clone()],
+        );
+        let commit = match (merge.mergeable, merge.commit) {
+            (Some(false), _) => {
+                approved.unmergeable = true;
+                return self
+                    .record(
+                        basis,
+                        &pr,
+                        generation,
+                        format!("{shown}: cannot be merged onto its base"),
+                    )
+                    .await;
+            }
+            (Some(true), Some(commit)) => commit,
+            // GitHub computes it: a later pass looks again
+            _ => return Ok(Done::Nothing),
+        };
+        let what = format!("the test merge commit {commit} of {shown}");
+        let test = self.bounded(&what, self.github.git_commit(&basis.repo, &commit));
+        let test = test.await.map_err(|e| unavailable(format!("{e:#}")))?;
+        let Some(test) = test.filter(|t| t.parents == parents) else {
+            // a test merge of an older base or head: GitHub lags behind
+            return Ok(Done::Nothing);
+        };
+        let message = format!(
+            "Merge {} onto {} ({shown}, approval {id})",
+            pr.head, pr.base
+        );
+        let new = NewCommit {
+            message: &message,
+            tree: &test.tree,
+            parents: &parents,
+        };
+        let what = format!("the merge commit of {shown}");
+        let made = self.bounded(
+            &what,
+            self.github.create_commit(&basis.repo, &new, writable),
+        );
+        let made = made.await.map_err(|e| unavailable(format!("{e:#}")))?;
+        approved.merge = Some(made.clone());
+        let line = format!("{shown}: made the merge commit {made} under approval {id}");
+        self.record(basis, &pr, generation, line).await
+    }
+
+    /// Writes `pr` if its record is still at `generation`, and its reply:
+    /// `line` when written; else nothing (a push came meanwhile, and the
+    /// commit made, if any, stays on no branch).
+    async fn record(
+        &self,
+        basis: &Basis,
+        pr: &RootPr,
+        generation: u64,
+        line: String,
+    ) -> Result<Done, OpError> {
+        if !put(&*self.store, basis, pr, generation)? {
+            return Ok(Done::Nothing);
+        }
+        self.roots_reply(basis, pr).await?;
+        Ok(Done::Line(line))
+    }
+}
+
+/// The record under `key`, if it reads.
+fn read_key(store: &dyn crate::store::Store, key: &str) -> Option<RootPr> {
+    let record = store.get(key).ok()??;
+    serde_json::from_slice(&record.value).ok()
+}
+
+/// The id of `pr`'s approval waiting for its merge commit: approved, the
+/// current id, no merge commit made and not unmergeable.
+fn pending(pr: &RootPr) -> Option<&str> {
+    let approved = pr.approved.as_ref()?;
+    let current = pr.approval.as_deref() == Some(approved.id.as_str());
+    (current && approved.merge.is_none() && !approved.unmergeable).then_some(&approved.id)
+}

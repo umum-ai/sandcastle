@@ -23,7 +23,9 @@ impl HttpGitHub {
     pub async fn comment(&self, repo: &str, number: u64, body: &str) -> anyhow::Result<u64> {
         let url = format!("{}/repos/{repo}/issues/{number}/comments", self.base);
         let response = self
-            .send(repo, Grant::Reply, || with_body(self.client.post(&url), body))
+            .send(repo, Grant::Reply, || {
+                with_body(self.client.post(&url), body)
+            })
             .await
             .with_context(|| format!("POST {url}"))?;
         let status = response.status();
@@ -47,7 +49,9 @@ impl HttpGitHub {
     pub async fn edit_comment(&self, repo: &str, id: u64, body: &str) -> anyhow::Result<()> {
         let url = format!("{}/repos/{repo}/issues/comments/{id}", self.base);
         let response = self
-            .send(repo, Grant::Reply, || with_body(self.client.patch(&url), body))
+            .send(repo, Grant::Reply, || {
+                with_body(self.client.patch(&url), body)
+            })
             .await
             .with_context(|| format!("PATCH {url}"))?;
         let status = response.status();

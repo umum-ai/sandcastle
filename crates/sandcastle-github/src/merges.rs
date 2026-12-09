@@ -16,9 +16,9 @@ impl HttpGitHub {
         let response = self.get(repo, rest).await?;
         match response.status() {
             StatusCode::NOT_FOUND => Ok(None),
-            status if status.is_success() => Ok(Some(serde_json::from_slice(
-                &response.bytes().await?,
-            )?)),
+            status if status.is_success() => {
+                Ok(Some(serde_json::from_slice(&response.bytes().await?)?))
+            }
             status => bail!("GET {repo} {}: {status}", rest.join("/")),
         }
     }
@@ -96,6 +96,8 @@ impl HttpGitHub {
         }
         let value: Value = serde_json::from_slice(&response.bytes().await?)?;
         let sha = value["sha"].as_str();
-        Ok(sha.with_context(|| format!("POST {url}: a commit without sha"))?.into())
+        Ok(sha
+            .with_context(|| format!("POST {url}: a commit without sha"))?
+            .into())
     }
 }

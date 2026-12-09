@@ -13,8 +13,7 @@ use sandcastle_gcp::executor::REPOS_VAR;
 use serde_json::{Value, json};
 
 use crate::gcp_world::{
-    AGENT, APPROVER, CONFIG, IMAGES, SOURCE, STATE, Stand, exchange, execution, rest,
-    tofu::Applied,
+    AGENT, APPROVER, CONFIG, IMAGES, SOURCE, STATE, Stand, exchange, execution, rest, tofu::Applied,
 };
 
 const NAME: &str = "first";

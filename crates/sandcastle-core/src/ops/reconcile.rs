@@ -118,7 +118,9 @@ impl Ops {
     /// a terminal staging is cleared and the reservations nothing holds are
     /// returned; one automatic `down` is queued per create past its
     /// `expires_at` (its destroy's log opens with `expired`, naming `by` and
-    /// this process) or whose basis closed ([`Ops::close_down`]); last, the sweeper removes what has been unreferenced for
+    /// this process) or whose basis closed ([`Ops::close_down`]); the merge
+    /// commit of each PR whose roots an approver approved is made
+    /// ([`crate::roots`]); last, the sweeper removes what has been unreferenced for
     /// more than twice `limits.ttl` ([`sweep`]; with [`Ops::with_remover`] it only
     /// judges, and the remover is launched when a removal is owed). A part that fails is reported on stderr and the pass
     /// goes on. The starts it launches name `by` (`serve`, `sandcastle
@@ -174,6 +176,9 @@ impl Ops {
         }
         if let Err(e) = self.close_down(by, &mut done).await {
             fail("closed bases", &e, op_on_store(&e));
+        }
+        if let Err(e) = self.merge_commits(&mut done).await {
+            fail("the roots' merge commits", &e, op_on_store(&e));
         }
         let mut swept = Vec::new();
         let limits = &self.limits();

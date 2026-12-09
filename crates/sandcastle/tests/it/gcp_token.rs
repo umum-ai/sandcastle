@@ -41,7 +41,8 @@ async fn refused_then_ready(refusal: Refusal) -> (Value, String) {
             assert_eq!(armed, json!({"revoke_next": true}));
             // an ordinary token minted meanwhile neither takes nor spends it
             let clock = std::sync::Arc::new(sandcastle_core::clock::SystemClock);
-            let app = HttpGitHub::new(&stand.settings.github.url).with_app_key("4242", &APP_KEY.0, clock);
+            let app =
+                HttpGitHub::new(&stand.settings.github.url).with_app_key("4242", &APP_KEY.0, clock);
             app.unwrap().default_branch("demo/hello").await.unwrap();
             assert_eq!(stand.tokens().await["revoke_next"], true);
         }

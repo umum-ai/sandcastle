@@ -20,7 +20,7 @@ const READS: usize = 5;
 /// record came first.
 const ATTEMPTS: usize = 3;
 
-fn unavailable(message: String) -> OpError {
+pub(super) fn unavailable(message: String) -> OpError {
     OpError {
         code: "github_unavailable".into(),
         message,
@@ -29,7 +29,7 @@ fn unavailable(message: String) -> OpError {
 
 /// A revision of the PR as read in one go: its head, base branch and count
 /// of files, and the base branch's commit.
-type Snapshot = (PullRevision, String);
+pub(super) type Snapshot = (PullRevision, String);
 
 impl Ops {
     /// Takes a `pull_request` delivery (`opened`, `synchronize`; any other
@@ -61,8 +61,23 @@ impl Ops {
             repo: event.repository.full_name.clone(),
             number: event.number,
         };
+        self.select(&config, &basis, &event.pull_request.head.sha, false)
+            .await
+    }
+
+    /// Selects the PR's roots at the head `delivered`, taken again while
+    /// another write of its record comes first ([`Self::select_roots`]).
+    /// `again`: the head is the recorded one, whose base moved, and its
+    /// files are read again all the same.
+    pub(super) async fn select(
+        &self,
+        config: &Config,
+        basis: &Basis,
+        delivered: &str,
+        again: bool,
+    ) -> Result<bool, OpError> {
         for _ in 0..ATTEMPTS {
-            if let Some(taken) = self.select_roots(&config, &basis, event).await? {
+            if let Some(taken) = self.select_roots(config, basis, delivered, again).await? {
                 return Ok(taken);
             }
         }
@@ -84,7 +99,8 @@ impl Ops {
         &self,
         config: &Config,
         basis: &Basis,
-        event: &PullRequest,
+        delivered: &str,
+        again: bool,
     ) -> Result<Option<bool>, OpError> {
         let (generation, old) =
             read(&*self.store, basis)?.map_or((0, None), |(g, pr)| (g, Some(pr)));
@@ -92,8 +108,8 @@ impl Ops {
         if !ours && old.is_none() {
             return Ok(Some(false));
         }
-        let recorded = old.as_ref().map(|pr| pr.head.as_str());
-        let reading = self.files(basis, &event.pull_request.head.sha, recorded);
+        let recorded = old.as_ref().map(|pr| pr.head.as_str()).filter(|_| !again);
+        let reading = self.files(basis, delivered, recorded);
         let Some(((revision, base_sha), files)) = reading.await? else {
             return Ok(Some(false));
         };
@@ -130,6 +146,7 @@ impl Ops {
             approval,
             void: void.unwrap_or_default(),
             replied,
+            approved: None,
         };
         fault!(self.faults, "before-root-pr-record");
         if !put(&*self.store, basis, &pr, generation)? {
@@ -183,7 +200,7 @@ impl Ops {
 
     /// The PR's revision as GitHub shows it now, and its base branch's
     /// commit; `None` when it has no such PR.
-    async fn snapshot(&self, basis: &Basis) -> Result<Option<Snapshot>, OpError> {
+    pub(super) async fn snapshot(&self, basis: &Basis) -> Result<Option<Snapshot>, OpError> {
         let what = format!("pull request {}#{}", basis.repo, basis.number);
         let read = self.bounded(&what, self.github.pull_revision(&basis.repo, basis.number));
         let Some(revision) = read.await.map_err(|e| unavailable(format!("{e:#}")))? else {
@@ -199,7 +216,7 @@ impl Ops {
     /// Makes the PR's reply owe what `pr` shows ([`owe_reply`]) and writes
     /// it now if no live holder does; what cannot be written now is left
     /// to the pass, which computes the body again from the PR's record.
-    async fn roots_reply(&self, basis: &Basis, pr: &RootPr) -> Result<(), OpError> {
+    pub(super) async fn roots_reply(&self, basis: &Basis, pr: &RootPr) -> Result<(), OpError> {
         let id = reply_id(basis);
         owe_reply(&*self.store, basis, pr, &rfc3339(self.clock.now()))?;
         let written = match self.claim(&id).await {

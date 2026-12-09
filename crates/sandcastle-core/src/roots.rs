@@ -18,7 +18,15 @@
 //! computed from the PR's record ([`body`]), so a refused write is
 //! published again by the next pass, and each pass first makes every PR's
 //! reply owe its record ([`owe_replies`]), so a record written without its
-//! reply gets it. A PR that never selected a root has no reply.
+//! reply gets it.
+//!
+//! An approver approves the PR's current id by comment on the PR, over REST
+//! or with the CLI ([`approve`]); the approval is recorded on the PR's
+//! record ([`RootApproval`]). A pass of `serve` or `sandcastle reconcile`
+//! then makes the PR's merge commit ([`merge`]): GitHub's test merge's tree,
+//! taken only when its parents are the approved base commit and head, in a
+//! commit of Sandcastle's own with those parents, created with the write
+//! token; no branch moves. Nothing is planned yet. A PR that never selected a root has no reply.
 
 use std::fmt::Write as _;
 
@@ -32,7 +40,11 @@ use crate::{
     store::{Store, StoreError},
 };
 
+mod approve;
 mod event;
+mod merge;
+
+pub use approve::RootsApproved;
 
 pub const ROOT_PRS: &str = "root-prs/";
 
@@ -82,6 +94,25 @@ pub struct RootPr {
     /// never did has a record (so that an older head's delivery loses its
     /// write to a newer head's) and no reply.
     pub replied: bool,
+    /// The approval of [`RootPr::approval`], once an approver gave it; a new
+    /// selection (a push, a moved base) has none.
+    pub approved: Option<RootApproval>,
+}
+
+/// An approver's approval of a PR's current approval id, and what came of
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootApproval {
+    pub id: String,
+    /// The approver's login.
+    pub by: String,
+    pub at: String,
+    /// Sandcastle's merge commit of the head onto the base's commit, once
+    /// made.
+    pub merge: Option<String>,
+    /// GitHub reported the head cannot be merged onto the base: nothing is
+    /// made.
+    pub unmergeable: bool,
 }
 
 /// The approval id of `basis` at `head` onto the base commit `base_sha`.
@@ -240,16 +271,49 @@ pub fn body(pr: &RootPr, repo: &str) -> String {
         for (i, root) in pr.roots.iter().enumerate() {
             let _ = writeln!(text, "{}. `{root}`", i + 1);
         }
-        if let Some(id) = &pr.approval {
-            let _ = writeln!(
-                text,
-                "\nWaiting for an approver's approval under the id `{id}`."
-            );
-        }
+        approval_text(&mut text, pr);
     }
     if !pr.void.is_empty() {
         let void: Vec<String> = pr.void.iter().map(|id| format!("~~`{id}`~~")).collect();
-        let _ = writeln!(text, "\nVoid, made so by a push: {}.", void.join(", "));
+        let _ = writeln!(
+            text,
+            "\nVoid, made so by a push or a moved base: {}.",
+            void.join(", ")
+        );
     }
     text
+}
+
+/// The part of the reply that says where the PR's approval id stands:
+/// waiting for an approver; approved, its merge commit to be made; made,
+/// the roots waiting for their plan; or the PR unmergeable.
+fn approval_text(text: &mut String, pr: &RootPr) {
+    let Some(id) = &pr.approval else { return };
+    let base = format!("`{}` at `{}`", pr.base, pr.base_sha);
+    let _ = match &pr.approved {
+        None => writeln!(
+            text,
+            "\nWaiting for an approver's approval under the id `{id}`."
+        ),
+        Some(a) if a.unmergeable => writeln!(
+            text,
+            "\nApproved by `{}` under the id `{id}`, but this pull request cannot be merged onto {base}: \
+             GitHub reports a conflict. Nothing is planned: a push that resolves it asks for a new approval.",
+            a.by
+        ),
+        Some(a) => match &a.merge {
+            None => writeln!(
+                text,
+                "\nApproved by `{}` under the id `{id}`: Sandcastle makes the merge commit of the head \
+                 `{}` onto {base}.",
+                a.by, pr.head
+            ),
+            Some(merge) => writeln!(
+                text,
+                "\nApproved by `{}` under the id `{id}`. Merge commit `{merge}` of the head `{}` onto \
+                 {base}; the base branch is not moved.\n\nThe roots wait for their plan: nothing is planned yet.",
+                a.by, pr.head
+            ),
+        },
+    };
 }

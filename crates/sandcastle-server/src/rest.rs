@@ -43,7 +43,7 @@ use sandcastle_core::{
     config::{Configs, CurrentConfig},
     events::StagingLogs,
     ops::{OpError, Ops, Sender},
-    staging::{Approved, DestroyHandle, Handle, MAX_WAIT_SECONDS, ResultBlock, Unlock},
+    staging::{DestroyHandle, Handle, MAX_WAIT_SECONDS, ResultBlock, Unlock},
     store::valid_key,
 };
 use serde::Deserialize;
@@ -60,6 +60,7 @@ pub fn status(code: &str) -> StatusCode {
         }
         "unauthorized" => StatusCode::UNAUTHORIZED,
         "not_approver" => StatusCode::FORBIDDEN,
+        "roots_unsupported" => StatusCode::NOT_IMPLEMENTED,
         "not_found" | "unknown_route" | "unknown_approval" | "unknown_config" => {
             StatusCode::NOT_FOUND
         }
@@ -67,6 +68,8 @@ pub fn status(code: &str) -> StatusCode {
         "staging_limit"
         | "admission_in_progress"
         | "stale_config"
+        | "void_approval"
+        | "wrong_basis"
         | "already_current"
         | "no_config"
         | "approver_required"
@@ -365,7 +368,7 @@ async fn approve(
     State(rest): State<Rest>,
     account: Option<Extension<Account>>,
     path: Result<Path<String>, PathRejection>,
-) -> Answer<Approved> {
+) -> Answer<sandcastle_core::ops::Approval> {
     let Some(Extension(Account(actor))) = account else {
         return Err(refusal("internal", "the request has no account"));
     };

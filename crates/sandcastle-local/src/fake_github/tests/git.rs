@@ -63,7 +63,11 @@ async fn a_pulls_test_merge_follows_its_base_and_head_unless_held() {
         .map(|p| &p["sha"])
         .collect();
     assert_eq!(parents, [main, head]);
-    let tip = read(&router, &format!("/repos/demo/hello/git/commits/{}", head.as_str().unwrap())).await;
+    let tip = read(
+        &router,
+        &format!("/repos/demo/hello/git/commits/{}", head.as_str().unwrap()),
+    )
+    .await;
     assert_eq!(commit["tree"]["sha"], tip["tree"]["sha"], "the head's tree");
     let branch = read(&router, "/repos/demo/hello/branches/main").await;
     assert_eq!(&branch["commit"]["sha"], main, "on no branch");

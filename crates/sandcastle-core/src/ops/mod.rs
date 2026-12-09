@@ -22,6 +22,7 @@ use crate::{
 use guards::{Admitting, Launching};
 
 pub(crate) use commands::request_id;
+pub use configs::Approval;
 pub use converge::{Converge, superseded};
 pub use errors::OpError;
 pub(crate) use journal::{read, release};
@@ -115,7 +116,7 @@ pub struct Ops {
     /// The approved config last read, by the generation of its record.
     config: Mutex<Option<(u64, Current, Arc<Config>)>>,
     /// Told of each config approval: it wakes a waiting background loop.
-    approved: tokio::sync::Notify,
+    pub(crate) approved: tokio::sync::Notify,
     admitting: Admitting,
     launching: Launching,
     /// GitHub.s issue comments as the bot: `serve` reads permissions and

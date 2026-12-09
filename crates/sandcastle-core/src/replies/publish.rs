@@ -35,7 +35,8 @@ impl Ops {
         let _claim = self.claimed(&id);
         fault!(self.faults, "after-reply-record");
         if let Some(run) = reply.run.clone().filter(|_| !reply.ended) {
-            let answer = self.privileged(&reply.actor, run).await;
+            let on = reply.issue().ok();
+            let answer = self.privileged(&reply.actor, run, on.as_ref()).await;
             let Some((generation, mut reply)) = read(&*self.store, &id)? else {
                 return Ok(true);
             };
@@ -198,9 +199,14 @@ impl Ops {
 
     /// Runs the privileged command `run` as `actor`, as REST and the CLI do:
     /// its answer as the reply shows it, a YAML block or the refusal.
-    async fn privileged(&self, actor: &str, run: Privileged) -> String {
+    async fn privileged(
+        &self,
+        actor: &str,
+        run: Privileged,
+        on: Option<&crate::basis::Basis>,
+    ) -> String {
         match run {
-            Privileged::Approve { id } => yaml(self.approve(actor, &id).await),
+            Privileged::Approve { id } => yaml(self.approve_on(actor, &id, on).await),
             Privileged::ApproveConfig { id } => yaml(self.approve_config(actor, &id).await),
             Privileged::Unlock { name, lock } => yaml(self.unlock(actor, &name, &lock).await),
         }
