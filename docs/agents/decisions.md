@@ -142,3 +142,9 @@ makes it a decision by saying so.
    reading of a configuration (the owner: «я не собираюсь давать ей доступ к
    реальной консоли чтобы оно скрины взяло. это перебор», «за пределы
    разного уровня песочниц оно не ходит»).
+- **25.** 2026-12-09: a fresh, cold `stack-up` (the cargo build, the product
+   binary, Docker) stays without a test in `ci`: the stand is where it starts
+   for real (the owner: «A fresh, cold `stack-up` (cargo build, the
+   product binary, Docker) stays without a test in `ci`, by the owner's
+   decision: it cannot be checked without a pile of mocks, and the program's
+   stand is where it starts for real.»).
