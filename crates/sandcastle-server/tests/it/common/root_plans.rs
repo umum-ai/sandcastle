@@ -180,7 +180,6 @@ impl OnFake {
             github: Arc::new(github),
             iac: plans.clone(),
             binaries: h.converge_as(&start.id).binaries,
-            clock: h.clock.clone(),
             work: h.work(),
             execution: start.id.clone(),
             launch: start.key.clone(),

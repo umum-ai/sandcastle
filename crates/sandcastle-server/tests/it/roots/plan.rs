@@ -194,6 +194,7 @@ async fn root_run_gets_only_a_read_token() {
     // it plans on that token alone
     assert!(run(&w, &start, &plans).await.is_some());
     assert_eq!(plans.planned().len(), 2);
+    published(&w, n).await;
     assert!(plan_set(&w, n).unwrap().roots.iter().all(|r| r.ok));
 }
 
@@ -366,7 +367,8 @@ async fn push_after_plan_asks_for_a_new_approval() {
     );
     assert!(!body.contains("Plan set") && !body.contains(&set), "{body}");
 
-    // a run of the old approval that saves its plans after a push
+    // a run of the old approval that saves its plans after a push whose
+    // delivery has not come yet: a pass publishes nothing of it
     let id = approve(&mut w, n).await;
     w.pass().await;
     let second = starts(&w).last().unwrap().clone();
@@ -377,22 +379,29 @@ async fn push_after_plan_asks_for_a_new_approval() {
         tokio::spawn(async move { run.run(&id).await.unwrap() })
     };
     plans.held.notified().await;
-    let head = w.push_delivered(n).await;
-    let current = w.record(n);
+    let unseen = w
+        .push(NET_DNS.name, &[("roots/dns/main.tf", "# dns, again\n")])
+        .await;
     release.send(()).unwrap();
     let late = running.await.unwrap().unwrap();
-    // saved, and shown nowhere: the PR's record and reply are the push's
+    let before = w.reply(n).await;
+    w.pass().await;
     assert!(
         w.h.store
             .get(&format!("plan-sets/{late}"))
             .unwrap()
             .is_some()
     );
-    assert_eq!(w.record(n), current);
+    assert_eq!(plan_set(&w, n), None);
+    assert_eq!(w.reply(n).await, before);
+    // its delivery, then: the PR's record and reply are the push's
+    let head = w.push_delivered(n).await;
+    let current = w.record(n);
+    assert_ne!(head, unseen);
     assert_eq!(current.approved, None);
     let body = published(&w, n).await;
     assert!(
-        body.contains(&head[..12]) && !body.contains(&late),
+        body.contains(&head[..12]) && !body.contains(&late) && !body.contains("Plan set"),
         "{body}"
     );
 }

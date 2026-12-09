@@ -8,28 +8,25 @@
 //! its record in that root's directory with the config's binary and the
 //! backend the root's code declares ([`crate::providers::IacRunner::plan`]).
 //! Each plan's output is kept behind a link to full output, its plan file
-//! in the Store; the set is saved under its id (`plan-sets/<id>`), then
-//! published on the PR's record only while the approval and merge commit
-//! it was given are still the PR's current ones. The PR's reply then owes
-//! it, and the passes publish it: the run itself posts nothing.
+//! in the Store; the set is saved under its id (`plan-sets/<id>`) and named
+//! on the run's record. A pass, which reads the PR's live head, publishes
+//! it ([`super::publish`]): the run itself writes nothing of the PR.
 
 use std::{path::PathBuf, sync::Arc};
 
 use crate::{
     basis::Basis,
     binaries::Binaries,
-    clock::Clock,
     closure::{Checkout, Fetch},
     config::{Config, Settings},
     control, logs,
     process::ToolFailed,
     providers::{GitHub, IacRunner, PlanRequest},
-    staging::rfc3339,
     store::{Store, StoreError},
 };
 
 use super::{
-    PLAN_SETS, PLANS, PlanSet, RootPlan, RunRecord, owe_reply, put, read,
+    PLAN_SETS, PLANS, PlanSet, RootPlan, RunRecord,
     run::{run_put, run_read},
 };
 
@@ -43,7 +40,6 @@ pub struct RootRun {
     pub iac: Arc<dyn IacRunner>,
     /// The `IaC` binaries: shipped, kept and downloaded.
     pub binaries: Arc<Binaries>,
-    pub clock: Arc<dyn Clock>,
     /// The run's own scratch space: the checkout, the plans and the tool's
     /// data, `<work>/roots-<approval>/`.
     pub work: PathBuf,
@@ -81,8 +77,8 @@ impl RootRun {
             Ok(_) | Err(StoreError::Conflict(_)) => {}
             Err(e) => return Err(e),
         }
-        self.publish(&run, &set)?;
-        // the lease released: the run ended with its set
+        // the lease released: the run ended with its set, which a pass
+        // publishes ([`super::publish`])
         run.set = Some(set.id.clone());
         if let Some((generation, _)) = run_read(&*self.store, approval)? {
             run_put(&*self.store, &run, generation)?;
@@ -186,28 +182,6 @@ impl RootRun {
 
     fn dir(&self, run: &RunRecord) -> PathBuf {
         self.work.join(format!("roots-{}", run.approval))
-    }
-
-    /// Puts `set` on the PR's record while the run's approval and merge
-    /// commit are still its current ones, and makes its reply owe it.
-    fn publish(&self, run: &RunRecord, set: &PlanSet) -> Result<(), StoreError> {
-        let basis = Basis::parse(&run.basis).map_err(|e| StoreError::Io(e.message))?;
-        for _ in 0..3 {
-            let Some((generation, mut pr)) = read(&*self.store, &basis)? else {
-                return Ok(());
-            };
-            let current = pr.approval.as_deref() == Some(run.approval.as_str());
-            let Some(approved) = pr.approved.as_mut().filter(|a| {
-                current && a.id == run.approval && a.merge.as_deref() == Some(run.merge.as_str())
-            }) else {
-                return Ok(());
-            };
-            approved.plan = Some(set.clone());
-            if put(&*self.store, &basis, &pr, generation)? {
-                return owe_reply(&*self.store, &basis, &pr, &rfc3339(self.clock.now()));
-            }
-        }
-        Ok(())
     }
 }
 

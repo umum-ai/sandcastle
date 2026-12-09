@@ -141,7 +141,8 @@ pub fn split(pr: &RootPr) -> (Vec<Root>, Vec<Waiting>) {
 
 impl Ops {
     /// Claims and starts the root run of each approval whose merge commit
-    /// is made and that has none ([`super::run`]): one line per start. A PR
+    /// is made and that has none ([`super::run`]), and publishes the plan
+    /// set of each that ended ([`super::publish`]): one line per thing done. A PR
     /// that fails is told on stderr and left to a later pass.
     ///
     /// # Errors
@@ -153,10 +154,12 @@ impl Ops {
                 .and_then(|r| serde_json::from_slice::<RootPr>(&r.value).ok())
                 .and_then(|pr| Basis::parse(&pr.basis).ok());
             let Some(basis) = basis else { continue };
-            match self.root_run(&basis).await {
-                Ok(Some(line)) => done.push(line),
-                Ok(None) => {}
-                Err(e) => eprintln!("the root run of {}#{}: {e}", basis.repo, basis.number),
+            for step in [self.root_run(&basis).await, self.publish_plan(&basis).await] {
+                match step {
+                    Ok(Some(line)) => done.push(line),
+                    Ok(None) => {}
+                    Err(e) => eprintln!("the root run of {}#{}: {e}", basis.repo, basis.number),
+                }
             }
         }
         Ok(())

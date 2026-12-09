@@ -4,7 +4,6 @@
 use std::{path::Path, sync::Arc};
 
 use anyhow::Context as _;
-use sandcastle_core::clock::SystemClock;
 use sandcastle_local::process::identity;
 
 use super::Local;
@@ -33,7 +32,6 @@ pub async fn run(settings: &Path, run: &str, launch: String) -> anyhow::Result<(
     let root_run = sandcastle_core::roots::RootRun {
         iac: Arc::new(local.tofu(&settings)),
         binaries: Arc::new(local.binaries()?),
-        clock: Arc::new(SystemClock),
         work: local.data.join("work"),
         execution: identity(std::process::id())?,
         launch,

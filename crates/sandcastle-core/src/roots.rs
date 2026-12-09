@@ -41,6 +41,7 @@ mod approve;
 mod event;
 mod merge;
 mod plan;
+mod publish;
 mod reply;
 mod run;
 

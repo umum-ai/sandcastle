@@ -124,8 +124,9 @@ variables that never opens the secret area (`RootRun` of the core,
 plans each root with `IacRunner::plan` (`sandcastle-iac`'s `plan.rs`:
 `init` and `plan -out` in the root's own directory, its own backend), keeps
 the outputs behind links and the plans in the Store, saves the plan set and
-puts it on the PR's record while its approval is current; the passes
-publish the reply.
+names it on its record. A pass puts the set on the PR's record while its
+approval, merge commit and live head are current (`roots/publish.rs`) and
+publishes the reply.
 
 ## The skills of the MCP server
 

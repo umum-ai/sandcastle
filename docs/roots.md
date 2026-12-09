@@ -283,12 +283,16 @@ link) and each root waiting with the upstream roots it waits for; its id
 is the first 16 hex of SHA-256 over the approval id and the merge commit.
 A root whose plan fails is shown failed, and the set has nothing to apply.
 
-The set is put on the PR's record only while the approval and the merge
-commit it was given are still the PR's current ones (a write conditional on
-the generation read, taken again on a conflict): a push after the approval
-voids the id and empties the approval, so a set saved after it stays in the
-Store and is no PR's plan. The run then makes the reply owe the record; the
-passes publish it (the run posts nothing: its token reads only).
+The run saves the set and names it on its record, and ends there: it
+writes nothing of the PR, and its token, which reads contents alone, cannot
+read the PR. A pass of `serve` or `sandcastle reconcile` puts the set on the
+PR's record, and makes the reply owe it, only while the approval, the head
+and the merge commit the run was given are still the PR's current ones, the
+head read live from GitHub on the App's side just before the write (a write
+conditional on the generation read). A push voids the id and empties the
+approval once delivered; a push whose delivery has not come yet keeps the
+live head off the run's head, so nothing is published meanwhile. Either way
+the set stays in the Store and is no PR's plan.
 
 ## The reply on the PR
 
