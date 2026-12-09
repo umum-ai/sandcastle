@@ -23,6 +23,7 @@ mod approvals;
 mod config;
 mod fake;
 mod merges;
+mod moves;
 mod pushes;
 mod refusals;
 mod stale;

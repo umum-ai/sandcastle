@@ -1,0 +1,109 @@
+//! A PR that moved under its approval: a base moved before it, a head
+//! pushed whose delivery has not come, a push delivered while its merge
+//! commit waits. None gets a merge commit under the old id.
+
+use crate::common::roots_world::{Branch, PLATFORM, RootsWorld};
+
+use super::*;
+
+use approvals::APP;
+
+/// The approver on the fake.
+const APPROVER: usize = 2;
+
+/// Approves PR `n`'s current id by comment: the id.
+async fn approve(w: &mut RootsWorld, n: u64) -> String {
+    let id = w.id(n);
+    let command = format!("sandcastle approve {id}");
+    let answer = w.comment(APPROVER, PLATFORM, n, &command).await;
+    assert!(answer.contains(&id) && !answer.contains("(`"), "{answer}");
+    id
+}
+
+#[tokio::test]
+async fn roots_approve_after_base_moved_makes_nothing() {
+    // branches of `main` as it is now: their files follow `main`
+    let both = Branch {
+        name: "app-and-dns",
+        derived: false,
+        files: &[
+            ("roots/app/main.tf", "# app, changed\n"),
+            ("roots/dns/main.tf", "# dns, changed\n"),
+        ],
+    };
+    let dns = Branch {
+        name: "dns-only",
+        derived: false,
+        files: &[("roots/dns/main.tf", "# dns, changed\n")],
+    };
+    let mut w = RootsWorld::new(&[both, dns], false).await;
+    let (n, m) = (w.open("app-and-dns").await, w.open("dns-only").await);
+    assert_eq!(w.record(n).roots, ["dns", "app"]);
+    assert_eq!(w.record(m).roots, ["dns"]);
+    let head = w.record(n).head;
+    // the base takes the change of `dns` meanwhile; no delivery tells it
+    let moved = w.push("main", &[("roots/dns/main.tf", "# dns, changed\n")]).await;
+    let (old, gone) = (approve(&mut w, n).await, approve(&mut w, m).await);
+
+    w.pass().await;
+    assert_eq!(w.created().await, [] as [Value; 0]);
+    let pr = w.record(n);
+    assert_eq!((pr.head.as_str(), pr.base_sha.as_str()), (head.as_str(), moved.as_str()));
+    assert_eq!(pr.roots, ["app"]);
+    let new = pr.approval.clone().unwrap();
+    assert_ne!(new, old);
+    assert!(pr.void.contains(&old) && pr.approved.is_none(), "{pr:?}");
+    let body = w.reply(n).await;
+    assert_eq!(listed(&body), ["app"], "{body}");
+    assert!(body.contains(&format!("under the id `{new}`")) && body.contains(&moved[..12]), "{body}");
+    // no root left selected: no id
+    let pr = w.record(m);
+    assert!(pr.roots.is_empty() && pr.approval.is_none() && pr.void.contains(&gone), "{pr:?}");
+    let body = w.reply(m).await;
+    assert!(listed(&body).is_empty() && !body.contains("under the id"), "{body}");
+
+    w.pass().await;
+    assert_eq!(w.created().await, [] as [Value; 0]);
+}
+
+#[tokio::test]
+async fn roots_approve_head_unseen_makes_nothing() {
+    let mut w = RootsWorld::new(&[APP], false).await;
+    let n = w.open(APP.name).await;
+    let head = w.record(n).head;
+    // a push whose delivery has not come
+    let pushed = w.push(APP.name, &[("roots/app/main.tf", "# app, again\n")]).await;
+    assert_eq!(w.pull(n).await["head"]["sha"], pushed.as_str());
+    let id = approve(&mut w, n).await;
+    for _ in 0..2 {
+        w.pass().await;
+        assert_eq!(w.created().await, [] as [Value; 0]);
+        let pr = w.record(n);
+        assert_eq!((pr.head.as_str(), pr.approval.as_deref()), (head.as_str(), Some(id.as_str())));
+        assert_eq!(pr.approved.unwrap().merge, None);
+    }
+}
+
+#[tokio::test]
+async fn roots_push_after_approval_asks_again() {
+    let mut w = RootsWorld::new(&[APP], false).await;
+    let n = w.open(APP.name).await;
+    w.hold(n, "pending").await;
+    let old = approve(&mut w, n).await;
+    w.pass().await;
+    let pushed = w.push_delivered(n).await;
+    w.hold(n, "none").await;
+    for _ in 0..2 {
+        w.pass().await;
+        assert_eq!(w.created().await, [] as [Value; 0]);
+    }
+    let pr = w.record(n);
+    let new = pr.approval.clone().unwrap();
+    assert!(new != old && pr.void.contains(&old) && pr.approved.is_none(), "{pr:?}");
+    assert_eq!(pr.head, pushed);
+    let body = w.reply(n).await;
+    assert_eq!(listed(&body), ["app"], "{body}");
+    assert!(body.contains(&pushed[..12]), "{body}");
+    assert!(body.contains(&format!("Waiting for an approver's approval under the id `{new}`")));
+    assert!(pushes::shows_void(&body, &old), "{body}");
+}
