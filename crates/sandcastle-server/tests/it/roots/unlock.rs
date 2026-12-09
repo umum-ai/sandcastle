@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use axum::{body::Body, extract::Request};
+use sandcastle_local::fake_github::{BOTS, USERS};
 
 use crate::common::{
     root_plans::FakePlans,
@@ -47,6 +48,9 @@ pub async fn comment_unlock(w: &mut RootsWorld, user: usize, n: u64, root: &str)
 
 /// The demo account outside `allow` and no approver, which may write.
 const OUTSIDER: usize = 1;
+
+/// The demo account in `allow` that may not write to the repository.
+const READER: usize = 3;
 
 /// PR `n` of [`NET`] planned, applied (its run ended), then closed before
 /// a pass advanced its base: it holds `network` with no apply under way.
@@ -219,18 +223,24 @@ async fn a_stranger_is_refused() {
     // demo-outsider is not, may write to the repository, and is told too
     let answer = comment_unlock(&mut w, OUTSIDER, n, "network").await;
     assert!(answer.contains("(`not_approver`)"), "{answer}");
+    // any other command of its is no command, nor is an unlock-root of an
+    // account that may not write, or of a bot
     let before = w.comments(PLATFORM, n).await.len();
-    for body in [
-        "sandcastle unlock network some-lock",
-        "sandcastle apply 0123456789abcdef",
-        "sandcastle list",
+    let [outsider, reader] = [OUTSIDER, READER].map(|user| USERS[user].1);
+    let unlock = format!("sandcastle unlock-root {PLATFORM} network");
+    for (token, body) in [
+        (outsider, "sandcastle unlock network some-lock"),
+        (outsider, "sandcastle apply 0123456789abcdef"),
+        (outsider, "sandcastle list"),
+        (reader, &*unlock),
+        (BOTS[0].1, &*unlock),
     ] {
         let path = format!("/repos/{PLATFORM}/issues/{n}/comments");
-        let (code, _) = w.post(OUTSIDER, &path, &json!({ "body": body })).await;
+        let (code, _) = w.post_with(token, &path, &json!({ "body": body })).await;
         assert_eq!(code, 201);
         assert_eq!(w.f.answers.recv().await.unwrap(), 204, "{body}");
     }
-    assert_eq!(w.comments(PLATFORM, n).await.len(), before + 3, "no reply");
+    assert_eq!(w.comments(PLATFORM, n).await.len(), before + 5, "no reply");
     assert_eq!(holder(&w, "network"), Some(pr(n)));
     let (_, locks) = sandcastle_core::roots::locks_read(&*w.h.store, PLATFORM).unwrap();
     assert!(locks.unlocks.is_empty() && locks.roots["network"].released.is_none());

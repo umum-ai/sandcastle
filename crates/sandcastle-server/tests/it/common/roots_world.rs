@@ -294,8 +294,13 @@ impl RootsWorld {
     /// `POST path` of the fake with the JSON `body`, as the demo account
     /// `user` (an index of [`USERS`]).
     pub async fn post(&self, user: usize, path: &str, body: &Value) -> (StatusCode, Value) {
+        self.post_with(USERS[user].1, path, body).await
+    }
+
+    /// [`Self::post`] with the GitHub token `token`.
+    pub async fn post_with(&self, token: &str, path: &str, body: &Value) -> (StatusCode, Value) {
         let request = Request::post(path)
-            .header("authorization", format!("Bearer {}", USERS[user].1))
+            .header("authorization", format!("Bearer {token}"))
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
             .unwrap();

@@ -19,7 +19,10 @@ shows is rendered from that record alone.
 Sandcastle advances a PR's base only once every root it selects is applied
 ([root runs](root-runs.md#the-base-advanced-and-the-pr-merged)). So a PR that
 GitHub reads merged while a root it selects is not applied by its current
-approval (approved or never approved) was merged by someone else. It is found by
+approval (approved or never approved) was merged by someone else. What is applied is
+what the applies recorded by then, also when no pass has published it yet and the run
+is still at the set's other roots ([root applies](root-applies.md#the-apply-run)); a
+PR whose every root was applied is no drift, whoever merged it. A hand merge is found by
 its `closed` delivery, or, none come, by a pass: each reads the PR of every
 selection that is neither recorded merged nor closed, approved or not. It is
 recorded before its selection is taken again: the PR, the commit that merge put on the

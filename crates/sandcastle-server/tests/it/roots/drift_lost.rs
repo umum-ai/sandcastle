@@ -74,7 +74,7 @@ async fn links(w: &RootsWorld, run: &DriftStart) -> bool {
 
 /// The issue links the last drift's output until GitHub shows the body that
 /// no longer does: it opens all that while, and goes [`KEPT`] after GitHub
-/// answered that edit, whatever its run's age.
+/// answered that edit, though its run is older than that by then.
 #[tokio::test]
 async fn an_output_stays_while_the_issue_links_it() {
     let w = RootsWorld::new(&[], false).await;
@@ -85,7 +85,7 @@ async fn an_output_stays_while_the_issue_links_it() {
     let (number, _) = issue(&w).await.unwrap();
     let path = format!("/{}/network", first.run);
     plans.drifted.lock().unwrap().clear();
-    w.h.clock.advance(DAY);
+    w.h.clock.advance(KEPT + DAY);
     w.pass().await;
     run_last(&w, &plans).await;
     w.gate

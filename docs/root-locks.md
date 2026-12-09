@@ -40,8 +40,8 @@ Refused, holding nothing:
 
 A hold is released only by an approver's [unlock](#unlock), or when its
 PR's merge is recorded: Sandcastle's
-advance of the base, or a base found at the PR's head once every root is
-applied (the hand merge [root
+advance of the base, or a merge by someone else once every root is
+applied (the one [root
 runs](root-runs.md#the-base-advanced-and-the-pr-merged) records). Each pass
 releases the holds of a PR whose current approval reads merged, so a pass
 stopped between the merge's record and the release leaves it to the next.

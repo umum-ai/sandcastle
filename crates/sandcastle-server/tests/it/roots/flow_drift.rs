@@ -1,0 +1,81 @@
+//! A drift plan asked for, its findings in the drift issue as soon as its
+//! run ends, under `serve`'s own loop (docs/root-drift.md): each link read
+//! from the issue's body answers the output it names, the entry's while it
+//! stands and after a later plan replaced or cleared it.
+
+use crate::common::root_plans::FakePlans;
+
+use super::*;
+
+use applying::AGENT;
+use drift::issue;
+use drift_plan::rest;
+use flow_world::Flow;
+
+/// Asks for a drift plan, runs it and follows its end: its run.
+async fn plan(f: &Flow) -> String {
+    let (code, now) = rest(f, "POST", Some(AGENT), "").await;
+    assert_eq!((code, &now["running"]), (200, &json!(false)), "{now}");
+    f.seconds(1).await;
+    let run = f.run_drift().await;
+    assert_eq!(now["run"], json!(run));
+    run
+}
+
+/// The paths of the outputs `body` links, under `/v1/drift-plans`.
+fn links(body: &str) -> Vec<String> {
+    (body.split("/v1/drift-plans").skip(1))
+        .map(|rest| rest.split_once(')').expect(rest).0.to_owned())
+        .collect()
+}
+
+/// The output behind each of `links` is that of the run and root it names.
+async fn opens(f: &Flow, links: &[String]) {
+    for link in links {
+        let (code, output) = rest(f, "GET", Some(AGENT), link).await;
+        assert_eq!(code, 200, "{link}: {output}");
+        let (run, root) = (&output["run"], &output["root"]);
+        let named = format!("/{}/{}", run.as_str().unwrap(), root.as_str().unwrap());
+        assert_eq!(&named, link);
+        let text = output["output"].as_str().unwrap();
+        let found = text.contains("1 to change") || text.contains("no credentials");
+        assert!(found, "{output}");
+    }
+}
+
+#[tokio::test]
+async fn a_drift_asked_for_shows_and_its_links_stay() {
+    let f = Flow::new(&[]).await;
+    let set = |of: fn(&FakePlans) -> &std::sync::Mutex<Vec<String>>, roots: &[&str]| {
+        *of(&f.plans).lock().unwrap() = roots.iter().map(|r| format!("roots/{r}")).collect();
+    };
+    set(|p| &p.drifted, &["network", "dns"]);
+    let first = plan(&f).await;
+    let (_, body) = issue(&f).await.expect("a drift issue");
+    let day = first.split_once('.').unwrap().0;
+    for part in ["`network`: **drifted**", "`dns`: **drifted**", day] {
+        assert!(body.contains(part), "{part}: {body}");
+    }
+    assert!(body.contains(&f.main().await), "{body}");
+    let mut read = links(&body);
+    read.sort();
+    assert_eq!(read, [format!("/{first}/dns"), format!("/{first}/network")]);
+    opens(&f, &read).await;
+
+    // the same found again: the first run's links, and they open
+    plan(&f).await;
+    assert_eq!(issue(&f).await.unwrap().1, body);
+    opens(&f, &read).await;
+
+    // network's entry replaced and dns's cleared: the links read open still
+    set(|p| &p.drifted, &[]);
+    set(|p| &p.fails, &["network"]);
+    let third = plan(&f).await;
+    let (_, body) = issue(&f).await.unwrap();
+    assert!(body.contains("`dns`: clear since"), "{body}");
+    let now = links(&body);
+    assert_eq!(now, [format!("/{third}/network")]);
+    opens(&f, &now).await;
+    plan(&f).await;
+    opens(&f, &read).await;
+}

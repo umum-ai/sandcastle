@@ -927,7 +927,9 @@ content is not fetched), and the stack contract (§9.1).
   plan-set id; `apply <plan-set-id>` applies exactly that plan, then advances the
   base branch to the merge commit with a fast-forward-only update (a separate
   installation token with contents write on root repositories, never given to
-  the executor). If the base moved: `applied_unmerged`, re-plan required.
+  the executor). If the base moved: `applied_unmerged`, re-plan required,
+  unless someone merged the PR itself once every root was applied and the base
+  holds the very tree they were applied from: it is recorded merged there.
   Dependent roots are planned after their upstream apply and approved separately.
 - A manual merge of an unapplied change turns the commit red and is recorded in a
   pinned drift issue; a daily plan of every root reports drift there ([root

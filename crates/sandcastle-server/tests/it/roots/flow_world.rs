@@ -136,6 +136,18 @@ impl Flow {
         set
     }
 
+    /// Runs each root run started and not over to its end, and follows
+    /// them.
+    pub async fn run_plans(&self) {
+        let starts = self.h.executor.roots.lock().unwrap().clone();
+        for start in starts.iter().filter(|s| self.h.executor.lives(&s.id)) {
+            let run = self.f.root_run(&self.h, start, PLATFORM, &self.plans);
+            run.run(&start.run).await.unwrap().expect("its plan set");
+            self.h.executor.kill(&start.id);
+        }
+        self.follow().await;
+    }
+
     /// Runs the last apply run started to its end, and follows it.
     pub async fn run_apply(&self) {
         self.end_apply().await;
@@ -161,22 +173,37 @@ impl Flow {
     }
 
     /// Runs the last apply run started until it wrote its first root's
-    /// outcome, and leaves it there, alive: the run, to be dropped.
-    pub async fn stop_between_roots(&self) -> tokio::task::JoinHandle<()> {
+    /// outcome, and leaves it there, alive.
+    pub async fn stop_between_roots(&self) -> Stopped {
         let start = self.apply_start();
-        let reached = self.h.faults.arm("between-root-applies");
+        let (reached, release) = self.h.faults.hold("between-root-applies");
         let run = self.f.root_run(&self.h, &start, PLATFORM, &self.plans);
         let running = tokio::spawn(async move {
-            let _ = run.apply(&start.run).await;
+            run.apply(&start.run).await.unwrap();
         });
         reached.await.unwrap();
-        running
+        Stopped { running, release }
     }
 
-    /// Kills the last apply run started, stopped in `running`, no pass
+    /// Lets the last apply run started go on to its end, and follows it.
+    pub async fn go_on(&self, Stopped { running, release }: Stopped) {
+        release.send(()).unwrap();
+        running.await.unwrap();
+        self.h.executor.kill(&self.apply_start().id);
+        self.follow().await;
+    }
+
+    /// Kills the last apply run started, stopped between its roots, no pass
     /// after it yet.
-    pub fn kill_apply(&self, running: &tokio::task::JoinHandle<()>) {
+    pub async fn kill_apply(&self, Stopped { running, .. }: Stopped) {
         running.abort();
+        assert!(running.await.unwrap_err().is_cancelled());
         self.h.executor.kill(&self.apply_start().id);
     }
+}
+
+/// An apply run held between two of its roots.
+pub struct Stopped {
+    running: tokio::task::JoinHandle<()>,
+    release: tokio::sync::oneshot::Sender<()>,
 }

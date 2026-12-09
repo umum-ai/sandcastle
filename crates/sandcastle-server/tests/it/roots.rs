@@ -32,6 +32,8 @@ mod drift_lost;
 mod drift_plan;
 mod fake;
 mod flow;
+mod flow_drift;
+mod flow_merged;
 mod flow_outcomes;
 mod flow_waits;
 mod flow_world;

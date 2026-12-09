@@ -292,9 +292,9 @@ it. The answer:
   approval and whether Sandcastle recorded the PR merged on it;
 - `github`: `{merged, base_tip}`, the PR's `merged` and its base branch's
   tip as GitHub shows them at the read (null when GitHub cannot be read):
-  apart from Sandcastle's record, so a base someone moved to the head
-  reads `merged` there while the roots read `applied_unmerged` and
-  Sandcastle's `merged` is false.
+  apart from Sandcastle's record, so a PR someone merged with a root
+  outstanding reads `merged` there while its applied roots read
+  `applied_unmerged` and Sandcastle's `merged` is false.
 
 ## What an approver sees
 
@@ -320,8 +320,13 @@ it. The answer:
   which merge commit) and in the status, the old ids are struck through,
   and a new id waits for approval with the applied roots selected again.
   Approving it plans them again on the new base.
-- **A base moved to the head**: GitHub shows the PR merged (its files as at
-  that merge); the roots read `applied_unmerged` and Sandcastle's merge is
+- **Merged by someone else**: GitHub shows the PR merged (its files as at
+  that merge). With every root applied and the base still at that merge,
+  holding the tree they were applied from, the PR is recorded merged there:
+  nothing to approve again. With a root outstanding, or the base moved on
+  since, the applied roots read `applied_unmerged` and Sandcastle's merge is
   not recorded. Approving the new id plans the roots on the base's commit
   itself (no merge commit); once they are applied with the base still
-  there, the PR is recorded merged on that commit with no write.
+  there, the PR is recorded merged on that commit with no write. The roots
+  outstanding at the merge are reported ([root
+  drift](root-drift.md#a-pr-merged-by-hand)).

@@ -51,7 +51,7 @@ pub fn issue_writes(w: &RootsWorld) -> usize {
 
 /// Sandcastle's latest status on `sha`, if any: its state, description and
 /// link.
-async fn status(w: &RootsWorld, sha: &str) -> Option<(String, String, String)> {
+pub async fn status(w: &RootsWorld, sha: &str) -> Option<(String, String, String)> {
     let path = format!("/repos/{PLATFORM}/commits/{sha}/status");
     let (code, combined) = w.f.read(&path).await;
     assert_eq!(code, 200, "{combined}");
@@ -69,9 +69,7 @@ pub async fn merge_by_hand(w: &mut RootsWorld, n: u64) -> String {
 /// Merges PR `n` onto its base on GitHub as someone, by `method`, the
 /// delivery handled: the commit that merge put on the base.
 async fn merge_as(w: &mut RootsWorld, n: u64, method: &str) -> String {
-    let path = format!("/_stand/repos/{PLATFORM}/pulls/{n}/merge");
-    let (code, merged) = w.post(0, &path, &json!({"merge_method": method})).await;
-    assert_eq!(code, 200, "{merged}");
+    let sha = merge(w, n, method).await;
     // the bot's own comments are delivered too: until this one is handled
     let recorded = |w: &RootsWorld| {
         let (_, drift) = drift_read(&*w.h.store, PLATFORM).unwrap();
@@ -80,6 +78,15 @@ async fn merge_as(w: &mut RootsWorld, n: u64, method: &str) -> String {
     while !recorded(w) {
         w.f.answers.recv().await.unwrap();
     }
+    sha
+}
+
+/// Merges PR `n` onto its base on GitHub as someone, by `method`: the
+/// commit that merge put on the base.
+pub async fn merge(w: &RootsWorld, n: u64, method: &str) -> String {
+    let path = format!("/_stand/repos/{PLATFORM}/pulls/{n}/merge");
+    let (code, merged) = w.post(0, &path, &json!({"merge_method": method})).await;
+    assert_eq!(code, 200, "{merged}");
     let pull = w.pull(n).await;
     let sha = pull["merge_commit_sha"].as_str().unwrap().to_owned();
     assert_eq!(w.main().await, sha);
