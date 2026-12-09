@@ -3,6 +3,8 @@
 //! each secret a name the instance can look up, each build secret a
 //! service names one the config maps.
 
+use std::collections::BTreeMap;
+
 use super::Config;
 
 /// The provider credentials an `IaC` run's environment may hold beside
@@ -96,4 +98,26 @@ pub(super) fn problems(config: &Config) -> Vec<String> {
         }
     }
     problems
+}
+
+impl Config {
+    /// The build secrets of the service `svc`, each id with its source.
+    ///
+    /// # Errors
+    ///
+    /// When `svc` is no service, or names an id `build_secrets` lacks
+    /// (a problem no approved config has).
+    pub fn build_secrets_of(&self, svc: &str) -> anyhow::Result<BTreeMap<String, String>> {
+        let service = self.services.get(svc);
+        let service =
+            service.ok_or_else(|| anyhow::anyhow!("service {svc} is not in the config"))?;
+        let ids = service.build.secrets.iter();
+        ids.map(|id| {
+            let source = self.build_secrets.get(id).ok_or_else(|| {
+                anyhow::anyhow!("the build secret {id} of {svc} is not in build_secrets")
+            })?;
+            Ok((id.clone(), source.clone()))
+        })
+        .collect()
+    }
 }

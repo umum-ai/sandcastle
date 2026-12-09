@@ -53,15 +53,7 @@ impl Run<'_> {
                 .join(format!("{svc}-{}", builds::attempt_id()?));
             self.fetch(&service.repo, &pinned.sha, &context).await?;
             let build = &service.build;
-            let secrets = (build.secrets.iter())
-                .map(|id| {
-                    let source = self.config.build_secrets.get(id);
-                    let source = source.ok_or_else(|| {
-                        anyhow::anyhow!("the build secret {id} of {svc} is not in build_secrets")
-                    })?;
-                    Ok((id.clone(), source.clone()))
-                })
-                .collect::<anyhow::Result<_>>()?;
+            let secrets = self.config.build_secrets_of(svc)?;
             let request = BuildRequest {
                 context,
                 dockerfile: build.dockerfile.clone(),
