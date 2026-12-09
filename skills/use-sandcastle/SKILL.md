@@ -137,8 +137,15 @@ Long-lived roots are not operated over MCP: no MCP tool approves, plans or
 applies them. A human approver approves a PR's roots by comment on the PR
 (`sandcastle approve <id>`), over REST or with the CLI, and applies a plan
 set the reply shows the same way (`sandcastle apply <plan-set-id>`). Read the
-PR's roots reply for the ids and the state, and ask a human; never approve or
-apply yourself.
+PR's roots reply for the ids and the state, or read them without it: `GET
+/v1/roots/{owner}/{repo}/{number}`, `sandcastle roots <owner/repo#N>` (each
+root's state, the plan set to apply, whether Sandcastle merged the PR); then
+ask a human; never approve or apply yourself. Only the newest plan set
+applies: an older one is `void_plan_set`. Once every root is applied
+Sandcastle moves the PR's base branch to its merge commit, and the PR reads
+merged. When the base moved first, the applied roots read
+`applied_unmerged` and a new approval id waits: ask a human to approve it,
+and the roots are planned again on the new base.
 
 ### `needs_attention`
 

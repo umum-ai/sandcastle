@@ -33,8 +33,8 @@ replies it publishes: [the App](app.md).
 
 A pull request has a second reply of Sandcastle's when it changes a
 long-lived root's paths: the roots its changed paths select, waiting for
-approval. It comes from the PR's `pull_request` deliveries, not from a
-comment, and a fork's PR selecting a root is refused `fork_pr` there too
+approval, then their plans, applies and the PR's merge. It comes from the
+PR's `pull_request` deliveries and the passes, not from a comment, and a fork's PR selecting a root is refused `fork_pr` there too
 ([roots](roots.md)).
 
 ## Pull request refs
@@ -456,8 +456,12 @@ so the App's wider grant widens none of them:
   (`contents: write`, limited to the roots' repositories on the PR's
   installation; `serve` and `sandcastle reconcile` only): `POST
   …/git/commits` of the test merge's tree with two parents, which moves no
-  ref ([root runs](root-runs.md#the-merge-commit));
+  ref ([root runs](root-runs.md#the-merge-commit)), and, once every root is
+  applied, the advance of the PR's base branch to it, fast-forward only,
+  by GraphQL `updateRefs` (`POST /graphql`, [root
+  runs](root-runs.md#the-base-advanced-and-the-pr-merged));
 - an execution's reads, with its own token (`contents: read`, limited to
   the config's repositories).
 
-Sandcastle moves no branch and merges nothing yet.
+Sandcastle moves no other branch; a base branch someone else moved is
+never overwritten.

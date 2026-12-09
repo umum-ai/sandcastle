@@ -3,13 +3,15 @@
 The runs that plan a pull request's long-lived roots ([roots](roots.md)):
 the write token, the merge commit Sandcastle makes of an approved PR, the
 root runs that plan its roots on that commit and save their plans as plan
-sets, and the sets of dependent roots. Their apply:
-[root applies](root-applies.md).
+sets, the sets of dependent roots, and the advance of the PR's base branch
+to the merge commit once every root is applied. Their apply: [root
+applies](root-applies.md).
 
 ## The write token
 
-The merge commit is the one thing Sandcastle writes to a repository's
-contents, with a token of its own: an installation token asking for
+The merge commit and the advance of a PR's base branch to it
+([below](#the-base-advanced-and-the-pr-merged)) are the only things
+Sandcastle writes to a repository's contents, with a token of its own: an installation token asking for
 `contents: write` alone, limited to the roots' repositories (those of the
 config's roots) on the PR's own installation, so a config whose roots
 span installations still gets one for the PR's. Only `serve` and
@@ -35,6 +37,9 @@ branch's commit:
   paths read again although its head is the recorded one, so the roots
   selected follow those paths; the old id goes void, and a new id is made
   only when roots remain selected. The reply shows that selection;
+- a PR GitHub reads `merged` (its base branch contains its head) makes no
+  commit: its merge commit is the base's commit itself
+  ([below](#the-base-advanced-and-the-pr-merged));
 - a mergeability GitHub has not computed yet (`mergeable` null), a test
   merge without its commit, or a test merge commit whose parents are not
   the recorded base commit and head (GitHub lags behind a move) is waited
@@ -78,10 +83,10 @@ A plan set is the plans of some of the selected roots on the one merge
 commit, and has its own id: the first 16 hex of SHA-256 over `plan-set`, the
 approval id, the merge commit and the set's root names. The first set of an
 approval holds every selected root that follows no other selected root
-(`depends_on`); each selected root that follows one is planned in a set of
-its own, one root to a set, once its upstream roots are applied ([dependent
-sets](#dependent-sets)). With A and B following A both selected, the
-approval first plans A alone.
+(`depends_on`); the roots that follow one are planned in later sets once
+their upstream roots are applied, those ready together in one set
+([dependent sets](#dependent-sets)). With A and B following A both
+selected, the approval first plans A alone.
 
 Before it claims, the pass mints the run's token: an installation token of
 the PR's repository's installation asking `contents: read` alone, limited
@@ -155,9 +160,74 @@ PR's record by the same rule.
 
 ## Dependent sets
 
-A pass plans each selected root whose selected upstream roots are all
-applied (read from the applies the sets of the PR's record show), on the
-same merge commit, in a set of its own by a new root run
-([above](#the-root-run)): one root to a dependent set. Before it starts
-that run it reads the live revision. Once every selected root is applied,
-the reply says so.
+Once every set of the PR's approval that has something to apply has an
+outcome for each of its roots (applied, failed or interrupted: no apply
+is waited for, admitted or running), a pass plans together, in one set by
+a new root run ([above](#the-root-run)), on the same merge commit, every
+selected root in no set yet whose selected upstream roots are all applied
+(read from the applies the sets of the PR's record show): the roots that
+become ready together, a wave. With `app` and `cache` following `network`,
+`network`'s apply makes one set of both. Before it starts that run it
+reads the live revision ([root
+applies](root-applies.md#the-live-revision)).
+
+A newer plan set of an approval voids every older one: only the last set
+the PR's record holds is applied, a fresh apply of an older one is refused
+`void_plan_set` ([root applies](root-applies.md#apply)) and changes
+nothing, while the command that applied it, retried, still answers its
+own admission. As a wave waits for every apply before it, no set voids
+one still waiting for its apply: an older set is applied, or has nothing
+to apply. Once every selected root is applied, a pass advances the base
+([below](#the-base-advanced-and-the-pr-merged)).
+
+## The base advanced and the PR merged
+
+Each pass of `serve` or `sandcastle reconcile` takes every PR whose
+current approval has its merge commit, every selected root applied by its
+sets and no merge recorded (`roots/advance.rs`), and reads its live
+revision (the PR, its base branch, the PR again, as [the live
+revision](root-applies.md#the-live-revision) reads it):
+
+- a head other than the recorded one makes nothing: its delivery voids the
+  id;
+- the base branch at the merge commit: the PR is recorded merged
+  (`merged` on the approval) with no write. So a write whose answer was
+  lost, or a pass stopped after the move and before its record (the test
+  fault point `after-base-advance`), is never made twice, never reads
+  `applied_unmerged` and asks for no approval or apply;
+- the base branch at the base commit the plans were made on: the pass
+  mints the write token, reads the PR's record again (a record written
+  meanwhile leaves the PR to the next pass) and moves the branch with
+  GitHub's GraphQL `updateRefs`: one ref, `refs/heads/<base>`,
+  `beforeOid` the planned base commit, `afterOid` the merge commit, `force:
+  false`, the repository named by the `node_id` of its ordinary read, the
+  write token alone (a token GitHub refuses, 401, is dropped). Answered,
+  the PR is recorded merged. Refused as the ref moved, the branch is left
+  where it is and the PR's base taken as moved (below). Refused as no
+  fast-forward or as forbidden, nothing is recorded and the error is told;
+  a later pass takes the PR up again. A write with no answer records
+  nothing: the next pass finds the branch at the merge commit, or where it
+  was, and goes on from there;
+- the base branch anywhere else (someone moved it, also to the PR's head):
+  it is left where it is, never overwritten. The PR's selection is taken
+  again on it, as for any moved base ([root
+  applies](root-applies.md#the-live-revision)), with the roots applied
+  before: their outcomes move to the record's `unmerged` (each root, the
+  set it was applied from, that set's merge commit, the approver and the
+  link to its apply's output), each reads `applied_unmerged`, and every
+  later selection selects them again together with the PR's own, under a
+  new approval id bound to the new base. A root applied again under a
+  later approval reads its new state.
+
+A PR whose base branch holds its head already (GitHub reads it `merged`:
+someone pushed its head to the base, or merged it on GitHub) keeps its
+roots flow. Its approval reads no test merge and makes no commit: the
+merge commit recorded is the base's commit itself, and its roots are
+planned there. Once every root is applied with the base still there, the
+pass finds the branch at that commit and records the PR merged, with no
+`updateRefs`; a base moved again meanwhile reads `applied_unmerged` again.
+
+A recorded merge stays: later commits on the base branch change nothing
+of it, and no pass starts a run for its roots or takes its selection
+again. The reply then says that every selected root is applied and the PR
+is merged, with the merge commit.

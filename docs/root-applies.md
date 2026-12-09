@@ -20,7 +20,9 @@ Refused, changing nothing (the code of each in REST's table):
 - `not_approver`: an account outside `SANDCASTLE_APPROVERS`;
 - `unknown_plan_set`: an id no PR shows (404); on Google Cloud no set
   exists, so every id there;
-- `void_plan_set`: a set of an approval a push, or a moved base, made void;
+- `void_plan_set`: a set of an approval a push, or a moved base, made
+  void, or one a newer plan set of the same approval voided ([root
+  runs](root-runs.md#dependent-sets));
 - `wrong_basis`: a comment on another issue or PR than the set's own;
 - `nothing_to_apply`: a set with a failed plan;
 - `plan_set_applied`: a set whose apply run was claimed: applying, applied,
@@ -51,7 +53,7 @@ at once after an admission.
 Right before a pass claims each apply run and starts each plan of a
 dependent root, after every wait before it (the run token minted, the start
 before it), and on every pass once the PR has sets, every selected root
-applied too, it reads the PR's live head, base branch and base commit
+applied too, until Sandcastle records the PR merged, it reads the PR's live head, base branch and base commit
 (`roots/start.rs`): the PR, its base branch, then the PR again, paired only
 when the second read shows the same head and base branch and a `base.sha`
 equal to the branch's commit; otherwise read once more, at most five times
@@ -60,11 +62,15 @@ missed:
 
 - a head other than the recorded one starts nothing: its delivery voids
   the id;
+- a base branch at the approval's merge commit is no moved base: the
+  advance records the merge once every root is applied ([root
+  runs](root-runs.md#the-base-advanced-and-the-pr-merged));
 - a moved base takes the selection again on the new base, as before the
   merge commit: the old id and all its sets go void (the PR's record keeps
   their ids as `void_sets`), and the reply shows the new id and the void
-  sets struck through. Whether an applied outcome is kept across the move
-  is not built yet;
+  sets struck through. The roots applied under the old id keep their
+  outcome and read `applied_unmerged`, and are selected again with the
+  PR's own ([root runs](root-runs.md#the-base-advanced-and-the-pr-merged));
 - the PR's record is read again, and nothing is started if it was written
   since.
 

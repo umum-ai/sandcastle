@@ -70,10 +70,12 @@ repository's installation, minting a token, the delivery log
   hour);
 - a request answered 401 (GitHub revoked or forgot the token) drops that
   token, mints a new one and is sent once more; a second 401 is the
-  request's answer. The creation of a merge commit is the exception: it is
-  sent with the write token alone and never again, a 401 dropping the token
-  and failing the call, so a later pass takes the approval up again
-  through its reads ([root runs](root-runs.md#the-merge-commit)).
+  request's answer. The creation of a merge commit and the advance of a
+  base branch are the exceptions: each is sent with the write token alone
+  and never again, a 401 dropping the token and failing the call, so a
+  later pass takes the PR up again through its reads ([root
+  runs](root-runs.md#the-merge-commit), [the
+  advance](root-runs.md#the-base-advanced-and-the-pr-merged)).
 
 Each token asks only for what its use needs, the App's own grant being
 wider than any one use ([what Sandcastle reads and
@@ -83,7 +85,7 @@ writes](github.md#what-sandcastle-reads-and-writes)):
 |---|---|---|---|
 | reads (resolving refs, a PR and its files, comments, permissions, tarballs, a test merge and its commit) | `contents`, `issues`, `pull_requests`: read | the installation's | `serve`, `sandcastle reconcile`, `converge` on the local adapter |
 | the bot's replies (post, edit) | `issues: write` (GitHub takes it for a PR's comments too) | the installation's | `serve`, `sandcastle reconcile` |
-| the write token: a PR's merge commit ([root runs](root-runs.md#the-write-token)) | `contents: write` alone | the roots' repositories on the PR's installation | `serve`, `sandcastle reconcile` only, in their pass |
+| the write token: a PR's merge commit, and the advance of its base branch to it by GraphQL `updateRefs` (`POST /graphql`, the repository's `node_id` from its read) ([root runs](root-runs.md#the-write-token)) | `contents: write` alone | the roots' repositories on the PR's installation | `serve`, `sandcastle reconcile` only, in their pass |
 | an execution's reads (below) | `contents: read` | the config's repositories | the process that launches the execution, or the execution as the App |
 | a root run's reads: its checkout of the merge commit ([root runs](root-runs.md#the-root-run)) | `contents: read` | the PR's repository alone, on its installation | `serve`, `sandcastle reconcile`, in the pass that starts the run; given to the run, which holds no key |
 | an apply run's reads: its checkout of the merge commit ([root applies](root-applies.md#the-apply-run)) | `contents: read` | the PR's repository alone, on its installation | `serve`, `sandcastle reconcile`, in the pass that starts the run; given to the run, which holds no key |

@@ -38,6 +38,7 @@ MCP's (`sandcastle-server`'s `links.rs`).
 | `POST /v1/approvals/{id}` (no body) | none: never over MCP | of a pending manifest's id: `{id, components: [{repo, path, directories: [{path, diff_url}], remote_modules: [{repo, commit, path, diff_url}]}], restarted: [{name, seq}]}` (`remote_modules`, each directory of a remote module the component reaches at its pinned commit, absent when there is none); of a PR's root approval id ([roots](roots.md#approval)): `{id, basis, head, base, base_sha, roots, by}`, the PR approved, its head, base branch and that branch's commit, its selected roots in `depends_on` order and the approver |
 | `POST /v1/stagings/{name}/unlock/{lock}` (no body; approvers only) | none: never over MCP | `{name, seq, lock: {id, holder}}`: the staging and the seq that goes on, converging again, and the lock it waited on (`attention.lock`) |
 | `POST /v1/plan-sets/{id}/apply` (no body; approvers only) | none: never over MCP | `{id, basis, roots, by}`: the plan set, its PR (`owner/repo#N`), the roots it applies in `depends_on` order and the approver; the admission is written and a pass starts the apply run ([root applies](root-applies.md#apply)) |
+| `GET /v1/roots/{owner}/{repo}/{number}` (approvers and accounts of `allow`) | none: never over MCP | `{basis, head, base, base_sha, approval, approved, approved_by, roots: [{root, state, set, merge_commit}], sets: [{id, state, roots}], merge_commit, merged, github: {merged, base_tip} \| null}`: a PR's roots, each selected root's state in `depends_on` order, its plan sets, Sandcastle's merge record and GitHub's view of the PR as read ([roots](roots.md#the-roots-status)) |
 
 Who may approve, and what an approval does: [trust](trust.md#approvals); a
 config's approval: [trust](trust.md#config-approval). What `unlock` checks and
@@ -106,10 +107,10 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `invalid_body` | 400 | the create's body is not the JSON object above, or names no staging and gives no basis |
 | `invalid_basis` | 400 | a create's or destroy's `basis` (REST, MCP, the CLI's `--basis`) is not `owner/repo#N` (an owner and a repository of `[A-Za-z0-9._-]`, a positive decimal number); nothing is written |
 | `invalid_query` | 400 | a query field missing, malformed or unknown |
-| `invalid_path` | 400 | the name's segment, decoded, is not UTF-8 or not of `[A-Za-z0-9._-]` (or starts with `.`) |
+| `invalid_path` | 400 | the name's segment, decoded, is not UTF-8 or not of `[A-Za-z0-9._-]` (or starts with `.`); a PR's number that is no number |
 | `unauthorized` | 401 | no valid Sandcastle token (with the Bearer challenge) |
 | `not_approver` | 403 | an approval (of IaC, of a PR's roots or of a config), an `apply` of a plan set or an `unlock` from an account that is no approver; nothing changes |
-| `not_found` | 404 | no such staging, or no such seq of it |
+| `not_found` | 404 | no such staging, or no such seq of it; no roots recorded of the PR a roots' read names |
 | `unknown_approval` | 404 | no staging waits for approval on this id (unknown or stale) |
 | `unknown_config` | 404 | `approve-config` of an id that was never pending |
 | `unknown_plan_set` | 404 | `apply` of an id no PR shows (on `gcp` no plan set exists, so every id there); nothing changes ([root applies](root-applies.md#apply)) |
@@ -126,7 +127,7 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `superseded` | 409 | a create or destroy issued before the newest command admitted for the staging (an older second, or by comment a lower comment id of the same second: [GitHub](github.md#the-newest-command-wins)); the message names the newest seq; its receipt ends `superseded`, no seq is allocated, nothing changes |
 | `void_approval` | 409 | an approval of a PR's root approval id that a push, or a base moved under it, made void ([roots](roots.md#approval)); nothing changes |
 | `wrong_basis` | 409 | by comment, an approval of a PR's root approval id, or an `apply` of its plan set, given on another issue or pull request than that PR; the message names the PR; nothing changes |
-| `void_plan_set` | 409 | `apply` of a plan set of an approval a push, or a base moved under it, made void; nothing changes |
+| `void_plan_set` | 409 | `apply` of a plan set of an approval a push, or a base moved under it, made void, or one a newer plan set of the same PR voided ([root runs](root-runs.md#dependent-sets)); nothing changes, and the command that applied it, retried, still answers its admission |
 | `nothing_to_apply` | 409 | `apply` of a plan set with a failed plan; nothing changes |
 | `plan_set_applied` | 409 | `apply` of a plan set whose apply run was claimed (applying, applied, failed or interrupted); nothing changes |
 | `wrong_lock` | 409 | `unlock` with a lock id other than the one the waiting seq names; nothing changes |

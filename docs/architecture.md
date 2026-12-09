@@ -13,7 +13,7 @@ One repository, one Cargo workspace, one binary `sandcastle` (`serve`,
 | Part | Area it owns |
 |---|---|
 | `crates/sandcastle` | the binary: `serve`, `converge`, `reconcile` (each started from the instance settings, `--settings`, on the adapter of their `cloud.adapter`, `local` or [`gcp`](gcp.md) (`serve.rs` picks it; `gcp.rs`, `gcp/converge.rs`, `gcp/remove.rs` and `gcp/liveness.rs` put the gcp adapter together), and acting on GitHub as the App with its id and key from the secret area, but `converge` on `gcp`, which reads with the token it was given: [the App](app.md#the-apps-credentials)), `root-run` and `root-apply` (a plan set's root run, and its apply run, on the local adapter, with the token each was given alone: `local/root_run.rs`, [root runs](root-runs.md#the-root-run)), the fake GitHub of the stand and its App key (`app-key`), the client commands of [the CLI](cli.md) and its offline `validate`; it puts the adapters and the core together |
-| `crates/sandcastle-core` | the domain model and records, the core operations (PRD §6.1) and the converge run, [the config](#the-config) and its approval, [trust](trust.md), [builds](builds.md), [bundles](bundles.md), [removal](removal.md), [reclamation](reclaim.md), refresh tokens, the replies to commands by comment and their publishing ([github](github.md)), a pull request's long-lived roots: their selection, record, merge commit, root runs, plan sets, applies and reply (`roots`, [roots](roots.md)), the Store and the other provider traits (PRD §8), the injected clock, the fault-injection points |
+| `crates/sandcastle-core` | the domain model and records, the core operations (PRD §6.1) and the converge run, [the config](#the-config) and its approval, [trust](trust.md), [builds](builds.md), [bundles](bundles.md), [removal](removal.md), [reclamation](reclaim.md), refresh tokens, the replies to commands by comment and their publishing ([github](github.md)), a pull request's long-lived roots: their selection, record, merge commit, root runs, plan sets, applies, the base's advance, their status and reply (`roots`, [roots](roots.md)), the Store and the other provider traits (PRD §8), the injected clock, the fault-injection points |
 | `crates/sandcastle-server` | the ways in: `/v1/health`, [REST](rest.md) under `/v1`, the MCP server at `/mcp`, the token endpoint, the browser flow and the discovery documents of [authentication](auth.md), the links to full output, GitHub's webhook: the commands by comment ([github](github.md)) and the pull requests' deliveries ([roots](roots.md)) |
 | `crates/sandcastle-github` | the GitHub client: repository contents (default branch, ref to SHA, the tree at a SHA), the account a GitHub token names, the GitHub App's user authorization, a branch by name (`branches/{name}`), a pull request's head (its SHA, branch and fork), its revision (head, base branch, count of changed files) and the files it changes (every page), the GitHub App authenticating as itself (its JWT, each repository's installation, the installation tokens renewed before they expire and minted anew on a 401: `installations`), the bot's issue comments and collaborator permissions (`Bot`, with the installation's token), the App's webhook delivery log and its redeliveries, and the fetcher of clients' metadata documents |
 | `crates/sandcastle-iac` | running the stack with the bundle's binary, `tofu` or `terraform` (PRD §9.2), on the local backend or, on Google Cloud, the `gcs` backend with native locking off (`gcs.rs`, [gcp](gcp.md#builds-state-and-remnants)), and the plugin cache of each run ([bundles](bundles.md#the-provider-plugin-cache)); the plan of a long-lived root in its own directory with its own backend, and the apply of a saved plan (`plan.rs`, [root runs](root-runs.md#the-root-run)) |
@@ -142,8 +142,16 @@ plans, checks the merge commit out and applies each root from its saved
 plan with `IacRunner::apply_plan` (`init -lockfile=readonly`, then `apply`
 of the plan file, in a copy of the checkout), writing each root's outcome
 on the record. A pass asks the `Executor` whether an apply run lives and
-ends one reported dead (`roots/publish.rs`); a root whose upstream roots
-are all applied is planned in a set of its own by a new root run.
+ends one reported dead (`roots/publish.rs`); once every set has an outcome
+for each root, the roots whose upstream roots are all applied are planned
+together in one set by a new root run, which voids the older sets. Once
+every selected root is applied, a pass advances the PR's base branch to
+the merge commit with the write token by `GitHub::advance_branch`
+(GraphQL `updateRefs`), or records the merge it finds done, or takes the
+selection again on a base someone moved, the applied roots
+`applied_unmerged` (`roots/advance.rs`). `GET /v1/roots/{owner}/{repo}/{number}`
+(`sandcastle-server`'s `rest/roots.rs`) and `sandcastle roots` read a PR's
+roots (`Ops::roots_status`, `roots/status.rs`).
 
 ## The skills of the MCP server
 

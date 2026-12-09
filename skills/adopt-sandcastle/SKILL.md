@@ -181,7 +181,14 @@ directory, a bucket and its credentials) must be reachable from the instance's
 host and that environment: nothing else is given to it. The root is planned
 in a fresh copy of the commit, so a `local` backend names its state file by
 an absolute path, never a relative one. A root whose upstream
-roots are selected waits for their apply. Roots do not run on Google Cloud yet.
+roots are selected waits for their apply. Once every root a PR selects is
+applied, Sandcastle merges the PR itself: it moves the base branch to its
+merge commit, fast-forward only, with the App's `contents: write` on the
+roots' repositories; a branch protection of the base must let the App push
+there (no required review or check it cannot satisfy), else the move is
+refused and the PR stays unmerged. Nobody else merges such a PR: a base
+moved first leaves the applied roots `applied_unmerged` and asks for a new
+approval. Roots do not run on Google Cloud yet.
 
 ## 2. What only a human can do
 
