@@ -6,11 +6,13 @@ opentofu = "1.13.11"
 crane = "0.22.0"
 # demo/gcp.md's walk and inventory read JSON with it; so do the tests that run them.
 jq = "1.8.2"
+# The commit hooks of .pre-commit-config.yaml, which the gate also runs over every file.
+prek = "0.6.1"
 
 # The tests while you work, with a filter: `mise run test:unit -- <filter>`. They run through the
 # gate's entry and its budgets: each test killed and failed at TEST_BUDGET_SECONDS (default 20), the whole
-# task, its build included, stopped at CI_BUDGET_SECONDS (default 300). The acceptance suite as a whole runs
-# only in the gate, `./scripts/ci.sh`, so test:acceptance refuses to run without a filter.
+# task, its build included, stopped at CI_BUDGET_SECONDS (default 300). A whole suite runs only in the
+# gate, `./scripts/ci.sh`, so both tasks refuse to run without a filter.
 # They build what the gate builds, so the build in target/ is reused; any other
 # selection (`-p`, features, a profile) is a second copy that nothing removes.
 [tasks."test:unit"]

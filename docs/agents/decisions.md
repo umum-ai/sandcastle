@@ -151,3 +151,12 @@ makes it a decision by saying so.
 - **26.** 2026-12-09: release tags `v*` may be pushed within this program,
    the first release `v0.1.0` (the owner: «добро на теги даю в контексте
    этой задачи, старт с версии 0.1.0»).
+- **27.** 2026-12-10: a whole test suite runs only in the gate: `test:unit`
+   takes a filter as `test:acceptance` does, since the suites grow with every
+   surface and a whole run in a session would turn into a blocker. Formatting
+   is the commit hooks', which add their fixes to the commit; the linter is
+   the gate's, which applies its own fixes and gives the rest as one list to
+   the next session (the owner: «то, что агент гоняет весь тест сьют - это
+   так-то тоже косяк», «я прошу гонять не все тесты намеренно», «те что
+   дешево может поправиться "само" - ок, а там где надо уже ручки марать - я
+   б хотел чтобы 1 списком потом пришло и поправилось»).

@@ -1,10 +1,11 @@
 //! The supervision of a check: each process its own group, killed with it at its deadline or on a
 //! signal, on a clock the tests replace.
 
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering::SeqCst};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -139,4 +140,68 @@ pub fn supervise(
 #[must_use]
 pub fn test_deadline(start: Duration, test_budget: Duration, ci_deadline: Duration) -> Duration {
     (start + test_budget).min(ci_deadline)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Capture {
+    None,
+    Stdout,
+    Both,
+}
+
+/// The number of the next name [`capture_file`] tries.
+pub static CAPTURES: AtomicUsize = AtomicUsize::new(0);
+
+/// A new file in `dir` for a child's output, unlinked at once: never one an earlier process of the
+/// same pid left (its name is skipped, its bytes untouched), read through its handle, and nothing
+/// of it outlives the run.
+pub fn capture_file(dir: &std::path::Path) -> io::Result<File> {
+    loop {
+        let path = dir.join(format!(
+            "xtask-{}-{}",
+            std::process::id(),
+            CAPTURES.fetch_add(1, SeqCst)
+        ));
+        let opened = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path);
+        match opened {
+            Ok(out) => {
+                fs::remove_file(&path)?;
+                return Ok(out);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Runs `cmd` under `deadline`; captured output goes to a temp file, so a chatty child never blocks.
+pub fn run(
+    cmd: &mut Command,
+    capture: Capture,
+    deadline: Duration,
+    clock: &dyn Clock,
+) -> io::Result<(Outcome, String)> {
+    let file = if capture == Capture::None {
+        None
+    } else {
+        let out = capture_file(&std::env::temp_dir())?;
+        if capture == Capture::Both {
+            cmd.stderr(out.try_clone()?);
+        }
+        cmd.stdout(out.try_clone()?);
+        Some(out)
+    };
+    let mut group = Group::spawn(cmd)?;
+    let outcome = supervise(&mut group, deadline, clock, Duration::from_millis(20))?;
+    drop(group);
+    let mut out = Vec::new();
+    if let Some(mut file) = file {
+        file.seek(io::SeekFrom::Start(0))?;
+        file.read_to_end(&mut out)?;
+    }
+    Ok((outcome, String::from_utf8_lossy(&out).into_owned()))
 }
