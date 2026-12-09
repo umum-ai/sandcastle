@@ -13,7 +13,16 @@ Cloud Logging's entries (arriving on the test's clock), Cloud Build's builds, Ar
 double pushes into) and Secret Manager's `versions.get` and `:access` of
 `latest` (`double/secrets.rs`: the test adds, disables, deletes or denies a
 secret, 403 on `:access` for a denied one, and `calls()` lists each call with
-whether it read the value, which holds that no pass and no approval reads one), scripted from the APIs' documentation, handing out
+whether it read the value, which holds that no pass and no approval reads one),
+with `addVersion`, `versions.list` (`filter=state:<STATE>`, newest first,
+two a page unless `pageSize` says) and `versions.destroy` (its data gone),
+each version's `createTime` on the test's clock (`double/secrets/versions.rs`),
+and IAM Credentials' `generateAccessToken` (`double/iam.rs`: 400 for no
+scope or a lifetime above an hour, 403 while the test refuses; each mint
+recorded with its caller, the identity `Google::accept_as` gave its bearer
+token, its target, scope and lifetime; a token is `ya29.minted-<n>`); a
+build that ends sets each step's `status`, a failed one's failing step
+(the one the test fails by its `id`, else the last) `FAILURE`; scripted from the APIs' documentation, handing out
 nonsequential generations and lists in pages. `sandcastle`'s acceptance
 tests run `serve` and `converge` on them, with a double of `tofu` on the
 `gcs` backend whose native lock is the storage double's object. No test

@@ -14,7 +14,10 @@ use sandcastle_core::{
 };
 use sandcastle_gcp::{Endpoints, credentials::Credentials};
 
-use super::{IMAGES, INSTANCE, PROJECT, REGION, SOURCE, STATE, secrets::GRANTED};
+use super::{
+    IMAGES, INSTANCE, PROJECT, REGION, SOURCE, STATE,
+    secrets::{BUILD_GRANTED, GRANTED, TOKEN_SECRET},
+};
 
 pub fn write_secret(dir: &Path, name: &str, text: &str) {
     let path = dir.join(name);
@@ -80,6 +83,7 @@ pub fn ship(dir: &Path) {
 pub fn settings(secrets: &Path, github: &str) -> Settings {
     let secrets = secrets.display();
     let granted = GRANTED.join(", ");
+    let build_granted = BUILD_GRANTED.join(", ");
     let text = format!(
         "version: 1
 cloud:
@@ -89,7 +93,8 @@ cloud:
         instance: {INSTANCE}, converge_job: converge,
         service_account: s@p.iam.gserviceaccount.com, deployer_account: d@p.iam.gserviceaccount.com,
         builder_account: b@p.iam.gserviceaccount.com, runtime_account: r@p.iam.gserviceaccount.com,
-        env_secrets: [{granted}]}}
+        env_secrets: [{granted}], build_secrets: [{build_granted}],
+        build_token_secret: {TOKEN_SECRET}}}
 public_url: https://serve.test
 github: {{url: {github:?}, client_id: Iv23.test, bot: 'sandcastle-stand[bot]'}}
 control: {{repo: demo/control, path: sandcastle.yaml}}

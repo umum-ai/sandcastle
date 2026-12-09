@@ -8,7 +8,9 @@
 //! generations are as Cloud Storage's: nonzero, unique per object name over
 //! time and in no order a client may rely on (they are not 1, 2, …).
 //! Every Cloud Storage call needs a token the double's metadata server
-//! issued, or one given to [`Google::accept`].
+//! issued, or one given to [`Google::accept`]; a token given to
+//! [`Google::accept_as`] is an identity's, which the APIs that record their
+//! caller name.
 //!
 //! Each API is a module: its routes, and its state as a field of [`Google`].
 
@@ -33,6 +35,7 @@ pub const TOKEN_SECONDS: u64 = 3599;
 
 pub mod artifacts;
 pub mod build;
+pub mod iam;
 pub mod logging;
 pub mod run;
 pub mod secrets;
@@ -53,6 +56,8 @@ pub struct Google {
     pub artifacts: Arc<artifacts::Artifacts>,
     /// Secret Manager's secrets.
     pub secrets: secrets::Secrets,
+    /// IAM Credentials' minted tokens.
+    pub iam: iam::Iam,
 }
 
 impl Default for Google {
@@ -66,6 +71,7 @@ impl Default for Google {
             build: build::Builds::new(artifacts.clone()),
             artifacts,
             secrets: secrets::Secrets::default(),
+            iam: iam::Iam::default(),
         }
     }
 }
@@ -79,6 +85,8 @@ struct Inner {
     /// Counts the generations handed out, scrambled into each.
     written: u64,
     tokens: BTreeSet<String>,
+    /// The identity (an email) of each token given to [`Google::accept_as`].
+    identities: BTreeMap<String, String>,
     /// The tokens the metadata server and the token endpoint issued.
     issued: u64,
     /// The refresh tokens the token endpoint takes.
@@ -102,6 +110,17 @@ impl Google {
     /// When the lock on the double's state is poisoned.
     pub fn accept(&self, token: &str) {
         self.state.lock().unwrap().tokens.insert(token.into());
+    }
+
+    /// Takes `token` as a valid access token of the identity `email`.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn accept_as(&self, token: &str, email: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.tokens.insert(token.into());
+        state.identities.insert(token.into(), email.into());
     }
 
     /// Takes `token` as a valid refresh token at the token endpoint.
@@ -156,6 +175,7 @@ impl Google {
             .merge(build::routes())
             .merge(artifacts::routes())
             .merge(secrets::routes())
+            .merge(iam::routes())
             .with_state(self)
     }
 
@@ -177,6 +197,18 @@ impl Google {
         let token = headers.get("authorization").and_then(|h| h.to_str().ok());
         let token = token.and_then(|h| h.strip_prefix("Bearer "));
         token.is_some_and(|t| self.takes(t))
+    }
+
+    /// The caller of a request with `headers`, if its token is taken: the
+    /// identity given to [`Google::accept_as`], else the token itself.
+    fn caller(&self, headers: &HeaderMap) -> Option<String> {
+        let token = headers.get("authorization").and_then(|h| h.to_str().ok());
+        let token = token.and_then(|h| h.strip_prefix("Bearer "))?;
+        let state = self.state.lock().unwrap();
+        let identity = state.identities.get(token).cloned();
+        let known = state.tokens.contains(token);
+        drop(state);
+        known.then(|| identity.unwrap_or_else(|| token.to_owned()))
     }
 
     /// Whether `token` is an access token the double issued or accepts.

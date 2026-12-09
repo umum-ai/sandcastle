@@ -129,6 +129,9 @@ impl World {
             source_bucket: gcp.source_bucket.clone(),
             instance: gcp.instance.clone(),
             assets: Arc::new(self.assets(gcp)),
+            secrets: Arc::new(self.secrets(gcp)),
+            iam: self.apis.iam.clone(),
+            token_secret: gcp.build_token_secret.clone(),
             credentials: self.credentials.clone(),
             clock: self.clock.clone(),
         }

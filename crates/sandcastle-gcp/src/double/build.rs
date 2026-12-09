@@ -10,6 +10,11 @@
 //! unless the test holds it (then `WORKING` until [`Builds::finish`]); a
 //! successful build pushes each of its `images` with a digest of its
 //! source's bytes and its steps' args, into the Artifact Registry double.
+//! A build that ends sets each step's `status` (Google sets them only at
+//! the build's end): `SUCCESS` for all of a successful one; a failed one's
+//! failing step `FAILURE` (the step whose `id` the test fails with
+//! [`Builds::fail_step`], which ends the build `FAILURE` at its next get,
+//! else its last step), those before it `SUCCESS`, those after it none.
 //!
 //! Not Google's documented behaviour but the test's: a build holding the
 //! asset publishing step (its `id` is `build::PUBLISH`, its last arg the
@@ -21,7 +26,7 @@
 //! that step, and runs no script.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write,
     sync::{Arc, Mutex},
 };
@@ -54,6 +59,8 @@ struct Inner {
     /// Whether builds created from now on wait for [`Builds::finish`].
     hold: bool,
     pushed: BTreeMap<String, String>,
+    /// The ids of the steps that fail ([`Builds::fail_step`]).
+    failing: BTreeSet<String>,
     /// What a stage exports, by its name: its files and its symbolic links
     /// (path, target).
     exports: BTreeMap<String, Export>,
@@ -95,10 +102,25 @@ impl Inner {
     fn end(&mut self, at: usize, status: &str, artifacts: &Artifacts) {
         let (build, digest, _) = &mut self.builds[at];
         build["status"] = json!(status);
-        if status != "SUCCESS" {
+        let steps = build["steps"]
+            .as_array_mut()
+            .map_or(&mut [][..], Vec::as_mut_slice);
+        let failing = steps
+            .iter()
+            .position(|s| s["id"].as_str().is_some_and(|id| self.failing.contains(id)));
+        let failed =
+            (status != "SUCCESS").then(|| failing.unwrap_or_else(|| steps.len().saturating_sub(1)));
+        for (n, step) in steps.iter_mut().enumerate() {
+            match failed {
+                Some(f) if n == f => step["status"] = json!("FAILURE"),
+                Some(f) if n > f => {}
+                _ => step["status"] = json!("SUCCESS"),
+            }
+        }
+        if let Some(f) = failed {
             build["statusDetail"] = json!(format!(
-                "Build step failure: build step 0 \"{}\" failed: step exited with non-zero status: 1",
-                build["steps"][0]["name"].as_str().unwrap_or_default()
+                "Build step failure: build step {f} \"{}\" failed: step exited with non-zero status: 1",
+                build["steps"][f]["name"].as_str().unwrap_or_default()
             ));
             return;
         }
@@ -120,8 +142,9 @@ impl Inner {
         let Some(destination) = destination else {
             return;
         };
-        let args = steps[0]["args"].as_array().cloned().unwrap_or_default();
-        let target = args.iter().skip_while(|a| *a != "--target").nth(1);
+        // the `docker build` step's, whichever steps come before it
+        let args = steps.iter().filter_map(|s| s["args"].as_array()).flatten();
+        let target = args.skip_while(|a| *a != "--target").nth(1);
         let export = target
             .and_then(Value::as_str)
             .and_then(|t| self.exports.get(t));
@@ -183,6 +206,16 @@ impl Builds {
     /// When the lock on the double's state is poisoned.
     pub fn hold_builds(&self) {
         self.state.lock().unwrap().hold = true;
+    }
+
+    /// Builds holding a step of `id` end `FAILURE` at that step from now
+    /// on, at their next get (not held).
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn fail_step(&self, id: &str) {
+        self.state.lock().unwrap().failing.insert(id.into());
     }
 
     /// Ends the build `id` with `status` (`SUCCESS`, `FAILURE`, …).
@@ -316,11 +349,18 @@ async fn read(
     let Some(at) = state.builds.iter().position(|(b, _, _)| b["name"] == name) else {
         return error(StatusCode::NOT_FOUND, "Requested entity was not found.");
     };
-    let (build, _, held) = &mut state.builds[at];
+    let Inner {
+        builds, failing, ..
+    } = &mut *state;
+    let (build, _, held) = &mut builds[at];
     if build["status"] == "QUEUED" && *held {
         build["status"] = json!("WORKING");
     } else if build["status"] == "QUEUED" {
-        state.end(at, "SUCCESS", &google.build.artifacts);
+        let steps = build["steps"].as_array().map_or(&[][..], Vec::as_slice);
+        let mut ids = steps.iter().filter_map(|s| s["id"].as_str());
+        let fails = ids.any(|id| failing.contains(id));
+        let status = if fails { "FAILURE" } else { "SUCCESS" };
+        state.end(at, status, &google.build.artifacts);
     }
     let build = state.builds[at].0.clone();
     drop(state);

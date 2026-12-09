@@ -60,6 +60,8 @@ pub const IMAGES: &str = "europe-west1-docker.pkg.dev/p/sc-images";
 pub const JOB: &str = "projects/p/locations/europe-west1/jobs/converge";
 /// The access token every client of the instance presents.
 pub const TOKEN: &str = "ya29.stand";
+/// The access token of the converge job's executions, the deployer's.
+pub const DEPLOYER_TOKEN: &str = "ya29.deployer";
 pub const AGENT: &str = "gho_fake_demo_agent_0123456789abcdef";
 pub const APPROVER: &str = "gho_fake_demo_approver_0123456789abc";
 
@@ -153,6 +155,8 @@ impl Stand {
         .await;
         let google = Arc::new(Google::default());
         google.accept(TOKEN);
+        google.accept_as(DEPLOYER_TOKEN, tofu::DEPLOYER);
+        google.secrets.create(PROJECT, secrets::TOKEN_SECRET);
         google.run.job(JOB);
         google
             .logging
@@ -162,6 +166,8 @@ impl Stand {
         let clock = Arc::new(ManualClock::new(Duration::from_hours(500_000)));
         google.logging.clock(clock.clone());
         google.run.clock(clock.clone());
+        google.secrets.clock(clock.clone());
+        google.iam.clock(clock.clone());
         let tofu = TofuDouble::new(google.clone(), &parent, INSTANCE, clock.clone());
         let tofu = Arc::new(tofu);
         let (tell, ended) = mpsc::unbounded_channel();
@@ -235,6 +241,15 @@ impl Stand {
                 &dir,
                 self.tofu.clone(),
             )
+        }
+    }
+
+    /// The world of the converge job's executions: [`Stand::world`] with
+    /// the deployer's token.
+    pub fn execution_world(&self) -> World {
+        World {
+            credentials: Arc::new(Credentials::fixed(DEPLOYER_TOKEN, self.clock.clone())),
+            ..self.world()
         }
     }
 

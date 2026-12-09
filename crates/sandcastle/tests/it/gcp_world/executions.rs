@@ -79,7 +79,7 @@ pub fn execution(stand: &Weak<Stand>, ran: Ran) {
         Runs::Converge if ran.args[0] == "remove" => {
             let (name, tasks) = (ran.name.clone(), stand.tasks.clone());
             let task = tokio::spawn(async move {
-                let (settings, world) = (stand.execution_settings(), stand.world());
+                let (settings, world) = (stand.execution_settings(), stand.execution_world());
                 let lines = sandcastle::gcp::remove(settings, &world, ran.name.clone());
                 let lines = lines.await.map_err(|e| format!("{e:#}"));
                 stand.google.run.end(&ran.name, ended(lines.is_ok()));
@@ -165,7 +165,7 @@ impl Stand {
             }),
             launch: arg("--launch"),
         };
-        let (settings, world) = (self.execution_settings(), self.world());
+        let (settings, world) = (self.execution_settings(), self.execution_world());
         let result = sandcastle::gcp::converge(settings, &world, execution, &name, seq);
         result.await.map_err(|e| format!("{e:#}"))
     }

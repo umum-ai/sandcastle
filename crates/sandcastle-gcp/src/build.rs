@@ -15,12 +15,20 @@
 //! Such a build is tagged with its package too (`assets-<inc>`), so that a
 //! successful one is found again: its digest is that of the destination's
 //! tag in Artifact Registry, whatever `results.images` holds.
+//!
+//! A build's build secrets ([`secrets`]) are fetched by steps of its own,
+//! as the builder; `builder-access-token` is minted for the build alone
+//! ([`token`]).
+
+mod body;
+mod secrets;
+mod token;
 
 use std::{path::Path, sync::Arc};
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
-use reqwest::Method;
+use reqwest::{Method, StatusCode};
 use sandcastle_core::{
     builds::{Unpublished, Unread},
     clock::Clock,
@@ -31,10 +39,10 @@ use sandcastle_core::{
     store::Store,
 };
 use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::Value;
 use url::form_urlencoded::byte_serialize;
 
-use crate::credentials::Credentials;
+use crate::{credentials::Credentials, secrets::SecretManager};
 
 /// The builder's version, a part of every build key: what a build does here.
 pub const VERSION: &str = "cloud-build docker linux/amd64 1";
@@ -74,6 +82,13 @@ pub struct CloudBuild {
     pub instance: String,
     /// Where an asset build's bundle is found by its destination's tag.
     pub assets: Arc<dyn Registry>,
+    /// The adopter's secrets: a build secret's source judged before its
+    /// build, the token secret's versions.
+    pub secrets: Arc<SecretManager>,
+    /// IAM Credentials' API ([`crate::Endpoints::iam`]).
+    pub iam: String,
+    /// The token secret (`cloud.gcp.build_token_secret`).
+    pub token_secret: Option<String>,
     pub credentials: Arc<Credentials>,
     pub clock: Arc<dyn Clock>,
 }
@@ -92,6 +107,18 @@ struct Build {
     log_url: String,
     #[serde(default)]
     results: Results,
+    #[serde(default)]
+    steps: Vec<Step>,
+}
+
+/// A `BuildStep`, the fields read of it: its `status` is set when the
+/// build ends.
+#[derive(Deserialize)]
+struct Step {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    status: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -147,9 +174,24 @@ impl CloudBuild {
         body: Option<&Value>,
     ) -> Result<T> {
         let url = format!("{}/v1/{path}", self.base.trim_end_matches('/'));
+        let (status, text) = self.send(method.clone(), &url, body).await?;
+        if !status.is_success() {
+            bail!("{method} {url}: {status}: {}", text.trim());
+        }
+        serde_json::from_str(&text).with_context(|| format!("{method} {url}: {text}"))
+    }
+
+    /// `method` of `url` with the process's token and `body`: the answer's
+    /// status and body, an error of the send naming the request.
+    async fn send(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+    ) -> Result<(StatusCode, String)> {
         let token = self.credentials.token().await?;
         let mut request = reqwest::Client::new()
-            .request(method.clone(), &url)
+            .request(method.clone(), url)
             .bearer_auth(token);
         if let Some(body) = body {
             request = request
@@ -161,72 +203,19 @@ impl CloudBuild {
             .await
             .with_context(|| format!("{method} {url}"))?;
         let status = answer.status();
-        let text = answer.text().await?;
-        if !status.is_success() {
-            bail!("{method} {url}: {status}: {}", text.trim());
-        }
-        serde_json::from_str(&text).with_context(|| format!("{method} {url}: {text}"))
-    }
-
-    /// The `builds.create` body of `request`, its context at `generation`.
-    fn create_body(&self, request: &BuildRequest, generation: u64) -> Value {
-        let tag = self.tag(&request.attempt);
-        let mut args: Vec<String> = ["build", "--platform", "linux/amd64", "-f"]
-            .map(String::from)
-            .into();
-        args.push(request.dockerfile.clone());
-        if let Some(target) = &request.target {
-            args.extend(["--target".into(), target.clone()]);
-        }
-        for (key, value) in &request.args {
-            args.extend(["--build-arg".into(), format!("{key}={value}")]);
-        }
-        let source = json!({"storageSource": {
-            "bucket": self.source_bucket,
-            "object": context_key(&request.attempt),
-            // an int64, a string in JSON
-            "generation": generation.to_string(),
-        }});
-        // a build run as a given identity must say where its logs go
-        let options = json!({"logging": "CLOUD_LOGGING_ONLY"});
-        if let Some(destination) = &request.destination {
-            args.extend(["--output".into(), format!("type=local,dest={EXPORTED}")]);
-            args.push(".".into());
-            let script = include_str!("publish.sh");
-            return json!({
-                "source": source,
-                "steps": [
-                    {"name": DOCKER, "env": ["DOCKER_BUILDKIT=1"], "args": args},
-                    {"id": PUBLISH, "name": GCLOUD, "entrypoint": "bash",
-                     "args": ["-c", script, "publish", EXPORTED, destination]},
-                ],
-                "serviceAccount": self.builder,
-                "options": options,
-                "tags": [request.attempt, format!("{PACKAGE_TAG}{}", request.inc)],
-            });
-        }
-        let label = format!("sandcastle-instance={}", self.instance);
-        args.extend([
-            "--label".into(),
-            label,
-            "-t".into(),
-            tag.clone(),
-            ".".into(),
-        ]);
-        json!({
-            "source": source,
-            "steps": [{"name": DOCKER, "env": ["DOCKER_BUILDKIT=1"], "args": args}],
-            "images": [tag],
-            "serviceAccount": self.builder,
-            "options": options,
-            "tags": [request.attempt],
-        })
+        Ok((status, answer.text().await?))
     }
 
     /// Creates the build and polls it, every [`POLL`] on the clock, to its
-    /// end: what it made.
-    async fn run(&self, request: &BuildRequest, generation: u64) -> Result<(String, BuildLog)> {
-        let body = self.create_body(request, generation);
+    /// end: what it made. `token` is the token secret's version holding its
+    /// `builder-access-token`, if it has one.
+    async fn run(
+        &self,
+        request: &BuildRequest,
+        generation: u64,
+        token: Option<&str>,
+    ) -> Result<(String, BuildLog)> {
+        let body = self.create_body(request, generation, token);
         let path = format!("{}/builds", self.parent);
         let created: Operation = self.call(Method::POST, &path, Some(&body)).await?;
         let path = format!("{path}/{}", created.metadata.build.id);
@@ -238,8 +227,12 @@ impl CloudBuild {
             self.clock.sleep(POLL).await;
         };
         if build.status != "SUCCESS" {
+            let mut message = format!("Cloud Build build {} ended {}", build.id, build.status);
+            if let Some(source) = secrets::failed_fetch(&build) {
+                message = format!("{message}: the build secret {source} could not be fetched");
+            }
             return Err(ToolFailed {
-                message: format!("Cloud Build build {} ended {}", build.id, build.status),
+                message,
                 output: format!("{}\n{}\n", build.status_detail, build.log_url),
             }
             .into());
@@ -293,11 +286,22 @@ impl Builder for CloudBuild {
         if request.output == Output::Assets && request.destination.is_none() {
             bail!("an assets build on gcp publishes its asset bundle: it needs a destination");
         }
+        self.judge(request).await?;
         let dir = request.context.clone();
         let bytes = tokio::task::spawn_blocking(move || pack(&dir)).await??;
         let key = context_key(&request.attempt);
         let generation = self.source.put(&key, &bytes, 0)?;
-        let built = self.run(request, generation).await;
+        let built = match self.mint(request).await {
+            Ok(token) => {
+                let built = self.run(request, generation, token.as_deref()).await;
+                if let Some(version) = token {
+                    // one left behind dies with the next mint ([`token`])
+                    let _ = self.destroy(&version).await;
+                }
+                built
+            }
+            Err(e) => Err(e),
+        };
         // a context left behind costs only storage: the build's end decides
         let _ = self.source.delete(&key, generation);
         built

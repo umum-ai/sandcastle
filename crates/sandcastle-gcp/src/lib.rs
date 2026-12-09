@@ -34,6 +34,8 @@ pub struct Endpoints {
     pub logging: String,
     /// Secret Manager's API v1.
     pub secrets: String,
+    /// IAM Service Account Credentials' API v1.
+    pub iam: String,
     /// The OCI distribution API of a repository's host, `<host>` standing
     /// for the host (`<region>-docker.pkg.dev`).
     pub docker: String,
@@ -50,6 +52,7 @@ impl Endpoints {
             artifacts: "https://artifactregistry.googleapis.com".into(),
             logging: "https://logging.googleapis.com".into(),
             secrets: "https://secretmanager.googleapis.com".into(),
+            iam: "https://iamcredentials.googleapis.com".into(),
             docker: "https://<host>".into(),
         }
     }
@@ -65,6 +68,7 @@ impl Endpoints {
             artifacts: base.into(),
             logging: base.into(),
             secrets: base.into(),
+            iam: base.into(),
             docker: format!("{base}/<host>"),
         }
     }

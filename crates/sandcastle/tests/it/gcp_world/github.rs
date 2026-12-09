@@ -43,6 +43,11 @@ pub async fn github(
     let named = dir.join("control/demo/control").join(secrets::UNREACHABLE);
     std::fs::create_dir_all(&named).unwrap();
     std::fs::write(named.join("sandcastle.yaml"), secrets::unreachable()).unwrap();
+    let built = dir
+        .join("control/demo/control")
+        .join(secrets::BUILD_UNREACHABLE);
+    std::fs::create_dir_all(&built).unwrap();
+    std::fs::write(built.join("sandcastle.yaml"), secrets::build_unreachable()).unwrap();
     let repos = Repos::load(&Path::new(ROOT).join("demo/repos")).unwrap();
     let repos = repos
         .with(Repos::load(&dir.join("control")).unwrap())

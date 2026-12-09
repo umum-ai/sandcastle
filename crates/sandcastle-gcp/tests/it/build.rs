@@ -50,6 +50,15 @@ pub async fn stand() -> Stand {
             credentials: credentials.clone(),
             clock: clock.clone(),
         }),
+        secrets: Arc::new(sandcastle_gcp::secrets::SecretManager {
+            base: base.clone(),
+            project: "p".into(),
+            granted: Vec::new(),
+            build_granted: Vec::new(),
+            credentials: credentials.clone(),
+        }),
+        iam: base.clone(),
+        token_secret: None,
         credentials,
         clock: clock.clone(),
     });
@@ -136,6 +145,8 @@ async fn a_build_is_created_as_designed_and_answers_its_digest_and_log() {
         "env": ["DOCKER_BUILDKIT=1"],
         "args": ["build", "--platform", "linux/amd64", "-f", "Dockerfile", "--target", "app",
             "--build-arg", "A=1", "--label", "sandcastle-instance=sc", "-t", tag, "."],
+        // set by Cloud Build at the build's end
+        "status": "SUCCESS",
     });
     assert_eq!(build["steps"], json!([step]));
     assert_eq!(build["images"], json!([tag]));
