@@ -74,6 +74,14 @@ pub enum ApplyState {
     Interrupted,
 }
 
+impl ApplyState {
+    /// Its apply has no outcome yet: admitted, or begun.
+    #[must_use]
+    pub fn unsettled(self) -> bool {
+        matches!(self, Self::Pending | Self::Applying)
+    }
+}
+
 /// A set's apply as the PR's record shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyView {
@@ -180,7 +188,8 @@ impl Ops {
     /// happened since. Refused,
     /// changing nothing: `not_approver`; `unknown_plan_set` for an id no PR
     /// shows (so every id on Google Cloud, where no set exists);
-    /// `void_plan_set` for a set a push or a moved base made void;
+    /// `void_plan_set` for a set a push or a moved base made void, or one
+    /// a newer plan set of its PR voided;
     /// `wrong_basis` for a comment on another issue or PR than the set's;
     /// `nothing_to_apply` for a set whose plan failed; `plan_set_applied`
     /// for one whose apply run was started (applying, applied, failed or
@@ -240,6 +249,16 @@ impl Ops {
             }
             return Err(unknown());
         };
+        let sets = pr.approved.iter().flat_map(|a| &a.sets);
+        if sets.last().is_some_and(|last| last.id != id) {
+            return Err(refused(
+                "void_plan_set",
+                format!(
+                    "the plan set {id} is void: a newer plan set of {shown} was published; apply a set its \
+                     reply shows under its current approval"
+                ),
+            ));
+        }
         if let Some(on) = on.filter(|on| **on != basis) {
             return Err(refused(
                 "wrong_basis",

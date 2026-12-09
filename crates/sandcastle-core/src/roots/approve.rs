@@ -138,6 +138,7 @@ impl Ops {
                 merge: None,
                 unmergeable: false,
                 sets: Vec::new(),
+                merged: false,
             });
             if put(&*self.store, &basis, &pr, generation)? {
                 self.roots_reply(&basis, &pr).await?;

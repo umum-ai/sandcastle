@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use super::{fence, shorten};
-use crate::roots::{ApplyState, PlanSet, RootApproval, RootPr, run::waiting};
+use crate::roots::{ApplyState, PlanSet, RootApproval, RootPr, Unmerged, run::waiting};
 
 /// How many excerpts the sets of `pr` show: the budget is shared by them.
 pub(super) fn excerpts(pr: &RootPr) -> usize {
@@ -21,8 +21,9 @@ pub(super) fn excerpts(pr: &RootPr) -> usize {
 /// bytes; the roots waiting; and, once every selected root is applied,
 /// that the base branch is not moved yet.
 pub(super) fn text(text: &mut String, pr: &RootPr, approved: &RootApproval, cap: usize) {
-    for set in &approved.sets {
-        set_text(text, set, cap);
+    let last = approved.sets.len().saturating_sub(1);
+    for (i, set) in approved.sets.iter().enumerate() {
+        set_text(text, set, cap, i < last);
     }
     for (root, upstream) in waiting(pr) {
         let upstream: Vec<String> = upstream.iter().map(|u| format!("`{u}`")).collect();
@@ -37,7 +38,15 @@ pub(super) fn text(text: &mut String, pr: &RootPr, approved: &RootApproval, cap:
             .flat_map(|v| &v.roots)
             .any(|r| &r.root == name && r.state == ApplyState::Applied)
     };
-    if pr.roots.iter().all(applied) {
+    let merge = approved.merge.as_deref().unwrap_or_default();
+    if approved.merged {
+        let _ = writeln!(
+            text,
+            "\nEvery selected root is applied, and the pull request is merged: the base branch `{}` is \
+             at the merge commit `{merge}`.",
+            pr.base
+        );
+    } else if pr.roots.iter().all(applied) {
         let _ = writeln!(
             text,
             "\nEvery selected root is applied. The base branch `{}` is not moved yet.",
@@ -46,14 +55,52 @@ pub(super) fn text(text: &mut String, pr: &RootPr, approved: &RootApproval, cap:
     }
 }
 
-/// One set: each root, its state and links, the excerpts of its plan and
-/// apply in fenced blocks at the top level, and what the set waits for.
-fn set_text(text: &mut String, set: &PlanSet, cap: usize) {
+/// The roots applied on a merge commit the base branch never reached, and
+/// not applied again under the current approval: each reads
+/// `applied_unmerged`, with what was applied and on which merge commit.
+pub(super) fn unmerged(text: &mut String, pr: &RootPr) {
+    let again = |root: &str| {
+        let sets = pr.approved.iter().flat_map(|a| &a.sets);
+        (sets.filter_map(|s| s.apply.as_ref()))
+            .flat_map(|v| &v.roots)
+            .any(|r| r.root == root && r.state == ApplyState::Applied)
+    };
+    let shown: Vec<&Unmerged> = pr.unmerged.iter().filter(|u| !again(&u.root)).collect();
+    if shown.is_empty() {
+        return;
+    }
     let _ = writeln!(
         text,
-        "\nPlan set `{}` on the merge commit `{}`:\n",
-        set.id, set.merge
+        "\nThe base branch `{}` moved before Sandcastle's merge: what was applied stays, and each of \
+         these roots reads `applied_unmerged` until it is planned and applied again on the new base:\n",
+        pr.base
     );
+    for u in shown {
+        let _ = writeln!(
+            text,
+            "- `{}`: `applied_unmerged`, applied by `{}` from the plan set ~~`{}`~~ on the merge commit \
+             `{}`; [apply output]({})",
+            u.root, u.by, u.set, u.merge, u.link
+        );
+    }
+}
+
+/// One set: each root, its state and links, the excerpts of its plan and
+/// apply in fenced blocks at the top level, and what the set waits for.
+fn set_text(text: &mut String, set: &PlanSet, cap: usize, void: bool) {
+    let _ = if void {
+        writeln!(
+            text,
+            "\nPlan set ~~`{}`~~ on the merge commit `{}`, void: a newer plan set was published.\n",
+            set.id, set.merge
+        )
+    } else {
+        writeln!(
+            text,
+            "\nPlan set `{}` on the merge commit `{}`:\n",
+            set.id, set.merge
+        )
+    };
     for root in &set.roots {
         let applied = set
             .apply
@@ -110,6 +157,8 @@ fn set_text(text: &mut String, set: &PlanSet, cap: usize) {
         } else {
             writeln!(text, "Applied by `{by}`.")
         }
+    } else if void {
+        writeln!(text, "Not applied; void.")
     } else {
         writeln!(
             text,

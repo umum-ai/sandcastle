@@ -42,6 +42,7 @@ use crate::{
     store::{Store, StoreError},
 };
 
+mod advance;
 mod apply;
 mod applying;
 mod approve;
@@ -52,6 +53,7 @@ mod publish;
 mod reply;
 mod run;
 mod start;
+mod status;
 
 pub use apply::{
     ApplyRecord, ApplyState, ApplyView, PlanSetApplied, ROOT_APPLIES, RootApply, admitted,
@@ -61,6 +63,7 @@ pub use approve::RootsApproved;
 pub use plan::RootRun;
 pub use reply::{COMMENT_LIMIT, body};
 pub use run::{LOCKS, PLAN_SETS, PLANS, PlanSet, ROOT_RUNS, RootPlan, RunRecord, run_read, set_id};
+pub use status::{GitHubView, RootState, RootsStatus, SetState};
 
 pub const ROOT_PRS: &str = "root-prs/";
 
@@ -118,6 +121,24 @@ pub struct RootPr {
     pub approved: Option<RootApproval>,
     /// The plan sets a new selection made void, oldest first.
     pub void_sets: Vec<String>,
+    /// The roots applied under an earlier approval of the PR whose merge
+    /// commit the base branch never reached (it moved first): each reads
+    /// `applied_unmerged` until an apply of the current approval, and is
+    /// selected again with every later selection.
+    pub unmerged: Vec<Unmerged>,
+}
+
+/// A root applied on a merge commit the base branch never reached.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unmerged {
+    pub root: String,
+    /// The plan set applied, now void, and the merge commit it was planned
+    /// on.
+    pub set: String,
+    pub merge: String,
+    /// The approver who applied it, and the link to its apply's output.
+    pub by: String,
+    pub link: String,
 }
 
 /// An approver's approval of a PR's current approval id, and what came of
@@ -129,7 +150,8 @@ pub struct RootApproval {
     pub by: String,
     pub at: String,
     /// Sandcastle's merge commit of the head onto the base's commit, once
-    /// made.
+    /// made; or, for a PR whose base branch held its head already (merged on
+    /// GitHub by someone else's move), the base's commit itself.
     pub merge: Option<String>,
     /// GitHub reported the head cannot be merged onto the base: nothing is
     /// made.
@@ -138,9 +160,15 @@ pub struct RootApproval {
     /// published, each published while this approval, its head and merge
     /// commit were the PR's current ones, with its apply as a pass last
     /// published it: the first holds every selected root with no selected
-    /// upstream root, each later one a root whose upstream roots were all
-    /// applied.
+    /// upstream root, each later one the roots whose upstream roots were
+    /// all applied by the sets before. Only the last is applied: a newer set
+    /// voids every older one.
     pub sets: Vec<PlanSet>,
+    /// Sandcastle recorded the PR merged: every selected root applied, the
+    /// base branch found at [`RootApproval::merge`] (advanced there by
+    /// Sandcastle, or holding it already). It stays when later commits
+    /// advance the base.
+    pub merged: bool,
 }
 
 /// The approval id of `basis` at `head` onto the base commit `base_sha`.

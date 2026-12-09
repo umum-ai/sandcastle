@@ -24,32 +24,49 @@ use crate::{
 };
 
 use super::{
-    ROOT_PRS, RootPr,
+    PlanSet, ROOT_PRS, RootPr,
     apply::{ApplyRecord, apply_put, apply_read},
     event::unavailable,
     read,
     run::{RunRecord, run_put, run_read, set_id, upstream_applied},
 };
 
-/// The plan sets of `pr`'s approval on `merge`, each with its roots: the
-/// first, of every selected root with no selected upstream root, then one
-/// for each other selected root, and whether its upstream roots are all
-/// applied.
-pub(super) fn sets_of(pr: &RootPr, approval: &str, merge: &str) -> Vec<(String, Vec<Root>, bool)> {
+/// The plan set of `pr`'s approval on `merge` due now, its id and roots,
+/// and whether it is a set of dependents: the first, of every selected root
+/// with no selected upstream root, while the approval has no set; then,
+/// once every set with something to apply has an outcome for each root, the
+/// roots in no set yet whose upstream roots are all applied, together (a
+/// wave), so that no newer set voids one still waiting for its apply.
+pub(super) fn due(pr: &RootPr, approval: &str, merge: &str) -> Option<(String, Vec<Root>, bool)> {
+    let sets = pr.approved.iter().flat_map(|a| &a.sets);
+    let unsettled = |s: &PlanSet| {
+        let view = s.apply.iter().flat_map(|v| &v.roots);
+        s.applicable() && (s.apply.is_none() || view.clone().any(|r| r.state.unsettled()))
+    };
+    if sets.clone().any(unsettled) {
+        return None;
+    }
+    let first = sets.clone().next().is_none();
+    let planned = |root: &Root| {
+        sets.clone()
+            .any(|s| s.roots.iter().any(|r| r.root == root.name))
+    };
     let followed = |root: &Root| root.depends_on.iter().any(|u| pr.roots.contains(u));
-    let first: Vec<Root> = pr
-        .defined
-        .iter()
-        .filter(|r| !followed(r))
+    let roots: Vec<Root> = (pr.defined.iter())
+        .filter(|r| {
+            if first {
+                !followed(r)
+            } else {
+                !planned(r) && upstream_applied(pr, r)
+            }
+        })
         .cloned()
         .collect();
-    let names: Vec<String> = first.iter().map(|r| r.name.clone()).collect();
-    let mut sets = vec![(set_id(approval, merge, &names), first, true)];
-    for root in pr.defined.iter().filter(|r| followed(r)) {
-        let id = set_id(approval, merge, std::slice::from_ref(&root.name));
-        sets.push((id, vec![root.clone()], upstream_applied(pr, root)));
+    if roots.is_empty() {
+        return None;
     }
-    sets
+    let names: Vec<String> = roots.iter().map(|r| r.name.clone()).collect();
+    Some((set_id(approval, merge, &names), roots, !first))
 }
 
 impl Ops {
@@ -70,6 +87,7 @@ impl Ops {
             let steps = [
                 self.publish_plans(&basis).await,
                 self.publish_applies(&basis).await,
+                self.advance_base(&basis).await,
                 self.start_runs(&basis).await,
             ];
             for step in steps {
@@ -89,18 +107,19 @@ impl Ops {
             return Ok(Vec::new());
         };
         let approved = pr.approved.as_ref();
-        let current = approved.filter(|a| pr.approval.as_deref() == Some(a.id.as_str()));
+        // a merge Sandcastle recorded stays, whatever the base does after
+        let current =
+            approved.filter(|a| pr.approval.as_deref() == Some(a.id.as_str()) && !a.merged);
         let Some((approval, merge)) = current.and_then(|a| Some((a.id.clone(), a.merge.clone()?)))
         else {
             return Ok(Vec::new());
         };
-        // the plans due, a dependent root's (not of the first set) guarded
-        // by the live revision
+        // the plan due, a dependent wave's guarded by the live revision
         let mut plans = Vec::new();
-        for (i, (id, roots, ready)) in sets_of(&pr, &approval, &merge).into_iter().enumerate() {
-            if ready && run_read(&*self.store, &id)?.is_none() {
-                plans.push((id, roots, i > 0));
-            }
+        if let Some((id, roots, dependent)) = due(&pr, &approval, &merge)
+            && run_read(&*self.store, &id)?.is_none()
+        {
+            plans.push((id, roots, dependent));
         }
         let mut applies = Vec::new();
         for set in approved.iter().flat_map(|a| &a.sets) {
@@ -173,6 +192,12 @@ impl Ops {
         };
         if revision.head != pr.head {
             // a push whose delivery has not come: it voids the id
+            return Ok(Some(Vec::new()));
+        }
+        let merge = pr.approved.as_ref().and_then(|a| a.merge.as_deref());
+        if revision.base == pr.base && Some(base_sha.as_str()) == merge {
+            // the base at the merge commit is no moved base: the advance
+            // records the merge once every root is applied
             return Ok(Some(Vec::new()));
         }
         if revision.base != pr.base || base_sha != pr.base_sha {

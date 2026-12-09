@@ -15,6 +15,9 @@
 //!   only; never over MCP)
 //! - `POST /v1/plan-sets/{id}/apply` → the plan set applied, its PR and its
 //!   roots (approvers only; never over MCP)
+//! - `GET /v1/roots/{owner}/{repo}/{number}` → a PR's roots: its approval,
+//!   each root's state, its plan sets, Sandcastle's merge record and
+//!   GitHub's view (approvers and `allow`; never over MCP)
 //! - `POST /v1/stagings/{name}/unlock/{lock}` → the staging, the seq that
 //!   goes on and the lock released (approvers only; never over MCP)
 //! - `GET /v1/config` → `{"current": {id, commit} | null, "pending": {id,
@@ -51,6 +54,8 @@ use sandcastle_core::{
 use serde::Deserialize;
 
 use crate::{Account, SURFACE_HEADER, Stagings, auth, links};
+
+mod roots;
 
 /// The HTTP status of an error code: the one table of `docs/rest.md`.
 /// A code not in it answers 500.
@@ -136,12 +141,13 @@ impl Rest {
 pub fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
     let rest = Rest { ops };
     // an approver outside `allow` still sees and approves configs and IaC,
-    // and unlocks a staging's state
+    // reads and applies a PR's roots, and unlocks a staging's state
     let config = Router::new()
         .route("/config", get(configs))
         .route("/config/{id}", axum::routing::post(approve_config))
         .route("/approvals/{id}", axum::routing::post(approve))
         .route("/plan-sets/{id}/apply", axum::routing::post(apply))
+        .route("/roots/{owner}/{repo}/{number}", get(roots::status))
         .route(
             "/stagings/{name}/unlock/{lock}",
             axum::routing::post(unlock),

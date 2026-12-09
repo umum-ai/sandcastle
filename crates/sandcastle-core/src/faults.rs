@@ -37,8 +37,10 @@
 //! `pull_request` delivery, `before-root-pr-record` (the PR's revision and
 //! files read, its record not written) and `after-root-pr-record` (its
 //! record written, its reply not). In an apply of a plan set,
-//! `after-apply-admission` (its admission written, its answer not). In an
-//! apply run, `between-root-applies` (a
+//! `after-apply-admission` (its admission written, its answer not). In a
+//! pass, `after-base-advance` (a PR's base branch moved to its merge
+//! commit, the merge not recorded). In an apply run,
+//! `between-root-applies` (a
 //! root's outcome written, the next root's apply not begun). A test may hold
 //! a run at a point ([`Faults::hold`]) and release it, instead of stopping it.
 

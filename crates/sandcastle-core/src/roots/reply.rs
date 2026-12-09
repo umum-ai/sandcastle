@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use crate::{ops::OpError, providers::PULL_FILES_LIMIT, replies::yaml};
 
-use super::RootPr;
+use super::{RootApproval, RootPr};
 
 mod sets;
 
@@ -69,6 +69,7 @@ fn render(pr: &RootPr, repo: &str, cap: usize) -> String {
         for (i, root) in pr.roots.iter().enumerate() {
             let _ = writeln!(text, "{}. `{root}`", i + 1);
         }
+        sets::unmerged(&mut text, pr);
         approval_text(&mut text, pr, cap);
     }
     if !pr.void.is_empty() {
@@ -118,6 +119,16 @@ fn approval_text(text: &mut String, pr: &RootPr, cap: usize) {
                  `{}` onto {base}.",
                 a.by, pr.head
             ),
+            Some(merge) if *merge == pr.base_sha => {
+                let _ = writeln!(
+                    text,
+                    "\nApproved by `{}` under the id `{id}`. The base branch {base} holds the head `{}` \
+                     already (merged on GitHub): the roots are planned on `{merge}` itself, and no merge \
+                     commit is made.",
+                    a.by, pr.head
+                );
+                planned(text, pr, a, cap)
+            }
             Some(merge) => {
                 let _ = writeln!(
                     text,
@@ -125,18 +136,24 @@ fn approval_text(text: &mut String, pr: &RootPr, cap: usize) {
                      {base}; the base branch is not moved.",
                     a.by, pr.head
                 );
-                if a.sets.is_empty() {
-                    writeln!(
-                        text,
-                        "\nThe roots wait for their plan: a root run plans them on the merge commit."
-                    )
-                } else {
-                    sets::text(text, pr, a, cap);
-                    Ok(())
-                }
+                planned(text, pr, a, cap)
             }
         },
     };
+}
+
+/// The plan sets of the approval `a`, or that its roots wait for their
+/// plan.
+fn planned(text: &mut String, pr: &RootPr, a: &RootApproval, cap: usize) -> std::fmt::Result {
+    if a.sets.is_empty() {
+        writeln!(
+            text,
+            "\nThe roots wait for their plan: a root run plans them on the merge commit."
+        )
+    } else {
+        sets::text(text, pr, a, cap);
+        Ok(())
+    }
 }
 
 /// A fence of backticks longer than any run of them in `text`, so that no
@@ -161,7 +178,7 @@ pub(super) fn shorten(excerpt: &str, cap: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::roots::{PlanSet, RootApproval, RootPlan};
+    use crate::roots::{PlanSet, RootPlan};
 
     fn plan(root: &str, excerpt: &str) -> RootPlan {
         RootPlan {
@@ -229,8 +246,10 @@ mod tests {
                 merge: Some("m".into()),
                 unmergeable: false,
                 sets: vec![set.clone()],
+                merged: false,
             }),
             void_sets: Vec::new(),
+            unmerged: Vec::new(),
         };
         let body = body(&pr, "o/r");
         let (outside, inside) = blocks(&body);

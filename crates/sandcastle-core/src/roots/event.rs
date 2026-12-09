@@ -11,7 +11,7 @@ use crate::{
     webhook::PullRequest,
 };
 
-use super::{RootPr, approval_id, owe_reply, put, read, reply_id};
+use super::{ApplyState, RootPr, Unmerged, approval_id, owe_reply, put, read, reply_id};
 
 /// How many times a PR's files are read while its head or base moves.
 const READS: usize = 5;
@@ -25,6 +25,30 @@ pub(super) fn unavailable(message: String) -> OpError {
         code: "github_unavailable".into(),
         message,
     }
+}
+
+/// The roots `old` applied on a merge commit the base never reached: those
+/// of its earlier approvals, and those applied under its current one unless
+/// Sandcastle recorded it merged; a root's latest apply wins.
+fn carried(old: &RootPr) -> Vec<Unmerged> {
+    let mut unmerged = old.unmerged.clone();
+    let current = (old.approved.as_ref())
+        .filter(|a| !a.merged && old.approval.as_deref() == Some(a.id.as_str()));
+    for set in current.iter().flat_map(|a| &a.sets) {
+        if let Some(view) = &set.apply {
+            for root in view.roots.iter().filter(|r| r.state == ApplyState::Applied) {
+                unmerged.retain(|u| u.root != root.root);
+                unmerged.push(Unmerged {
+                    root: root.root.clone(),
+                    set: set.id.clone(),
+                    merge: set.merge.clone(),
+                    by: view.by.clone(),
+                    link: root.link.clone(),
+                });
+            }
+        }
+    }
+    unmerged
 }
 
 /// A revision of the PR as read in one go: its head, base branch and count
@@ -123,7 +147,13 @@ impl Ops {
                  }| { std::iter::once(filename).chain(previous_filename) },
             )
             .collect();
-        let roots = config.roots.select(&basis.repo, &paths, cut);
+        // the roots applied before on a merge commit the base never
+        // reached are selected again with the PR's own
+        let unmerged = old.as_ref().map(carried).unwrap_or_default();
+        let mut names: std::collections::BTreeSet<String> =
+            unmerged.iter().map(|u| u.root.clone()).collect();
+        names.extend(config.roots.select(&basis.repo, &paths, cut));
+        let roots = config.roots.ordered(&names);
         let defined = (roots.iter())
             .filter_map(|name| config.roots.all().iter().find(|r| &r.name == name))
             .cloned()
@@ -161,6 +191,7 @@ impl Ops {
             replied,
             approved: None,
             void_sets: void_sets.unwrap_or_default(),
+            unmerged,
         };
         fault!(self.faults, "before-root-pr-record");
         if !put(&*self.store, basis, &pr, generation)? {

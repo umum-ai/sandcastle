@@ -25,7 +25,7 @@ use crate::{
 use super::{ROOT_PRS, RootPr, event::unavailable, put, read};
 
 /// What a pass did of one PR's approval.
-enum Done {
+pub(super) enum Done {
     /// Nothing to do, or waiting on GitHub: a later pass looks again.
     Nothing,
     Line(String),
@@ -44,11 +44,7 @@ impl Ops {
         let Some(config) = self.current()? else {
             return Ok(());
         };
-        // the write token's repositories: every root's, of the PR's
-        // installation alone (the client keeps those)
-        let mut writable: Vec<String> = config.roots.all().iter().map(|r| r.repo.clone()).collect();
-        writable.sort_unstable();
-        writable.dedup();
+        let writable = writable(&config);
         for key in keys {
             let pr = read_key(&*self.store, &key);
             let Some(basis) = pr.and_then(|pr| Basis::parse(&pr.basis).ok()) else {
@@ -90,6 +86,17 @@ impl Ops {
                  are selected again",
                 revision.base
             )));
+        }
+        if revision.merged {
+            // its base branch holds the head already (merged on GitHub by
+            // someone else's move): no test merge is read and no commit
+            // made, the roots are planned on the base's commit itself
+            pr.approved.as_mut().expect("pending").merge = Some(base_sha.clone());
+            let line = format!(
+                "{shown}: its base {} holds its head at {base_sha}: the roots of approval {id} are planned there",
+                pr.base
+            );
+            return self.record(basis, &pr, generation, line).await;
         }
         let what = format!("the test merge of {shown}");
         let merge = self.bounded(&what, self.github.test_merge(&basis.repo, basis.number));
@@ -160,7 +167,7 @@ impl Ops {
     /// Writes `pr` if its record is still at `generation`, and its reply:
     /// `line` when written; else nothing (a push came meanwhile, and the
     /// commit made, if any, stays on no branch).
-    async fn record(
+    pub(super) async fn record(
         &self,
         basis: &Basis,
         pr: &RootPr,
@@ -173,6 +180,15 @@ impl Ops {
         self.roots_reply(basis, pr).await?;
         Ok(Done::Line(line))
     }
+}
+
+/// The write token's repositories: every root's, of the PR's installation
+/// alone (the client keeps those).
+pub(super) fn writable(config: &Config) -> Vec<String> {
+    let mut writable: Vec<String> = config.roots.all().iter().map(|r| r.repo.clone()).collect();
+    writable.sort_unstable();
+    writable.dedup();
+    writable
 }
 
 /// The record under `key`, if it reads.

@@ -120,6 +120,16 @@ pub enum Command {
         #[arg(long)]
         request_id: Option<String>,
     },
+    /// A pull request's long-lived roots (approvers and accounts of
+    /// `allow`): its approval id and whether it is approved, each selected
+    /// root's state, its plan sets, Sandcastle's merge record and GitHub's
+    /// view of the PR.
+    Roots {
+        #[command(flatten)]
+        instance: Instance,
+        /// The pull request, owner/repo#N.
+        pr: String,
+    },
     /// Release the lock on a staging's `IaC` state that its seq waits on
     /// (approvers only), by its id as the result block's `attention.lock.id`
     /// shows it: the same seq goes on.
@@ -237,6 +247,18 @@ impl Command {
                 let path = ["plan-sets", id.as_str(), "apply"];
                 let call = Call::new(Method::POST, &path).key(request_id);
                 rest(cx, &instance, call).await?
+            }
+            Self::Roots { instance, pr } => {
+                let basis = sandcastle_core::basis::Basis::parse(&pr).map_err(|e| {
+                    said(format!(
+                        "{pr:?} is no pull request owner/repo#N: {}",
+                        e.message
+                    ))
+                })?;
+                let (owner, repo) = basis.repo.split_once('/').unwrap_or_default();
+                let number = basis.number.to_string();
+                let path = ["roots", owner, repo, number.as_str()];
+                rest(cx, &instance, Call::new(Method::GET, &path)).await?
             }
             Self::Unlock {
                 instance,

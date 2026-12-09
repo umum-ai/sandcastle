@@ -25,7 +25,7 @@ use super::{
     apply::{ApplyRecord, apply_put, apply_read},
     put, read,
     run::{run_read, saved_set},
-    start::sets_of,
+    start::due,
 };
 
 impl Ops {
@@ -40,16 +40,13 @@ impl Ops {
             return Ok(Vec::new());
         };
         let mut new = Vec::new();
-        for (id, _, _) in sets_of(&pr, &approval, &merge) {
-            if held.contains(&id) {
-                continue;
-            }
-            let Some((_, run)) = run_read(&*self.store, &id)? else {
-                continue;
-            };
-            if run.set.is_none() || run.head != pr.head || run.merge != merge {
-                continue;
-            }
+        if let Some((id, _, _)) = due(&pr, &approval, &merge)
+            && !held.contains(&id)
+            && let Some((_, run)) = run_read(&*self.store, &id)?
+            && run.set.is_some()
+            && run.head == pr.head
+            && run.merge == merge
+        {
             new.extend(saved_set(&*self.store, &id)?);
         }
         if new.is_empty() || !self.live_head(basis, &pr).await? {
