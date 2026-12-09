@@ -8,7 +8,9 @@
 //!   are listed from, path by path: a path both sides changed otherwise is a
 //!   conflict), `mergeable: true` and `merge_commit_sha` the test merge
 //!   commit (parents its base branch's commit, then its head; on no branch),
-//!   or `mergeable: false` and no SHA on a conflict; `null` for any other PR
+//!   or `mergeable: false` and no SHA on a conflict; `null` for any other PR,
+//!   but a merged one's `merge_commit_sha`, the commit its merge put on its
+//!   base (`refs`, `merges`)
 //! - `POST /_stand/repos/{owner}/{repo}/pulls/{number}/test-merge` (form
 //!   `hold=pending|frozen|none`) holds the PR's test merge as GitHub lags
 //!   behind: `pending` answers `mergeable: null` (`mergeable_state`
@@ -180,6 +182,22 @@ impl Repos {
             mergeable: true,
             sha: Some(sha),
         })
+    }
+
+    /// The commit that squashes the open PR `pull` onto its base branch now:
+    /// its test merge's tree, the base's commit its only parent; `None` when
+    /// it does not merge.
+    pub(super) fn squash_commit(&self, pull: &Pull) -> Option<Branch> {
+        let test = self.test_merge(pull)?.sha?;
+        let mut git = self.git.lock().unwrap();
+        let mut commit = git.commits[&test].clone();
+        commit.parents.truncate(1);
+        commit.message = format!("{} (#{})", pull.title, pull.number);
+        let files = git.trees[&commit.tree].clone();
+        let sha = hex(Sha1::digest(format!("squash\0{test}")));
+        git.commits.insert(sha.clone(), commit);
+        drop(git);
+        Some(Branch { sha, files })
     }
 
     /// `mergeable`, `mergeable_state` and `merge_commit_sha` of `pull` as

@@ -53,6 +53,8 @@ pub struct Repos {
     /// Which issues and PRs were closed, reopened or merged
     /// (`/_stand/…`); shared with the comments' routes.
     pub(super) states: std::sync::Arc<super::states::States>,
+    /// The commit statuses created, oldest first.
+    pub(super) statuses: Mutex<Vec<super::statuses::CommitStatus>>,
     /// Where the fake keeps what it records across a restart, if anywhere
     /// ([`Repos::with_state`]).
     pub(super) state: Option<std::sync::Arc<dyn sandcastle_core::store::Store>>,
@@ -165,6 +167,7 @@ impl Repos {
             pushes: Mutex::default(),
             forwarded: Mutex::default(),
             states: std::sync::Arc::default(),
+            statuses: Mutex::default(),
             state: None,
             git: Mutex::default(),
             refs: Mutex::default(),

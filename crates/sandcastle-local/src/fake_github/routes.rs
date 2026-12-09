@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::{
     Router,
-    routing::{get, post},
+    routing::{get, patch, post},
 };
 
 use super::app::{installation_token, repo_installation};
@@ -15,18 +15,20 @@ use super::contents::{blob, contents, tree, tree_root};
 use super::deliveries::delivery;
 use super::documents::client_document;
 use super::git::{create_commit, created, hold, read_commit};
-use super::issue_page::{issue_page, issue_post};
+use super::graphql::graphql;
+use super::issue_page::{issue_page, issue_post, issues_page};
+use super::merges::merge;
 use super::oauth::{Oauth, access_token, authorize_decision, authorize_page, demo_callback, user};
 use super::permissions::permission;
 use super::pull_events::{create_pull, push};
 use super::pull_files::pull_files;
 use super::pulls::{pull_request, pulls};
-use super::refs::{drop_next, graphql, push_files, update_refs_seen};
-use super::states::{close, merge, reopen};
+use super::refs::{drop_next, push_files, update_refs_seen};
+use super::states::{close, reopen};
 use super::tampered::tampered_release;
 use super::tokens::{Tokens, guard, tokens_page};
 use super::writes::{reads, switch_reads, switch_writes, writes};
-use super::{hooks, issues, repos::Repos, revoke};
+use super::{hooks, issue_api, issues, pins, repos::Repos, revoke, statuses};
 
 /// Every route of the fake: the repositories', the user authorization's,
 /// the comments' and the App's, behind the guard of installation tokens.
@@ -44,7 +46,7 @@ pub(super) fn all(
         )
         .route(
             "/repos/{owner}/{repo}/issues/comments/{comment_id}",
-            axum::routing::patch(edit_comment),
+            patch(edit_comment),
         )
         .route(
             "/repos/{owner}/{repo}/collaborators/{username}/permission",
@@ -61,6 +63,11 @@ pub(super) fn all(
             "/_stand/hook-deliveries/{id}/redeliver",
             post(hooks::stand_redeliver),
         )
+        .route(
+            "/repos/{owner}/{repo}/statuses/{sha}",
+            post(statuses::create),
+        )
+        .route("/{owner}/{repo}/issues", get(issues_page))
         .route(
             "/{owner}/{repo}/issues/{number}",
             get(issue_page).post(issue_post),
@@ -102,30 +109,59 @@ pub(super) fn all(
 
 /// The repositories' routes, and the `IaC` release sources.
 fn repositories(repos: Arc<Repos>, comments: &Arc<Comments>) -> Router {
-    // the PRs created and pushed to are delivered: their handlers take the
-    // comments' state, which sends
+    // the PRs created, pushed to and merged are delivered, and the issues are
+    // written as an account: their handlers take the comments' state, which
+    // sends and knows the author
     let create = post(create_pull).with_state(comments.clone());
     let pushed = post(push).with_state(comments.clone());
+    let merged = post(merge).with_state(comments.clone());
+    let open_issue = post(issue_api::create).with_state(comments.clone());
+    let edit_issue = patch(issue_api::edit).with_state(comments.clone());
     Router::new()
         .route("/repos/{owner}/{repo}", get(repository))
         .route("/repos/{owner}/{repo}/branches/{branch}", get(branch))
         .route("/repos/{owner}/{repo}/commits/{reference}", get(commit))
+        .route(
+            "/repos/{owner}/{repo}/commits/{reference}/status",
+            get(statuses::combined),
+        )
+        .route(
+            "/repos/{owner}/{repo}/commits/{reference}/statuses",
+            get(statuses::list),
+        )
+        .route(
+            "/{owner}/{repo}/commit/{reference}",
+            get(statuses::commit_page),
+        )
         .route("/repos/{owner}/{repo}/pulls", get(pulls).merge(create))
         .route("/repos/{owner}/{repo}/pulls/{number}", get(pull_request))
         .route(
             "/repos/{owner}/{repo}/pulls/{number}/files",
             get(pull_files),
         )
-        .route("/repos/{owner}/{repo}/issues/{number}", get(issues::issue))
+        .route(
+            "/repos/{owner}/{repo}/issues",
+            get(issue_api::list).merge(open_issue),
+        )
+        .route(
+            "/repos/{owner}/{repo}/issues/{number}",
+            get(issues::issue).merge(edit_issue),
+        )
+        .route("/_stand/issues/drop-next", post(issue_api::drop_next))
+        .route(
+            "/_stand/repos/{owner}/{repo}/issues/{number}/pin",
+            post(pins::pin),
+        )
+        .route(
+            "/_stand/repos/{owner}/{repo}/issues/{number}/unpin",
+            post(pins::unpin),
+        )
         .route(
             "/_stand/repos/{owner}/{repo}/default-branch",
             post(move_default),
         )
         .route("/_stand/repos/{owner}/{repo}/pulls/{number}/push", pushed)
-        .route(
-            "/_stand/repos/{owner}/{repo}/pulls/{number}/merge",
-            post(merge),
-        )
+        .route("/_stand/repos/{owner}/{repo}/pulls/{number}/merge", merged)
         .route(
             "/_stand/repos/{owner}/{repo}/issues/{number}/close",
             post(close),

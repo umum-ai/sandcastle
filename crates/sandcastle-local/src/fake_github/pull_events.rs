@@ -10,7 +10,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{
     Pull, USERS,
@@ -18,14 +18,14 @@ use super::{
     deliveries::{installation_json, repository},
     issues::account,
     pulls::{pull_json, pull_of, repo_id},
-    request::{Repo, RepoRef, base, not_found},
+    request::{Repo, RepoRef, base, invalid, not_found, parsed},
 };
 
 impl Comments {
     /// Delivers the `pull_request` event `action` of `pull` by `sender`, as
     /// GitHub does: the PR as `GET …/pulls/{number}` shows it now, and for
     /// `synchronize` the heads `before` and `after` the push.
-    fn deliver_pull(
+    pub(super) fn deliver_pull(
         &self,
         base: &str,
         action: &str,
@@ -56,12 +56,6 @@ impl Comments {
     }
 }
 
-/// GitHub's 422 for a pull request it does not create.
-fn invalid(error: &Value) -> Response {
-    let message = json!({"message": "Validation Failed", "errors": [error]});
-    (StatusCode::UNPROCESSABLE_ENTITY, Json(message)).into_response()
-}
-
 /// `POST /repos/{owner}/{repo}/pulls` (`{title, head, base, body?}`, `head`
 /// a branch, or `owner:branch` of the same owner): 201 and the PR as `GET
 /// …/pulls/{number}` shows it, open, numbered above every issue and PR of
@@ -82,9 +76,9 @@ pub(super) async fn create_pull(
     if !repos.by_name.contains_key(&full_name) {
         return not_found("Not Found");
     }
-    let Ok(asked) = serde_json::from_slice::<Value>(&request) else {
-        let message = json!({"message": "Problems parsing JSON"});
-        return (StatusCode::BAD_REQUEST, Json(message)).into_response();
+    let asked = match parsed(&request) {
+        Ok(asked) => asked,
+        Err(refusal) => return refusal,
     };
     let field = |name: &str| asked[name].as_str();
     for name in ["title", "head", "base"] {

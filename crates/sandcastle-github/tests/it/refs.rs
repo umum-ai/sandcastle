@@ -14,13 +14,13 @@ use serde_json::{Value, json};
 
 const REPO: &str = "demo/hello";
 
-struct Fake {
-    base: String,
-    github: HttpGitHub,
+pub struct Fake {
+    pub base: String,
+    pub github: HttpGitHub,
 }
 
 impl Fake {
-    async fn new() -> Self {
+    pub async fn new() -> Self {
         let (private, public) = sandcastle_local::secrets::app_key_pair().unwrap();
         let installation = Installation {
             webhook_url: "http://127.0.0.1:9/none".into(),
@@ -45,12 +45,12 @@ impl Fake {
         }
     }
 
-    async fn get(&self, path: &str) -> Value {
+    pub async fn get(&self, path: &str) -> Value {
         let answer = reqwest::get(format!("{}{path}", self.base)).await.unwrap();
         serde_json::from_slice(&answer.bytes().await.unwrap()).unwrap()
     }
 
-    async fn post(&self, path: &str, body: &Value) -> Value {
+    pub async fn post(&self, path: &str, body: &Value) -> Value {
         let answer = reqwest::Client::new()
             .post(format!("{}{path}", self.base))
             .header("content-type", "application/json")
@@ -62,7 +62,7 @@ impl Fake {
         serde_json::from_slice(&answer.bytes().await.unwrap()).unwrap()
     }
 
-    async fn main(&self) -> String {
+    pub async fn main(&self) -> String {
         self.github.branch(REPO, "main").await.unwrap().unwrap()
     }
 
@@ -198,6 +198,8 @@ async fn update_refs_after_an_armed_move_is_refused() {
     assert_eq!(fake.github.pull_files(REPO, 3).await.unwrap(), files);
     let revision = fake.github.pull_revision(REPO, 3).await.unwrap().unwrap();
     assert!(revision.merged);
+    // the base was moved to its head: that is the commit of its merge
+    assert_eq!(revision.merge_commit, Some(head));
     assert_eq!(fake.calls().await, 1);
 }
 
@@ -251,8 +253,9 @@ async fn update_refs_from_one_tip_move_the_branch_once() {
 }
 
 /// A PR merged by a move of its base to its head (`by`) while its test
-/// merge is frozen shows no test merge, and a push to its old head branch
-/// after changes neither its head nor its files, which stay those it had.
+/// merge is frozen shows no test merge but its head, the commit of its
+/// merge, and a push to its old head branch or to its base after changes
+/// neither its head, nor that commit, nor its files, which stay those it had.
 async fn merged_pr_keeps_its_head_and_files(by: Value) {
     let fake = Fake::new().await;
     let client = reqwest::Client::new();
@@ -269,6 +272,7 @@ async fn merged_pr_keeps_its_head_and_files(by: Value) {
     assert_eq!(fake.github.pull_files(REPO, 3).await.unwrap(), files);
     let pushed = client.post(url("push")).send().await.unwrap();
     assert!(pushed.status().is_success(), "{}", pushed.status());
+    fake.post(&path, &json!({"files": {"LATER": "\n"}})).await;
     let pull = fake.get(&format!("/repos/{REPO}/pulls/3")).await;
     assert_eq!(
         (
@@ -276,7 +280,7 @@ async fn merged_pr_keeps_its_head_and_files(by: Value) {
             &pull["mergeable"],
             &pull["merge_commit_sha"]
         ),
-        (&json!(true), &Value::Null, &Value::Null),
+        (&json!(true), &Value::Null, &before["head"]["sha"]),
         "{pull}"
     );
     assert_eq!(pull["head"]["sha"], before["head"]["sha"]);

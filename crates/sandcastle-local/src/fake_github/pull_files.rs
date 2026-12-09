@@ -5,10 +5,9 @@
 use std::{fmt::Write as _, sync::Arc};
 
 use axum::{
-    Json,
     extract::{Path as UrlPath, Query, State},
     http::header,
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use serde_json::json;
 use sha1::{Digest, Sha1};
@@ -17,7 +16,7 @@ use super::{
     Pull, Repos,
     compare::diff,
     repos::{Branch, File},
-    request::{Params, RepoRef, base, not_found, paging},
+    request::{Params, RepoRef, base, not_found, paged, paging},
 };
 
 /// The most files GitHub lists of a pull request, over all pages: those
@@ -220,18 +219,6 @@ pub(super) async fn pull_files(
             file
         })
         .collect();
-    let mut response = Json(listed).into_response();
-    let last = all.len().div_ceil(per_page);
-    if page < last {
-        let link = |k: usize, rel: &str| {
-            format!(
-                "<{base}/repos/{full_name}/pulls/{number}/files?per_page={per_page}&page={k}>; rel=\"{rel}\""
-            )
-        };
-        let value = format!("{}, {}", link(page + 1, "next"), link(last, "last"));
-        response
-            .headers_mut()
-            .insert(header::LINK, value.parse().expect("a header value"));
-    }
-    response
+    let url = format!("{base}/repos/{full_name}/pulls/{number}/files?");
+    paged(&listed, &url, (per_page, page), all.len())
 }

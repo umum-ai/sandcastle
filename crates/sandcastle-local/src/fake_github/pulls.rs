@@ -16,7 +16,7 @@ use super::{
     ISSUE_REPO, Repos,
     pull_files::{pull_changes, served_head},
     repos::{Branch, File, commit_sha},
-    request::{Params, Repo, RepoRef, base, not_found, paging},
+    request::{Params, Repo, RepoRef, base, not_found, paged, paging},
 };
 
 /// A pull request the fake serves (`GET …/pulls/{number}`): one of
@@ -277,7 +277,7 @@ pub(super) fn pull_json(repos: &Repos, base: &str, pull: &Pull) -> Option<serde_
         )
     };
     let status = repos.states.current(pull.repo, n)?;
-    let (mergeable, mergeable_state, merge_commit) = repos.mergeability(pull, status.open);
+    let (mergeable, mergeable_state, test_merge) = repos.mergeability(pull, status.open);
     let key = (pull.repo.to_owned(), pull.head.to_owned());
     let pushes = repos.pushes.lock().unwrap().get(&key).map_or(0, Vec::len);
     Some(json!({
@@ -294,7 +294,7 @@ pub(super) fn pull_json(repos: &Repos, base: &str, pull: &Pull) -> Option<serde_
         "changed_files": changes.len(),
         "mergeable": mergeable,
         "mergeable_state": mergeable_state,
-        "merge_commit_sha": merge_commit,
+        "merge_commit_sha": status.merge_commit.map_or(test_merge, Into::into),
         "head": {
             "label": label(head_repo, pull.head),
             "ref": pull.head,
@@ -357,18 +357,6 @@ pub(super) async fn pulls(
         .take(per_page)
         .filter_map(|p| pull_json(&repos, &base, p))
         .collect();
-    let mut response = Json(listed).into_response();
-    let last = matching.len().div_ceil(per_page);
-    if page < last {
-        let link = |n: usize, rel: &str| {
-            format!(
-                "<{base}/repos/{full_name}/pulls?state={state}&per_page={per_page}&page={n}>; rel=\"{rel}\""
-            )
-        };
-        let value = format!("{}, {}", link(page + 1, "next"), link(last, "last"));
-        response
-            .headers_mut()
-            .insert(header::LINK, value.parse().expect("a header value"));
-    }
-    response
+    let url = format!("{base}/repos/{full_name}/pulls?state={state}&");
+    paged(&listed, &url, (per_page, page), matching.len())
 }

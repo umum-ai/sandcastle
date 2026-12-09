@@ -249,14 +249,14 @@ impl Tokens {
         (covered, refusal)
     }
 
-    /// Whether `token`, a live installation token, may write `repo`'s
-    /// contents (as a commit's creation); `None` for any other token.
-    pub(super) fn may_write(&self, token: &str, repo: &str) -> Option<bool> {
+    /// Whether `token`, a live installation token, may `POST` to `route` of
+    /// `repo` (`git/commits`: its contents); `None` for any other token.
+    pub(super) fn may_write(&self, token: &str, repo: &str, route: &str) -> Option<bool> {
         let presented = self.presented(Some(token));
         let Presented::Valid(_) = presented else {
             return None;
         };
-        let path = format!("/repos/{repo}/git/commits");
+        let path = format!("/repos/{repo}/{route}");
         let (covered, refusal) = self.judge(&presented, repo, &Method::POST, &path);
         Some(covered && refusal.is_none())
     }

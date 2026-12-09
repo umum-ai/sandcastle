@@ -17,7 +17,7 @@ use super::{
     request::{Params, Repo, RepoRef, not_found},
 };
 
-fn no_commit(reference: &str) -> Response {
+pub(super) fn no_commit(reference: &str) -> Response {
     let message = format!("No commit found for SHA: {reference}");
     (
         StatusCode::UNPROCESSABLE_ENTITY,

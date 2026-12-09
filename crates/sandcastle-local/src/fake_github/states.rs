@@ -1,6 +1,6 @@
 //! The state of the stand's issues and pull requests, which
-//! `/_stand/…/close`, `…/reopen` and `…/merge` change, and the pull requests
-//! created, in memory.
+//! `/_stand/…/close` and `…/reopen` (and a merge, `merges`) change, and the
+//! pull requests created, in memory.
 
 use std::{
     collections::HashMap,
@@ -16,32 +16,37 @@ use axum::{
 use serde_json::json;
 
 use super::{
-    ISSUE_REPO, ISSUES, PULLS, Pull, Repos,
+    PULLS, Pull, Repos,
+    opened::Opened,
     request::{RepoRef, not_found},
 };
 
 /// Whether an issue or PR is open, and whether a PR was merged (then closed).
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Status {
     pub(super) open: bool,
     pub(super) merged: bool,
+    /// The commit the merge put on the base: its tip right after. None for
+    /// a fixture merged.
+    pub(super) merge_commit: Option<String>,
 }
 
 impl Status {
-    pub(super) const fn state(self) -> &'static str {
+    pub(super) const fn state(&self) -> &'static str {
         if self.open { "open" } else { "closed" }
     }
 }
 
 /// The current [`Status`] of every issue and PR that changed since the start
-/// (the others have their fixture's), and the PRs created
-/// (`POST /repos/{owner}/{repo}/pulls`).
+/// (the others have their fixture's), the PRs created
+/// (`POST /repos/{owner}/{repo}/pulls`) and the issues opened.
 #[derive(Debug, Default)]
 pub(super) struct States(
     pub(super) Mutex<HashMap<(String, u64), Status>>,
     /// The PRs created, in the order created; leaked, as a fixture of
     /// [`PULLS`] lives for the whole process.
-    Mutex<Vec<&'static Pull>>,
+    pub(super) Mutex<Vec<&'static Pull>>,
+    pub(super) Mutex<Opened>,
 );
 
 /// A created PR as the kept state holds it (`persist`).
@@ -108,17 +113,10 @@ impl States {
         (title, body): (&str, &str),
         (head, base): (&str, &str),
     ) -> &'static Pull {
-        let issues = ISSUES
-            .iter()
-            .map(|(n, _)| *n)
-            .filter(|_| repo == ISSUE_REPO);
         let mut created = self.1.lock().unwrap();
-        let pulls = PULLS.iter().chain(created.iter().copied());
-        let numbers = pulls.filter(|p| p.repo == repo).map(|p| p.number);
-        let number = issues.chain(numbers).max().unwrap_or(0) + 1;
         let pull = Created {
             repo: repo.into(),
-            number,
+            number: self.next_number(repo, &created),
             title: title.into(),
             body: body.into(),
             head: head.into(),
@@ -151,19 +149,20 @@ impl States {
         *created = restored;
     }
 
-    /// What the fixtures say of `repo`'s issue or PR `number` (a created PR
+    /// What the fixtures say of `repo`'s issue or PR `number` (one created
     /// is open); none if no such.
     fn initial(&self, repo: &str, number: u64) -> Option<Status> {
         if let Some(p) = self.pull(repo, number) {
             return Some(Status {
                 open: p.state == "open",
                 merged: p.merged,
+                merge_commit: None,
             });
         }
-        let issue = repo == ISSUE_REPO && ISSUES.iter().any(|(n, _)| *n == number);
-        issue.then_some(Status {
+        self.issue(repo, number).map(|_| Status {
             open: true,
             merged: false,
+            merge_commit: None,
         })
     }
 
@@ -173,19 +172,20 @@ impl States {
         let all = self.0.lock().unwrap();
         Some(
             all.get(&(repo.to_owned(), number))
-                .copied()
+                .cloned()
                 .unwrap_or(initial),
         )
     }
 
-    /// Marks the open PR `number` of `repo` closed and merged, as GitHub
-    /// does once its base branch contains its head.
-    pub(super) fn merged(&self, repo: &str, number: u64) {
+    /// Marks the open PR `number` of `repo` closed and merged, its merge the
+    /// commit `merge_commit` of its base.
+    pub(super) fn merged(&self, repo: &str, number: u64, merge_commit: Option<String>) {
         self.change(repo, number, |s| {
             Ok(if s.open {
                 Status {
                     open: false,
                     merged: true,
+                    merge_commit,
                 }
             } else {
                 s
@@ -195,7 +195,7 @@ impl States {
 
     /// Changes the status with `f`, atomically: the new status, `f`'s refusal,
     /// or none if there is no such issue or PR.
-    fn change(
+    pub(super) fn change(
         &self,
         repo: &str,
         number: u64,
@@ -204,9 +204,9 @@ impl States {
         let initial = self.initial(repo, number)?;
         let mut all = self.0.lock().unwrap();
         let slot = all.entry((repo.to_owned(), number)).or_insert(initial);
-        let changed = f(*slot);
-        if let Ok(status) = changed {
-            *slot = status;
+        let changed = f(slot.clone());
+        if let Ok(status) = &changed {
+            slot.clone_from(status);
         }
         drop(all);
         Some(changed)
@@ -255,30 +255,6 @@ pub(super) async fn reopen(State(repos): State<Arc<Repos>>, UrlPath(path): RepoR
             Err("A merged pull request cannot be reopened")
         } else {
             Ok(Status { open: true, ..s })
-        }
-    })
-}
-
-/// `POST /_stand/repos/{owner}/{repo}/pulls/{number}/merge`: merges an open
-/// PR; 404 for an issue.
-pub(super) async fn merge(
-    State(repos): State<Arc<Repos>>,
-    UrlPath((owner, repo, number)): RepoRef,
-) -> Response {
-    let is_pull = number
-        .parse()
-        .is_ok_and(|n| repos.states.pull(&format!("{owner}/{repo}"), n).is_some());
-    if !is_pull {
-        return not_found("Not Found");
-    }
-    answer(&repos, (owner, repo, number), |s| {
-        if s.open {
-            Ok(Status {
-                open: false,
-                merged: true,
-            })
-        } else {
-            Err("Only an open pull request can be merged")
         }
     })
 }

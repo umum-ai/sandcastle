@@ -44,7 +44,7 @@ const JWT_LIMIT: u64 = 600;
 /// What the App's installation may do, as its token answers show it: the
 /// App's grant, wider than any one use of Sandcastle's needs.
 pub(super) fn permissions() -> Value {
-    json!({"contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write"})
+    json!({"contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "statuses": "write"})
 }
 
 impl Tokens {

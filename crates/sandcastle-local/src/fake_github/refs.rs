@@ -5,8 +5,7 @@
 //!
 //! - `GET /repos/{owner}/{repo}` has `node_id`, the repository's global id
 //!   (`R_` and its numeric id in hex), which `updateRefs` names it by
-//! - `POST /graphql` (JSON `{query, variables}`) with an installation token
-//!   (else 401 `Bad credentials`) serves the one mutation `updateRefs` of
+//! - `POST /graphql` (`graphql`) serves the mutation `updateRefs` of
 //!   GitHub's GraphQL API, its input the variable `input`: `{repositoryId,
 //!   refUpdates: [{name, beforeOid, afterOid, force}]}`, `force` false when
 //!   absent. All updates are judged before any is made, and one refused
@@ -45,9 +44,11 @@
 //! Each move of a branch, by any of these, marks every open PR onto it
 //! whose head the branch now contains closed and merged, as GitHub does: its
 //! REST answer, its issue, its page show it so (`merged`, `merged_at`,
-//! `state` `closed`), its `mergeable` and `merge_commit_sha` read `null`
-//! (no test merge, a hold's neither), and its head and files are those it
-//! had at the merge, whatever its head branch does after.
+//! `state` `closed`), its `mergeable` reads `null` (no test merge, a hold's
+//! neither), its `merge_commit_sha` is the branch's tip right after that
+//! move (the head itself for a move to it), whatever the branch does after,
+//! and its head and files are those it had at the merge, whatever its head
+//! branch does after.
 //!
 //! What these change lives in memory only: the kept state (`persist`) keeps
 //! none of it (but the PRs' states), and a push is refused 501 by a fake
@@ -58,18 +59,18 @@ use std::{collections::BTreeMap, sync::Arc};
 use axum::{
     Json,
     extract::{Path as UrlPath, State},
-    http::{StatusCode, header},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use serde_json::{Map, Value, json};
 
 use super::{
     Pull, Repos,
-    comments::bad_credentials,
     git::unprocessable,
+    graphql,
     pulls::repo_id,
     repos::{Branch, File, commit_sha},
-    request::{RepoRef, not_found, presented},
+    request::{RepoRef, not_found},
     tokens::Tokens,
 };
 
@@ -150,7 +151,7 @@ impl Repos {
 
     /// Moves `branch` of `full_name` to `tip`, then marks every open PR onto
     /// it whose head it contains merged: the new SHA.
-    fn set_tip(&self, full_name: &str, branch: &str, tip: Branch) -> String {
+    pub(super) fn set_tip(&self, full_name: &str, branch: &str, tip: Branch) -> String {
         let from = self.compare_bases(full_name, branch);
         let sha = tip.sha.clone();
         let key = (full_name.to_owned(), branch.to_owned());
@@ -200,16 +201,30 @@ impl Repos {
         for pull in self.open_onto(full_name, branch) {
             let head = self.pull_head(pull);
             if let Some(head) = head.filter(|h| self.contains(full_name, &tip.sha, &h.sha)) {
-                let key = (full_name.to_owned(), pull.number);
-                let mut refs = self.refs.lock().unwrap();
-                if let Some(from) = from.get(&pull.number) {
-                    refs.merged_from.insert(key.clone(), from.clone());
-                }
-                refs.merged.insert(key, head);
-                drop(refs);
-                self.states.merged(full_name, pull.number);
+                let from = from.get(&pull.number).cloned();
+                self.mark_merged(pull, head, from, &tip.sha);
             }
         }
+    }
+
+    /// Marks the open PR `pull` closed and merged by `commit`, its base's
+    /// tip after the merge; its head and the commit it compared `from` kept.
+    pub(super) fn mark_merged(
+        &self,
+        pull: &Pull,
+        head: Branch,
+        from: Option<Branch>,
+        commit: &str,
+    ) {
+        let key = (pull.repo.to_owned(), pull.number);
+        let mut refs = self.refs.lock().unwrap();
+        if let Some(from) = from {
+            refs.merged_from.insert(key.clone(), from);
+        }
+        refs.merged.insert(key, head);
+        drop(refs);
+        let commit = Some(commit.to_owned());
+        self.states.merged(pull.repo, pull.number, commit);
     }
 
     /// Makes the move armed for `branch` of `full_name`, if any.
@@ -296,11 +311,9 @@ pub(super) async fn drop_next(State(repos): State<Arc<Repos>>) -> Response {
     Json(json!({"drop_next": true})).into_response()
 }
 
-/// A GraphQL answer of the error `kind` (the fake's own type) on
-/// `updateRefs`.
+/// A GraphQL answer of the error `kind` on `updateRefs`.
 fn refused(kind: &str, message: &str) -> Response {
-    let error = json!({"type": kind, "message": message, "path": ["updateRefs"]});
-    Json(json!({"data": {"updateRefs": null}, "errors": [error]})).into_response()
+    graphql::refused("updateRefs", kind, message)
 }
 
 /// One update of `updateRefs`: the branch, its commit before and after.
@@ -333,33 +346,15 @@ fn updates(input: &Value) -> Result<Vec<Update>, Response> {
     Ok(updates)
 }
 
-/// `POST /graphql`: `updateRefs`.
-pub(super) async fn graphql(
-    State(tokens): State<Arc<Tokens>>,
-    headers: header::HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    let token = presented(&headers);
-    if !tokens.valid(token) {
-        return bad_credentials();
-    }
-    if !body["query"]
-        .as_str()
-        .unwrap_or_default()
-        .contains("updateRefs")
-    {
-        return refused(
-            "UNPROCESSABLE",
-            "this fake serves the mutation updateRefs alone",
-        );
-    }
+/// The mutation `updateRefs` of `input`, asked with the live installation
+/// token `token`.
+pub(super) fn update_refs(tokens: &Tokens, token: &str, input: &Value) -> Response {
     let repos = &tokens.repos;
     let drop = {
         let mut refs = repos.refs.lock().unwrap();
         refs.calls += 1;
         std::mem::take(&mut refs.drop_next)
     };
-    let input = &body["variables"]["input"];
     let id = input["repositoryId"].as_str().unwrap_or_default();
     let Some(full_name) = (repos.by_name.keys()).find(|name| node_id(name) == id) else {
         let message = format!("Could not resolve to a node with the global id of '{id}'");
@@ -369,7 +364,7 @@ pub(super) async fn graphql(
         Ok(updates) => updates,
         Err(refusal) => return refusal,
     };
-    if tokens.may_write(token, full_name) != Some(true) {
+    if tokens.may_write(token, full_name, "git/commits") != Some(true) {
         return refused("FORBIDDEN", "Resource not accessible by integration");
     }
     // judged and made with no other move between: one from the same tip

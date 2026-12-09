@@ -13,11 +13,10 @@ use axum::{
 use serde_json::json;
 
 use super::{
-    ISSUE_REPO, ISSUES,
     app::installation_of,
     comments::{Comment, Comments, comment_json},
     hook_log::{Sent, delivery_headers},
-    issues::{ISSUE_AUTHOR, MERGED_AT, account, page_path},
+    issues::{ISSUE_AUTHOR, MERGED_AT, account, node_id, page_path},
     oauth::random_hex,
     pulls::repo_id,
 };
@@ -108,22 +107,24 @@ impl Comments {
         let repo = comment.repo.as_str();
         let pull = self.states.pull(repo, comment.number);
         let status = self.states.current(repo, comment.number);
-        let title = ISSUES
-            .iter()
-            .find(|(n, _)| *n == comment.number && repo == ISSUE_REPO);
-        let title = pull.map(|p| p.title).or_else(|| title.map(|(_, t)| *t));
+        let issue = self.states.issue(repo, comment.number);
+        let author = (issue.as_ref()).map_or(ISSUE_AUTHOR, |i| i.login.as_str());
+        let title = pull.map_or_else(
+            || issue.as_ref().map(|i| i.title.as_str()),
+            |p| Some(p.title),
+        );
         let installation = installation_json(repo);
         let mut payload = json!({
             "action": action,
             "issue": {
                 "id": comment.number,
-                "node_id": format!("I_{}", comment.number),
+                "node_id": node_id(repo, comment.number),
                 "number": comment.number,
                 "title": title.unwrap_or_default(),
-                "state": status.map_or("open", |s| s.state()),
+                "state": status.as_ref().map_or("open", |s| s.state()),
                 "url": format!("{base}/repos/{repo}/issues/{}", comment.number),
                 "html_url": format!("{base}{}", page_path(&self.states, repo, comment.number)),
-                "user": account(ISSUE_AUTHOR),
+                "user": account(author),
                 "comments": count,
             },
             "comment": comment_json(&self.states, base, comment),

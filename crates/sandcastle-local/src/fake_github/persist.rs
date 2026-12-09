@@ -1,6 +1,7 @@
 //! The fake's kept state ([`Repos::with_state`]): what it records, kept
 //! across a restart. Everything a request or a delivery changes (the
-//! comments and their deliveries, the PRs created, the states of issues and PRs, the pushes,
+//! comments and their deliveries, the PRs created, the issues opened and
+//! pinned, the states of issues and PRs, the commit statuses, the pushes,
 //! the moved default branches, the user and installation tokens with their
 //! requests and revocations, the armed revocation, the switches, the
 //! App's delivery log) is one record, [`KEY`],
@@ -42,7 +43,9 @@ use super::{
     comments::{Comment, Comments},
     hook_log::Entry,
     oauth::Oauth,
+    opened::Opened,
     states::{Created, Status},
+    statuses::CommitStatus,
     tokens::{Record, Tokens},
 };
 
@@ -67,6 +70,8 @@ struct Snapshot {
     /// The PRs created, in the order created.
     #[serde(default)]
     pulls: Vec<Created>,
+    issues: Opened,
+    statuses: Vec<CommitStatus>,
     user_tokens: HashMap<String, String>,
     comments: Vec<Comment>,
     next_id: u64,
@@ -137,13 +142,18 @@ impl Persist {
         }
         let mut states = BTreeMap::<_, BTreeMap<_, _>>::new();
         for ((repo, n), status) in self.repos.states.0.lock().unwrap().iter() {
-            states.entry(repo.clone()).or_default().insert(*n, *status);
+            states
+                .entry(repo.clone())
+                .or_default()
+                .insert(*n, status.clone());
         }
         Snapshot {
             moved: self.repos.moved.lock().unwrap().clone(),
             pushes,
             states,
             pulls: self.repos.states.created(),
+            issues: self.repos.states.2.lock().unwrap().clone(),
+            statuses: self.repos.statuses.lock().unwrap().clone(),
             user_tokens: self.oauth.tokens.lock().unwrap().clone(),
             comments: self.comments.posted.lock().unwrap().clone(),
             next_id: self.comments.next_id.load(Ordering::SeqCst),
@@ -158,6 +168,8 @@ impl Persist {
     /// Puts `s` in memory, in place of what memory holds.
     fn restore(&self, s: Snapshot) {
         self.repos.states.restore_created(s.pulls);
+        *self.repos.states.2.lock().unwrap() = s.issues;
+        *self.repos.statuses.lock().unwrap() = s.statuses;
         let mut made = self.repos.pushes.lock().unwrap();
         for ((repo, branch), commits) in made.iter_mut() {
             let kept = s.pushes.get(repo).and_then(|b| b.get(branch));

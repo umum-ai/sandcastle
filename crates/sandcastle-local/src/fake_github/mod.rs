@@ -92,13 +92,12 @@
 //!   without PRs, 404 for an unknown one, 422 for another `state`
 //! - `POST /_stand/repos/{owner}/{repo}/issues/{number}/close` closes an
 //!   issue or a PR (not merged), `…/reopen` reopens an issue or a closed,
-//!   unmerged PR, `POST /_stand/repos/{owner}/{repo}/pulls/{number}/merge`
-//!   merges an open PR (it becomes closed and merged); each answers
-//!   `{number, state}` (and `merged` for a PR); 404 for no such issue or PR
-//!   (an issue's number to `merge` too), 422 `{message}` for an impossible
-//!   change (reopening a merged PR, merging a closed one). The state is in
-//!   memory, as pushes are, and every route that shows a state shows the
-//!   current one: the issues and pulls reads, the pages, the deliveries
+//!   unmerged PR; each answers `{number, state}` (and `merged` for a PR);
+//!   404 for no such issue or PR, 422 `{message}` for an impossible change
+//!   (reopening a merged PR); `…/pulls/{number}/merge` merges an open PR,
+//!   see `merges`. The state is in memory, as pushes are, and every route
+//!   that shows a state shows the current one: the issues and pulls reads,
+//!   the pages, the deliveries
 //! - `POST /_stand/repos/{owner}/{repo}/default-branch` (form
 //!   `branch=<name>`, a branch directory of the repository) makes that
 //!   branch the repository's default branch → `{full_name, default_branch,
@@ -155,10 +154,10 @@
 //!   created) of [`ISSUE_REPO`] (a PR is an issue to the comments API, as
 //!   on GitHub) and their
 //!   comments, in memory: `GET /repos/{owner}/{repo}/issues/{number}` →
-//!   the issue `{number, title, state, html_url, user}`, or a PR the same
-//!   with `pull_request` (`url`, `html_url`, `merged_at`, set once merged),
-//!   as GitHub's issues API answers both (also for the PRs of `demo/web`);
-//!   404 for any other number; the pages, forms, comments, titles and
+//!   the issue `{id, node_id, number, title, body, state, html_url, user}`,
+//!   or a PR the same with `pull_request` (`url`, `html_url`, `merged_at`,
+//!   set once merged), as GitHub's issues API answers both (also for the
+//!   PRs of `demo/web`); 404 for any other number; the pages, forms, comments, titles and
 //!   deliveries of every repository served work as [`ISSUE_REPO`]'s, a
 //!   comment found by its repository and number, and a `[text](url)` of an
 //!   `http(s)` URL in a body is a link on the page;
@@ -266,7 +265,8 @@
 //!   GitHub's documentation names (`grants`), `metadata: read` every
 //!   token's; a read they do not cover is served, as to anyone, and
 //!   recorded so. An unrestricted token has the installation's
-//!   permissions (`contents`, `issues` and `pull_requests` write)
+//!   permissions (`contents`, `issues`, `pull_requests` and `statuses`
+//!   write)
 //! - `GET /_stand/tokens` → a page, or with `Accept: application/json`
 //!   `{tokens: [{id, issued_at, expires_at, scope, permissions,
 //!   repos_read, reads, writes, refused}], unknown, anonymous}`: each
@@ -288,6 +288,10 @@
 //!   `/_stand/tokens` shows each token's `installation` and `revoked`, and
 //!   whether it is armed (`revoke_next`)
 //! - a PR's test merge and the Git database's commits: see `git`
+//! - issues opened, edited and listed: see `issue_api`; pinned: see `pins`;
+//!   `GET /{owner}/{repo}/issues` is the page that lists them, the pinned
+//!   first
+//! - commit statuses, and a commit's page: see `statuses`
 //! - branches moved (GraphQL `updateRefs`, someone else's push) and the PRs
 //!   a move merges: see `refs`
 //!
@@ -302,11 +306,12 @@
 //! What the fake records lives in memory, and a restart forgets it, unless
 //! it keeps a state ([`Repos::with_state`]; `fake-github --state-dir` or
 //! `--state-bucket`): then everything a request or a delivery changes (the
-//! comments and deliveries, the PRs created, the issues' and PRs' states, the pushes, the
-//! moved default branches, the user and installation tokens with their
-//! requests and revocations, the armed revocation, the switches, the
-//! App's delivery log) is one record of a
-//! Store, and each change a transaction on it (`persist`).
+//! comments and deliveries, the PRs created, the issues opened and pinned,
+//! the issues' and PRs' states, the commit statuses, the pushes,
+//! the moved default branches, the user and installation tokens with their
+//! requests and revocations, the armed revocation, the switches, the App's
+//! delivery log) is one record of a Store, and each change a transaction on
+//! it (`persist`).
 //!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
 //!
@@ -345,14 +350,19 @@ mod deliveries;
 mod documents;
 mod git;
 mod grants;
+mod graphql;
 mod hook_log;
 mod hooks;
+mod issue_api;
 mod issue_page;
 mod issues;
+mod merges;
 mod oauth;
+mod opened;
 mod page;
 mod permissions;
 mod persist;
+mod pins;
 mod pull_events;
 mod pull_files;
 mod pulls;
@@ -363,6 +373,7 @@ mod revoke;
 mod routes;
 mod stand;
 mod states;
+mod statuses;
 mod tampered;
 mod tokens;
 mod writes;

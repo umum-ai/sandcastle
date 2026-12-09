@@ -1,4 +1,5 @@
-//! What the routes read of a request, and the 404 they answer.
+//! What the routes read of a request, a list's page, and the refusals they
+//! share.
 
 use std::collections::HashMap;
 
@@ -8,7 +9,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub(super) type Params = HashMap<String, String>;
 
@@ -23,6 +24,42 @@ pub(super) fn paging(params: &Params) -> (usize, usize) {
         given.filter(|n| *n > 0).unwrap_or(default)
     };
     (number_of("per_page", 30).min(100), number_of("page", 1))
+}
+
+/// `listed`, a list's page, with the `Link` header of its next and last
+/// pages while a next one exists, as GitHub does: `url` the list's up to its
+/// paging, `total` how many entries it has over all pages.
+pub(super) fn paged(
+    listed: &impl serde::Serialize,
+    url: &str,
+    (per_page, page): (usize, usize),
+    total: usize,
+) -> Response {
+    let mut response = Json(listed).into_response();
+    let last = total.div_ceil(per_page);
+    if page < last {
+        let link =
+            |n: usize, rel: &str| format!("<{url}per_page={per_page}&page={n}>; rel=\"{rel}\"");
+        let value = format!("{}, {}", link(page + 1, "next"), link(last, "last"));
+        let value = value.parse().expect("a header value");
+        response.headers_mut().insert(header::LINK, value);
+    }
+    response
+}
+
+/// A request's JSON, read as such whatever its `Content-Type`, as GitHub
+/// does; or its 400.
+pub(super) fn parsed(request: &[u8]) -> Result<Value, Response> {
+    serde_json::from_slice(request).map_err(|_| {
+        let message = json!({"message": "Problems parsing JSON"});
+        (StatusCode::BAD_REQUEST, Json(message)).into_response()
+    })
+}
+
+/// GitHub's 422 for a request it does not carry out.
+pub(super) fn invalid(error: &Value) -> Response {
+    let message = json!({"message": "Validation Failed", "errors": [error]});
+    (StatusCode::UNPROCESSABLE_ENTITY, Json(message)).into_response()
 }
 
 pub(super) fn not_found(message: &str) -> Response {

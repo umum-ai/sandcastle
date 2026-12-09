@@ -1,5 +1,5 @@
 //! The web pages of an issue and of a pull request, with their comments and
-//! a form that posts one.
+//! a form that posts one, and of a repository's issues.
 
 use std::{fmt::Write as _, sync::Arc};
 
@@ -15,11 +15,14 @@ use super::{
     escape,
     issues::{issue_title, page_path},
     page::{page, with_links},
-    request::{Params, RepoRef, base},
+    pull_files::served_head,
+    request::{Params, Repo, RepoRef, base},
+    statuses,
 };
 
 /// `GET /{owner}/{repo}/issues/{number}` and `…/pull/{number}`: the page of
-/// the issue or PR, its comments and a form to post one as a demo account.
+/// the issue (its body) or PR (its head and that commit's statuses), its
+/// comments and a form to post one as a demo account.
 pub(super) async fn issue_page(
     State(comments): State<Arc<Comments>>,
     UrlPath((owner, repo, number)): RepoRef,
@@ -78,17 +81,59 @@ pub(super) async fn issue_page(
         .states
         .current(&repo, number)
         .map_or("open", |s| if s.merged { "merged" } else { s.state() });
-    let head = comments
-        .states
-        .pull(&repo, number)
-        .map_or(String::new(), |p| {
+    let about = comments.states.pull(&repo, number).map_or_else(
+        || {
+            let body = comments.states.issue(&repo, number).map(|i| i.body);
+            let body = with_links(&body.unwrap_or_default());
+            format!("<p id=\"state\">{state}</p><pre id=\"body\">{body}</pre>")
+        },
+        |p| {
             let gone = if p.head_deleted { " (deleted)" } else { "" };
-            format!("<p id=\"pull\">head {}{gone}, {state}</p>", escape(p.head))
-        });
-    let body = format!(
-        "{switch}<p>{repo}#{number}</p>{head}<ol id=\"comments\">{shown}</ol><form method=\"post\"><label>As <select name=\"login\">{accounts}</select></label><br><textarea name=\"body\" rows=\"4\" cols=\"60\"></textarea><br><label>Created at <input name=\"created_at\" placeholder=\"now, or 2026-12-07T10:00:00Z\"></label><br><button>Comment</button></form>"
+            let repos = &comments.tokens.repos;
+            let statuses = served_head(repos, p).map_or_else(String::new, |(_, head)| {
+                statuses::html(repos, &repo, &head.sha)
+            });
+            let head = escape(p.head);
+            format!("<p id=\"pull\">head {head}{gone}, {state}</p>{statuses}")
+        },
     );
-    page(StatusCode::OK, &escape(title), &body)
+    let body = format!(
+        "{switch}<p>{repo}#{number}</p>{about}<ol id=\"comments\">{shown}</ol><form method=\"post\"><label>As <select name=\"login\">{accounts}</select></label><br><textarea name=\"body\" rows=\"4\" cols=\"60\"></textarea><br><label>Created at <input name=\"created_at\" placeholder=\"now, or 2026-12-07T10:00:00Z\"></label><br><button>Comment</button></form>"
+    );
+    page(StatusCode::OK, &escape(&title), &body)
+}
+
+/// `GET /{owner}/{repo}/issues`: the repository's issues, those pinned
+/// first, oldest pin first, then the others, newest first.
+pub(super) async fn issues_page(
+    State(comments): State<Arc<Comments>>,
+    UrlPath((owner, repo)): Repo,
+) -> Response {
+    let repo = format!("{owner}/{repo}");
+    if !comments.tokens.repos.by_name.contains_key(&repo) {
+        return page(
+            StatusCode::NOT_FOUND,
+            "Not Found",
+            "<p>No such repository.</p>",
+        );
+    }
+    let pinned = comments.states.pinned(&repo);
+    let mut issues = comments.states.issues(&repo);
+    let place = |n: u64| pinned.iter().position(|p| *p == n);
+    issues.sort_by_key(|i| place(i.number).unwrap_or(pinned.len()));
+    let items = issues.iter().fold(String::new(), |mut out, i| {
+        let (n, title) = (i.number, escape(&i.title));
+        let state = comments.states.current(&repo, n);
+        let state = state.map_or("open", |s| s.state());
+        let mark = place(n).map_or("", |_| " <b class=\"pinned\">pinned</b>");
+        let _ = write!(
+            out,
+            "<li><a href=\"/{repo}/issues/{n}\">#{n} {title}</a>{mark} {state}</li>"
+        );
+        out
+    });
+    let body = format!("<ul id=\"issues\">{items}</ul>");
+    page(StatusCode::OK, &format!("{repo} issues"), &body)
 }
 
 /// The page's form: a comment as the chosen demo account, created now or

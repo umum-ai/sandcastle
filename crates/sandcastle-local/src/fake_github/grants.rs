@@ -20,6 +20,8 @@ fn sets(method: &Method, parts: &[&str]) -> Sets {
     let get = [Method::GET, Method::HEAD].contains(method);
     match (get, method.as_str(), parts) {
         (true, _, [] | ["collaborators", _, "permission"]) => &[("metadata", "read")],
+        (true, _, ["commits", _, "status" | "statuses"]) => &[("statuses", "read")],
+        (false, "POST", ["statuses", _]) => &[("statuses", "write")],
         (
             true,
             _,
@@ -28,7 +30,8 @@ fn sets(method: &Method, parts: &[&str]) -> Sets {
         (true, _, ["pulls", _]) => &[("pull_requests", "read"), ("contents", "read")],
         (true, _, ["pulls"] | ["pulls", _, "files"]) => &[("pull_requests", "read")],
         (false, "POST", ["pulls"]) => &[("pull_requests", "write")],
-        (true, _, ["issues", _]) => &[("issues", "read")],
+        (true, _, ["issues"] | ["issues", _]) => &[("issues", "read")],
+        (false, "POST", ["issues"]) | (false, "PATCH", ["issues", _]) => &[("issues", "write")],
         (true, _, ["issues", _, "comments"]) => &[("issues", "read"), ("pull_requests", "read")],
         (false, "POST", ["issues", _, "comments"])
         | (false, "PATCH", ["issues", "comments", _]) => {
@@ -83,6 +86,13 @@ mod tests {
                 "/repos/o/r/issues/comments/9",
                 [false, true, false],
             ),
+            ("GET", "/repos/o/r/issues", [true, true, false]),
+            ("POST", "/repos/o/r/issues", [false, true, false]),
+            ("PATCH", "/repos/o/r/issues/3", [false, true, false]),
+            ("GET", "/repos/o/r/commits/abc", [true, false, true]),
+            ("GET", "/repos/o/r/commits/abc/status", [false; 3]),
+            ("GET", "/repos/o/r/commits/abc/statuses", [false; 3]),
+            ("POST", "/repos/o/r/statuses/abc", [false; 3]),
             ("POST", "/repos/o/r/git/commits", [false, false, true]),
             ("POST", "/repos/o/r/pulls", [false, false, false]),
             (
@@ -95,6 +105,16 @@ mod tests {
             let method = Method::from_bytes(method.as_bytes()).unwrap();
             let got = [&read, &reply, &write].map(|p| covers(p, &method, path));
             assert_eq!(got, expected, "{method} {path}");
+        }
+        let statuses = json!({"statuses": "write"});
+        for (method, path, expected) in [
+            (Method::GET, "/repos/o/r/commits/abc/status", true),
+            (Method::GET, "/repos/o/r/commits/abc/statuses", true),
+            (Method::POST, "/repos/o/r/statuses/abc", true),
+            (Method::GET, "/repos/o/r/commits/abc", false),
+            (Method::POST, "/repos/o/r/issues", false),
+        ] {
+            assert_eq!(covers(&statuses, &method, path), expected, "{path}");
         }
     }
 }
