@@ -13,8 +13,7 @@ use super::*;
 use tokio::task::JoinHandle;
 
 use applying::{
-    applied, applies, apply_by_comment, apply_start, nothing_applied, planned, rest_apply,
-    run_apply,
+    applies, apply_by_comment, apply_start, nothing_applied, planned, rest_apply, run_apply,
 };
 use planning::{APPROVER, NET_DNS};
 
