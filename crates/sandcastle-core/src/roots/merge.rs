@@ -129,8 +129,8 @@ impl Ops {
         // before the create (what lands between the two, the conditional
         // write below still keeps off the record)
         let now = read(&*self.store, basis)?.map(|(g, _)| g);
-        let live = self.snapshot(basis).await?;
-        let same = live
+        let snapshot = self.snapshot(basis).await?;
+        let same = snapshot
             .is_some_and(|(r, sha)| r.head == pr.head && r.base == pr.base && sha == parents[0]);
         if now != Some(generation) || !same {
             return Ok(Done::Nothing);

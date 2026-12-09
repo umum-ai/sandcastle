@@ -96,6 +96,17 @@ impl ManualClock {
             .await;
     }
 
+    /// Returns once a task sleeps on this clock for exactly `interval` from
+    /// now: a test sees a loop wait out its interval, not a timeout of a
+    /// call it makes meanwhile.
+    pub async fn until_sleeping_for(&self, interval: Duration) {
+        let mut sleepers = self.sleepers.subscribe();
+        let now = self.now();
+        let _ = sleepers
+            .wait_for(|all| all.iter().any(|s| s.end == now + interval))
+            .await;
+    }
+
     /// Runs `hook` in every later sleep between its registration and its
     /// first read of the time, in the sleeping task.
     ///

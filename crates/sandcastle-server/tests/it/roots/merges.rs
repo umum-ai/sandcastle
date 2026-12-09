@@ -4,7 +4,7 @@
 //! a mergeability not computed yet waited for without holding up the pass;
 //! an unmergeable PR answered so.
 
-use crate::common::roots_world::{Branch, PLATFORM, RootsWorld};
+use crate::common::roots_world::{Branch, INTERVAL, PLATFORM, RootsWorld};
 
 use super::*;
 
@@ -16,7 +16,7 @@ const APPROVER: usize = 2;
 /// A branch changing the root `dns`.
 const DNS: Branch = Branch {
     name: "change-dns",
-    derived: true,
+    base: "main",
     files: &[("roots/dns/main.tf", "# dns, changed\n")],
 };
 
@@ -175,4 +175,22 @@ async fn roots_unmergeable_answered() {
     assert!(!body.contains("Merge commit"), "{body}");
     w.pass().await;
     assert_eq!(w.created().await, [] as [Value; 0]);
+}
+
+/// `serve`'s background loop, waiting on the clock, runs a pass at once on
+/// an approval: the merge commit is made with no interval passed.
+#[tokio::test]
+async fn roots_approval_starts_a_pass_of_serve() {
+    let mut w = RootsWorld::new(&[APP], false).await;
+    let n = w.open(APP.name).await;
+    let ops = w.f.ops.clone();
+    let background = tokio::spawn(async move { ops.background().await });
+    // its first pass over: it waits out the config's interval
+    w.h.clock.until_sleeping_for(INTERVAL).await;
+    approve(&mut w, n).await;
+    // the clock never moves: only the pass the approval started makes it
+    while made_for(&w, n).await.is_empty() {
+        tokio::task::yield_now().await;
+    }
+    background.abort();
 }

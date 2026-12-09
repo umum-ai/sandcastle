@@ -72,7 +72,7 @@ impl Ops {
     /// moved base made void, `wrong_basis` for a comment on another issue
     /// or PR than the id's. Else the approval is recorded on the PR's record
     /// (again: the same answer, nothing new), its reply shows it, and the
-    /// background loop is woken to make its merge commit.
+    /// background loop runs a pass at once, which makes its merge commit.
     ///
     /// # Errors
     ///
@@ -140,7 +140,7 @@ impl Ops {
             });
             if put(&*self.store, &basis, &pr, generation)? {
                 self.roots_reply(&basis, &pr).await?;
-                self.approved.notify_waiters();
+                self.merge_due.notify_one();
                 return Ok(Some(answer(&pr, actor)));
             }
         }

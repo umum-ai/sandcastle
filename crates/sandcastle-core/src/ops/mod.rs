@@ -117,6 +117,10 @@ pub struct Ops {
     config: Mutex<Option<(u64, Current, Arc<Config>)>>,
     /// Told of each config approval: it wakes a waiting background loop.
     pub(crate) approved: tokio::sync::Notify,
+    /// Told of each root approval: the background loop runs a pass at once,
+    /// which makes its merge commit (one told during a pass runs another
+    /// after it: the notification is kept until the loop waits).
+    pub(crate) merge_due: tokio::sync::Notify,
     admitting: Admitting,
     launching: Launching,
     /// GitHub.s issue comments as the bot: `serve` reads permissions and
@@ -205,6 +209,7 @@ impl Ops {
             approvers: Vec::new(),
             config: Mutex::default(),
             approved: tokio::sync::Notify::new(),
+            merge_due: tokio::sync::Notify::new(),
             admitting: Admitting::default(),
             launching: Launching::default(),
             comments: None,

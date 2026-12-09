@@ -137,7 +137,7 @@ reconcile job's pass, every 5 minutes, is the reconciler there
 ([gcp](gcp.md#serve-and-the-scheduled-pass)). `serve` runs a pass at its start, then waits
 the current config's `limits.expiry_interval` (its default, 5m, while nothing
 is approved); a config's approval wakes a waiting loop, so the approved
-interval applies at once. A pass first reads the control repository's config
+interval applies at once, and a root approval ends the wait with a pass. A pass first reads the control repository's config
 ([below](#the-config)); a read that fails is reported on stderr and changes
 nothing. Then it redelivers the GitHub App's failed webhook deliveries
 ([app](app.md#failed-deliveries-and-their-redelivery)): it reads the App's

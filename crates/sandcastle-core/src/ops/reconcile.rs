@@ -74,7 +74,7 @@ impl Ops {
     /// its start and then every `limits.expiry_interval` of the current
     /// config on the clock (its default while nothing is approved; a
     /// config's approval ends a wait, and the next one is the approved
-    /// config's), each followed by the replies still owed posted
+    /// config's; a root approval ends it with a pass at once), each followed by the replies still owed posted
     /// ([`Ops::publish`]). Its log (stderr) gets the sweep's lines and the
     /// replies posted.
     pub async fn background(&self) {
@@ -88,8 +88,11 @@ impl Ops {
             loop {
                 let mut approved = pin!(self.approved.notified());
                 approved.as_mut().enable();
+                let mut due = pin!(self.merge_due.notified());
+                due.as_mut().enable();
                 tokio::select! {
                     () = self.clock.sleep(self.limits().expiry_interval) => break,
+                    () = due => break,
                     () = approved => {}
                 }
             }
