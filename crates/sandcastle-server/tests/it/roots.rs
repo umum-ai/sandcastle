@@ -22,7 +22,9 @@ use serde_json::{Value, json};
 mod approvals;
 mod config;
 mod fake;
+mod merges;
 mod pushes;
+mod refusals;
 mod stale;
 
 const REPO: &str = "demo/infra";
