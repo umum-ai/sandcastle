@@ -11,7 +11,7 @@ use sandcastle_core::{
     faults::Faults,
     staging::{ResultBlock, Status},
 };
-use sandcastle_gcp::credentials::Credentials;
+use sandcastle_gcp::{credentials::Credentials, read_state::PERMISSIONS_DEADLINE};
 use serde_json::{Value, json};
 
 use crate::gcp_world::{
@@ -265,5 +265,42 @@ async fn read_state_run_failure_gcp() {
     let failed = stand.finished().await.result.unwrap();
     failed_at_iac(&failed, FOUNDATION, "no answer");
     assert_eq!(ran(&stand, "destroy"), 0);
+    assert_eq!(stand.holding(DISTINCT), [] as [String; 0]);
+}
+
+/// No response at all to the permissions question, the connection held
+/// open: the step `iac` fails on the injected clock's deadline, naming the
+/// source, before any media read of it and any apply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_state_run_failure_gcp_unanswered() {
+    let stand = Stand::new(&reading(&[FOUNDATION])).await;
+    stand.share(FOUNDATION, DISTINCT);
+    let serve = stand.serve(Faults::default());
+    ready(&stand, &serve, NAME, json!({})).await;
+    let media = |stand: &Stand| {
+        let calls = stand.google.storage_calls();
+        let read = calls
+            .iter()
+            .filter(|c| c.bucket == SHARED && c.method == "MEDIA");
+        read.count()
+    };
+    let (applies, reads) = (ran(&stand, "apply"), media(&stand));
+    stand.google.hold_bucket(SHARED);
+    let agent = exchange(&serve.router, AGENT).await;
+    let body = json!({"name": "second", "overrides": {}});
+    let (status, handle) = rest(&serve.router, "POST", "/v1/stagings", &agent, body).await;
+    assert_eq!(status, 200, "{handle}");
+    let failed = loop {
+        tokio::select! {
+            biased;
+            ended = stand.finished() => break ended.result.unwrap(),
+            () = stand.clock.until_sleeping_within(PERMISSIONS_DEADLINE) => {
+                stand.clock.advance(Duration::from_secs(1));
+            }
+        }
+    };
+    let why = "no answer to this identity's permissions on gs://shared-states within 30s";
+    failed_at_iac(&failed, FOUNDATION, why);
+    assert_eq!((ran(&stand, "apply"), media(&stand)), (applies, reads));
     assert_eq!(stand.holding(DISTINCT), [] as [String; 0]);
 }

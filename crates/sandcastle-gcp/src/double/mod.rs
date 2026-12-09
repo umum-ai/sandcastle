@@ -100,6 +100,8 @@ struct Inner {
     grants: BTreeMap<(String, String), BTreeSet<String>>,
     /// The buckets whose `testIamPermissions` gets no answer (503).
     silent: BTreeSet<String>,
+    /// The buckets whose `testIamPermissions` is held: no response at all.
+    held: BTreeSet<String>,
 }
 
 type Shared = State<Arc<Google>>;

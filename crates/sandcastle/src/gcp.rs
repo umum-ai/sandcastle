@@ -216,6 +216,7 @@ impl World {
             written: vec![gcp.store_bucket.clone(), gcp.source_bucket.clone()],
             credentials: self.credentials.clone(),
             check,
+            clock: self.clock.clone(),
         }
     }
 

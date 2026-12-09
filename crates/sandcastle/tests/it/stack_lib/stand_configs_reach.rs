@@ -116,7 +116,7 @@ async fn stand_configs_reach_gcp() {
     google.put(bucket, &object, &bytes, None);
 
     let clock = Arc::new(ManualClock::new(Duration::from_hours(1)));
-    let credentials = Arc::new(Credentials::fixed("ya29.t", clock));
+    let credentials = Arc::new(Credentials::fixed("ya29.t", clock.clone()));
     let secrets = SecretManager {
         base: base.clone(),
         project: "fixmate-r0".into(),
@@ -134,6 +134,7 @@ async fn stand_configs_reach_gcp() {
         ],
         credentials,
         check: true,
+        clock,
     };
     let reached = Reached {
         secrets: &secrets,

@@ -11,12 +11,15 @@
 //! permissions on the bucket and refuses on any, or on no answer;
 //! `sandcastle import` reads with its operator's credentials, unchecked.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 use reqwest::{Method, StatusCode};
-use sandcastle_core::providers::{Result, SharedStates};
+use sandcastle_core::{
+    clock::Clock,
+    providers::{Result, SharedStates},
+};
 use serde::Deserialize;
 use url::form_urlencoded::byte_serialize;
 
@@ -32,6 +35,10 @@ pub const WRITES: [&str; 6] = [
     "storage.buckets.delete",
     "storage.buckets.setIamPolicy",
 ];
+
+/// How long a read waits on the injected clock for Google's answer to its
+/// `buckets.testIamPermissions`: past it, no answer.
+pub const PERMISSIONS_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The object of a `gcs` backend's state under `prefix`.
 pub const STATE_OBJECT: &str = "default.tfstate";
@@ -49,6 +56,8 @@ pub struct GcsStates {
     /// Whether a read first asks for this identity's write permissions on
     /// the bucket (the instance's runs; not `sandcastle import`).
     pub check: bool,
+    /// The clock [`PERMISSIONS_DEADLINE`] is read on.
+    pub clock: Arc<dyn Clock>,
 }
 
 /// A `TestIamPermissionsResponse`: the permissions the caller holds of
@@ -117,7 +126,15 @@ impl GcsStates {
             asked.join("&")
         );
         let unanswered = || format!("no answer to this identity's permissions on gs://{bucket}");
-        let (status, body) = self.get(&url).await.with_context(unanswered)?;
+        let (status, body) = tokio::select! {
+            biased;
+            answer = self.get(&url) => answer.with_context(unanswered)?,
+            () = self.clock.sleep(PERMISSIONS_DEADLINE) => bail!(
+                "{} within {}s",
+                unanswered(),
+                PERMISSIONS_DEADLINE.as_secs()
+            ),
+        };
         if !status.is_success() {
             bail!("{}: Cloud Storage answered {status}", unanswered());
         }

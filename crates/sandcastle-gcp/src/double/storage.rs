@@ -143,6 +143,16 @@ impl Google {
         self.state.lock().unwrap().silent.insert(bucket.into());
     }
 
+    /// Holds every `buckets.testIamPermissions` on `bucket`: the
+    /// connection stays open and no response comes.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn hold_bucket(&self, bucket: &str) {
+        self.state.lock().unwrap().held.insert(bucket.into());
+    }
+
     fn record(&self, method: &str, bucket: &str, object: &str, headers: &HeaderMap) {
         let caller = self.caller(headers).unwrap_or_default();
         self.state.lock().unwrap().calls.push(StorageCall {
@@ -366,6 +376,10 @@ async fn test_permissions(
     let Some(caller) = google.caller(&headers) else {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     };
+    let held = google.state.lock().unwrap().held.contains(&bucket);
+    if held {
+        return std::future::pending().await;
+    }
     let state = google.state.lock().unwrap();
     if state.silent.contains(&bucket) {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Backend Error");
