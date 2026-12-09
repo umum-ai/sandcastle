@@ -81,6 +81,7 @@ impl FakeGitHub {
             base_sha: tip.unwrap_or_default(),
             base,
             changed_files: self.changes(repo, &head.sha).len() as u64,
+            merged: false,
         }
     }
 

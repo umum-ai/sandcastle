@@ -40,6 +40,9 @@ pub struct PullRevision {
     /// How many files it changes (`changed_files`), which the list of its
     /// files may fall short of ([`PULL_FILES_LIMIT`]).
     pub changed_files: u64,
+    /// GitHub's `merged`: its base branch contains its head (merged on
+    /// GitHub, by whoever moved the base).
+    pub merged: bool,
 }
 
 /// The most files GitHub lists of a pull request (`GET
@@ -84,6 +87,21 @@ pub struct NewCommit<'a> {
     pub message: &'a str,
     pub tree: &'a str,
     pub parents: &'a [String],
+}
+
+/// How [`GitHub::advance_branch`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Advance {
+    /// The branch moved to the commit asked.
+    Advanced,
+    /// Refused: the branch is no longer at the commit named (someone moved
+    /// it); it stays where it is.
+    Moved,
+    /// Refused: the move is not a fast-forward; the branch stays.
+    NotFastForward,
+    /// Refused: the token may not write the repository's contents; the
+    /// branch stays.
+    Forbidden,
 }
 
 /// An issue or pull request, as [`GitHub::issue`] reads it.
@@ -192,6 +210,23 @@ pub trait GitHub: Send + Sync {
         _token: &str,
     ) -> Result<String> {
         anyhow::bail!("this GitHub creates no commit")
+    }
+    /// Moves the branch `branch` of `repo` from the commit `from` to `to`,
+    /// fast-forward only (GitHub's GraphQL `updateRefs`: one ref
+    /// `refs/heads/<branch>`, `beforeOid` `from`, `afterOid` `to`, `force:
+    /// false`), sent with `token` (a [`Self::write_token`]) alone: a token
+    /// GitHub refuses (401) is dropped, never sent again here. A refusal is
+    /// an [`Advance`], the branch left where it is; an error (the answer
+    /// lost too) says nothing of whether it moved.
+    async fn advance_branch(
+        &self,
+        _repo: &str,
+        _branch: &str,
+        _from: &str,
+        _to: &str,
+        _token: &str,
+    ) -> Result<Advance> {
+        anyhow::bail!("this GitHub moves no branch")
     }
     /// Whether this client may read every one of `repos`. A client acting as
     /// the App may; one holding a token minted for some repositories, only

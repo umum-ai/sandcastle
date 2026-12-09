@@ -94,6 +94,7 @@ impl GitHub for HttpGitHub {
             changed_files: value["changed_files"]
                 .as_u64()
                 .with_context(|| format!("GET {path}: a PR without changed_files"))?,
+            merged: value["merged"].as_bool().unwrap_or(false),
         }))
     }
 

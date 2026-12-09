@@ -11,6 +11,7 @@ use crate::{config::Output, staging::Outside};
 
 pub use documents::{DOCUMENT_LIMIT, Documents, NoDocuments};
 pub use github::{
+    Advance,
     GitCommit, GitHub, HookDeliveries, HookDelivery, HookPage, Issue, IssueComment, IssueComments,
     NewCommit, OpenPull, PULL_FILES_LIMIT, PullFile, PullHead, PullRevision, Refused, RepoTokens,
     TestMerge,
