@@ -74,7 +74,7 @@ async fn roots_push_selects() {
     let second = push(&h, 1, 2, &[("modules/shared/vpc.tf", Some("# v2\n"))]);
     assert_eq!(deliver(&h, &event("synchronize", 1, &second)).await, 202);
     selects(&h, 1, &second, &["network"]);
-    assert!(record(&h, 1).unwrap().void.is_empty());
+    assert_eq!(record(&h, 1).unwrap().void, Vec::<String>::new());
 }
 
 /// A late `opened` of the first head after the second's `synchronize`, and

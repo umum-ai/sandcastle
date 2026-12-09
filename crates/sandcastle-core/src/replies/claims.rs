@@ -7,7 +7,7 @@ use super::{put, read};
 /// The claim this process holds on the reply `id`, released when dropped
 /// (also mid-way, its future dropped): the record's holder is cleared if it
 /// is still this process.
-pub(crate) struct Claim<'a> {
+pub struct Claim<'a> {
     ops: &'a Ops,
     id: String,
 }

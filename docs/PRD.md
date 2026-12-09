@@ -740,7 +740,8 @@ repository's `repo` and the config file's `path` in it), `iac_releases`
 `https://github.com/opentofu/opentofu/releases/download`) and
 `terraform_releases` (Terraform's, by default
 `https://releases.hashicorp.com/terraform`); the config holds
-`version`, `iac`, `allow`, `limits`, `repos`, `env`, `stack` and `services`.
+`version`, `iac`, `allow`, `limits`, `repos`, `env`, `stack`, `services` and
+`roots`.
 On the `gcp` adapter `cloud` holds `adapter: gcp` and `gcp`: the project,
 the region and the names of what `bootstrap/gcp` created (the Store's and
 the state's buckets, the Artifact Registry repositories, the converge job,
@@ -788,7 +789,22 @@ could write (an overlap: on the local adapter a path inside the data
 directory, or a file or its directory whose mode lets the instance's
 account write; on `gcp` a bucket the settings name as written by runs),
 and a listed state that does not exist, read by a stack or not (52's
-architect). `roots` (§14) takes its side with its milestone.
+architect).
+
+`roots` (§14) lists the long-lived infrastructure roots, each a mapping:
+`name` (letters, digits, `-`, `_`; one root's only), `repo` (one of
+`repos`), `path` (its directory, relative to the repository's root),
+`include` (optional glob patterns of the paths that count as its code,
+counted from the repository's root and so possibly outside the directory,
+a shared module; `*` and `?` within a part, `**` any number of parts;
+none: the directory alone) and `depends_on` (optional, the roots it
+follows), e.g. `roots: [{name: network, repo: acme/infra, path:
+roots/network, include: ['modules/shared/**']}, {name: app, repo:
+acme/infra, path: roots/app, depends_on: [network]}]`. A malformed entry,
+a root in a repository `repos` does not list, a `depends_on` naming no
+root and a cycle of `depends_on` are problems of the config, reported by
+`validate`, in the pending config and by `approve-config`, which refuses
+it. The rest: [roots](roots.md).
 
 Only an approved config is in effect: `config/current` holds its id (the
 first 16 hex of SHA-256 over the file's bytes), the control repository's

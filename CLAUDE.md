@@ -26,6 +26,7 @@ gets its row in the change that brings it.
 | `docs/rest.md` | a change touches REST or an error code |
 | `docs/cli.md` | a change touches the CLI |
 | `docs/github.md` | a change touches commands by comment, their composition or binding |
+| `docs/roots.md` | a change touches long-lived roots: the config's `roots`, a pull request's selection, its record and approval id, its reply |
 | `docs/app.md` | a change touches the GitHub App: its credentials, webhook deliveries or replies |
 | `docs/gcp.md` | a change touches the Google Cloud adapter, its credentials, identities or settings, or `bootstrap/gcp` |
 | `docs/gcp-tests.md` | a change touches how the Google Cloud adapter is tested: its doubles of Google's APIs, the contract suite against a real project |

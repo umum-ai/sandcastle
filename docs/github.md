@@ -21,6 +21,12 @@ approver's commands run the core's operations as REST and the CLI do
 The App's side of it, the webhook that delivers the comments and the
 replies it publishes: [the App](app.md).
 
+A pull request has a second reply of Sandcastle's when it changes a
+long-lived root's paths: the roots its changed paths select, waiting for
+approval. It comes from the PR's `pull_request` deliveries, not from a
+comment, and a fork's PR selecting a root is refused `fork_pr` there too
+([roots](roots.md)).
+
 ## Pull request refs
 
 An explicit override `svc=#N`, `#` and a positive decimal number
@@ -64,7 +70,9 @@ A taken delivery is a command only when all of these hold, checked in this
 order; any other is ignored (answered 204), nothing recorded and no reply:
 
 1. its event (`X-GitHub-Event`) is `issue_comment` and its `action` is
-   `created`: an edit is never a command, whatever it now reads;
+   `created`: an edit is never a command, whatever it now reads (a
+   `pull_request` delivery selects a PR's roots instead:
+   [roots](roots.md#selection));
 2. its `sender` is the comment's author;
 3. the author is not of type `Bot` (Sandcastle's own replies included);
 4. the first word of the body's first line is `sandcastle` (leading

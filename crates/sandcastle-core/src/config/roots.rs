@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(r.select("o/r", &paths, false), ["net", "app"]);
         assert_eq!(r.select("o/r", &paths[..1], false), ["app"]);
         assert_eq!(r.select("o/r", &[], true), ["net", "app"]);
-        assert!(r.select("o/r", &[], false).is_empty());
+        assert_eq!(r.select("o/r", &[], false), Vec::<String>::new());
     }
 
     #[test]
@@ -320,7 +320,10 @@ mod tests {
         let fine = roots(
             "[{name: a, repo: o/r, path: a}, {name: b, repo: o/r, path: b, depends_on: [a]}]",
         );
-        assert!(super::problems(&fine, &["o/r".to_owned()]).is_empty());
+        assert_eq!(
+            super::problems(&fine, &["o/r".to_owned()]),
+            Vec::<String>::new()
+        );
         assert_eq!(super::problems(&roots("5"), &[]).len(), 1);
     }
 }

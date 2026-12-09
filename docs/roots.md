@@ -1,0 +1,130 @@
+# Long-lived roots
+
+Sandcastle's second job (PRD §14): it takes the place of Digger for an
+adopter's long-lived infrastructure roots. This document holds what is
+built: the config's `roots`, the selection of a pull request's roots from
+the paths it changes, the PR's record and its approval id, and the reply
+on the PR. No surface approves a root yet, nothing is planned or applied,
+and nothing merges: those are milestone 53's later parts
+([roadmap](roadmap.md)).
+
+## The config's roots
+
+`roots` of the config (PRD §12) is a list; each entry is a mapping:
+
+```yaml
+roots:
+  - {name: network, repo: acme/infra, path: roots/network,
+     include: ['modules/shared/**']}
+  - {name: app, repo: acme/infra, path: roots/app, depends_on: [network]}
+```
+
+- `name`: the root's name, of letters, digits, `-` and `_`, given to one
+  root only;
+- `repo`: `owner/name`, a repository of `repos`;
+- `path`: the root's directory, relative to the repository's root (no
+  empty part, no `.` or `..`);
+- `include` (optional): glob patterns of paths that count as the root's
+  code too, counted from the repository's root, so they may name paths
+  outside the directory (a shared module). A pattern matches a path part
+  by part: `*` any characters within a part, `?` one, `**` any number of
+  parts, none included (`modules/**` matches every file under `modules/`;
+  `modules/vpc` only that path). None: the directory alone;
+- `depends_on` (optional): the names of the roots it follows.
+
+Each of these is a problem of the config, judged where the config's other
+problems are (`Config::parse` in `sandcastle-core`): by `sandcastle
+validate`, in the pending config (`GET /v1/config`, `sandcastle config`)
+and by `approve-config`, which refuses a config with problems
+(`config_problems`):
+
+- a malformed entry, named by its place (``roots[3]: missing field
+  `path` ``), or `roots` that is no list; a malformed entry takes no part
+  in the checks below nor in selection;
+- a root in a repository `repos` does not list (`roots.<name>: repo <repo>
+  is not listed in repos`);
+- a `depends_on` naming no root (`roots.<name>.depends_on: <name> names no
+  root`);
+- a cycle of `depends_on`, named along it (`roots: depends_on makes a
+  cycle: a → b → a`).
+
+The roots are in `depends_on` order when each comes after every root it
+follows, and otherwise in the config's order.
+
+## Selection
+
+A `pull_request` delivery ([the App](app.md#pull-request-deliveries)) of
+action `opened` or `synchronize` selects the PR's roots
+(`roots/event.rs`), on the config in effect (`config/current`): a root that
+only a pending config lists selects nothing until an approver makes that
+config current; then the PR's next delivery (a push) selects it. Without
+a config approved, or for a repository with no root and a PR with no
+record, nothing happens (204).
+
+1. The PR's current head, base branch and count of changed files are read
+   from GitHub (`GET /repos/{repo}/pulls/{number}`), never from the
+   delivery's body. A delivery whose head (`pull_request.head.sha`) is not
+   that head is stale (a late `opened` of an earlier head, a redelivery of
+   an earlier `synchronize`) and changes nothing; so does one whose head
+   the PR's record has already (the same delivery twice).
+2. The PR's files are read (`GET /repos/{repo}/pulls/{number}/files`,
+   every page of 100), then the head again: when it moved meanwhile, the
+   files are read again at the new head, up to five times, so that the
+   head, the base and the paths recorded describe one revision. The base
+   branch's commit is read last (`GET /repos/{repo}/branches/{base}`).
+3. The changed paths are each file's `filename` and, for a renamed file,
+   its `previous_filename`: a file renamed out of a root's directory
+   selects it.
+4. A root of the PR's repository is selected when a changed path is under
+   its directory or matches one of its patterns. A root is never added for
+   following a selected one: a PR changing only an upstream root's paths
+   selects that root alone. When GitHub listed fewer files than the PR
+   changes (it lists at most 3,000), every root of the repository is
+   selected, and the reply says why.
+5. The selection is ordered by `depends_on`.
+
+A GitHub that cannot be read (or a head that moved on each of five reads)
+answers the delivery 502 `github_unavailable`, and a record written by
+another delivery meanwhile 500 `conflict`: GitHub logs the failure and the
+next reconciler pass redelivers it ([the App](app.md#failed-deliveries-and-their-redelivery)).
+
+## The PR's record and its approval id
+
+`root-prs/<owner>.<number>.<repo>` in the Store holds the PR's last
+selection: its basis (`owner/repo#N`), the head it is of, the base branch
+and that branch's commit, the roots in `depends_on` order, whether the
+list was cut, whether the head is a fork's, the approval id and the ids
+made void. It is written once a PR first selects a root, and then for
+each new head, conditionally on the generation read; a PR that never
+selected a root has none.
+
+The approval id is the first 16 hex of SHA-256 over the basis, the head
+and the base's commit: it is bound to them, and no other head or base has
+it. A PR that selects no root, or a fork's, has none. A new head makes the
+id void: the record keeps it among the void ids and holds the new head's
+selection and id. No surface approves it yet.
+
+A fork's PR (its head in another repository, or in none) that selects a
+root is refused `fork_pr`, as commands by comment on fork PRs are
+([github](github.md#which-comments-are-commands)): its record holds the
+selection and no id, its reply the refusal.
+
+## The reply on the PR
+
+A PR's roots have one reply comment, a record of `replies/` like a
+command's ([the App](app.md#replies-and-how-they-are-published)), of the
+surface `roots`, its key and marker `roots-<owner>.<number>.<repo>`. It is
+made with the PR's first selection and posted at once by `serve`; each
+later selection edits the same comment in place. Its body is computed from
+the PR's record, so a post or an edit GitHub refused stays owed and the
+next pass of `serve` or `sandcastle reconcile` publishes it from the
+record, with no new delivery and no originating comment. The reply never
+ends: it is owed whenever it does not show its body, and computed again
+from the record on each publication.
+
+It shows the head and, onto the base branch, the base's commit; the
+selected roots, numbered in `depends_on` order; and that they wait for an
+approver's approval under the id. The ids a push made void are shown
+struck through. A PR left selecting no root is told that no root is
+selected any more, with no id. A fork's PR that selects a root shows the
+refusal `fork_pr`. A PR that never selected a root gets no comment.

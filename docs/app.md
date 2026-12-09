@@ -1,9 +1,11 @@
 # The App
 
-GitHub's side of [commands by comment](github.md): the App's credentials
-and the tokens Sandcastle acts on GitHub with, the webhook that delivers
-the commands to `serve`, the redelivery of the deliveries that failed, and
-the replies Sandcastle publishes on their basis (PRD §6.5, §7.5).
+GitHub's side of [commands by comment](github.md) and of a pull request's
+[long-lived roots](roots.md): the App's credentials and the tokens
+Sandcastle acts on GitHub with, the webhook that delivers the commands and
+the pull requests' events to `serve`, the redelivery of the deliveries that
+failed, and the replies Sandcastle publishes on their basis (PRD §6.5,
+§7.5, §14).
 
 ## The webhook and its signature
 
@@ -16,6 +18,24 @@ signature, or an instance without a secret, is refused 401 `{"code":
 "unauthorized", "message": …}`, and nothing is recorded. The JSON is read
 only after that: the same payload with its whitespace changed is other bytes,
 and refused.
+
+## Pull request deliveries
+
+The App subscribes to `issue_comment` (commands by comment) and to
+`pull_request`. A `pull_request` delivery (`X-GitHub-Event: pull_request`)
+is signed, verified, logged by GitHub and redelivered as a comment's is;
+of its body Sandcastle reads only `action`, `number`, the head's SHA
+(`pull_request.head.sha`), `repository.full_name` and `sender`. The actions
+`opened` (a PR made) and `synchronize` (a push to its head) select the
+PR's roots ([roots](roots.md#selection)), answered 202 when a new
+selection was recorded and 204 when nothing changed (any other action, a
+stale or repeated head, no root concerned); a GitHub that cannot be read
+answers 502 `github_unavailable`, and the delivery is redelivered by a
+later pass. The selection reads the PR from GitHub as the App: `GET
+/repos/{owner}/{repo}/pulls/{N}` (its head, `base.ref`, `changed_files`),
+`GET …/pulls/{N}/files` (every page of 100: each `filename`, and a renamed
+file's `previous_filename`; GitHub lists at most 3,000 files, so a list
+shorter than `changed_files` is cut) and `GET …/branches/{base}`.
 
 ## The App's credentials
 
@@ -110,6 +130,12 @@ staging was admitted is answered `superseded`
 allocated.
 
 ## Replies and how they are published
+
+A pull request's roots have a reply of their own, one per PR, whose
+record is of the same kind and published by the same passes; its body is
+computed from the PR's record rather than from a seq, and it never ends
+([roots](roots.md#the-reply-on-the-pr)). What follows is said of a
+command's reply, and holds of it too where it names no command.
 
 A command is answered 202 once its record is written. Each comment gets at
 most one reply. The record, `replies/<comment id>` in the Store, is written

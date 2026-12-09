@@ -18,11 +18,14 @@
 //! published again by the next pass. A PR that never selected a root has
 //! no reply.
 
+use std::fmt::Write as _;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
     basis::Basis,
     ops::OpError,
+    providers::PULL_FILES_LIMIT,
     replies::yaml,
     store::{Store, StoreError},
 };
@@ -126,32 +129,31 @@ pub fn body(pr: &RootPr, repo: &str) -> String {
         }));
         return text;
     }
-    text += &format!(
-        "Head `{}` onto `{}` at `{}`.\n\n",
-        short(&pr.head),
-        pr.base,
-        short(&pr.base_sha)
-    );
+    let (head, base) = (short(&pr.head), short(&pr.base_sha));
+    let _ = writeln!(text, "Head `{head}` onto `{}` at `{base}`.\n", pr.base);
     if pr.roots.is_empty() {
         text += "No root is selected any more: this pull request changes no root's paths at its head.\n";
     } else {
         if pr.cut {
-            text += &format!(
-                "GitHub lists at most {} of a pull request's files, fewer than this one changes: every root of `{repo}` is selected.\n\n",
-                crate::providers::PULL_FILES_LIMIT
+            let _ = writeln!(
+                text,
+                "GitHub lists at most {PULL_FILES_LIMIT} of a pull request's files, fewer than this one changes: every root of `{repo}` is selected.\n"
             );
         }
         text += "Selected roots, in `depends_on` order:\n\n";
         for (i, root) in pr.roots.iter().enumerate() {
-            text += &format!("{}. `{root}`\n", i + 1);
+            let _ = writeln!(text, "{}. `{root}`", i + 1);
         }
         if let Some(id) = &pr.approval {
-            text += &format!("\nWaiting for an approver's approval under the id `{id}`.\n");
+            let _ = writeln!(
+                text,
+                "\nWaiting for an approver's approval under the id `{id}`."
+            );
         }
     }
     if !pr.void.is_empty() {
         let void: Vec<String> = pr.void.iter().map(|id| format!("~~`{id}`~~")).collect();
-        text += &format!("\nVoid, made so by a push: {}.\n", void.join(", "));
+        let _ = writeln!(text, "\nVoid, made so by a push: {}.", void.join(", "));
     }
     text
 }

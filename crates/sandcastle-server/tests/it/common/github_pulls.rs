@@ -84,7 +84,7 @@ impl FakeGitHub {
     /// [`FakeGitHub::moves`], if one is set.
     pub(super) fn files(&self, repo: &str, number: u64, head: &PullHead) -> Vec<PullFile> {
         let mut files = self.changes(repo, &head.sha);
-        files.truncate(PULL_FILES_LIMIT as usize);
+        files.truncate(usize::try_from(PULL_FILES_LIMIT).unwrap());
         let mut moves = self.moves.lock().unwrap();
         let at = moves.iter().position(|(r, n, _)| r == repo && *n == number);
         if let Some((_, _, sha)) = at.map(|at| moves.remove(at)) {
