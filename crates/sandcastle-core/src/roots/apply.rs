@@ -77,7 +77,7 @@ pub enum ApplyState {
 impl ApplyState {
     /// Its apply has no outcome yet: admitted, or begun.
     #[must_use]
-    pub fn unsettled(self) -> bool {
+    pub const fn unsettled(self) -> bool {
         matches!(self, Self::Pending | Self::Applying)
     }
 }

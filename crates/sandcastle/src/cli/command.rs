@@ -205,13 +205,7 @@ impl Command {
                 name,
                 basis,
                 request_id,
-            } => {
-                let mut call = Call::new(Method::DELETE, &["stagings", &name]).key(request_id);
-                if let Some(basis) = basis {
-                    call = call.query(&[("basis", basis)]);
-                }
-                rest(cx, &instance, call).await?
-            }
+            } => rest(cx, &instance, destroy(&name, basis, request_id)).await?,
             Self::Status { instance, name } => {
                 rest(cx, &instance, Call::new(Method::GET, &["stagings", &name])).await?
             }
@@ -248,18 +242,7 @@ impl Command {
                 let call = Call::new(Method::POST, &path).key(request_id);
                 rest(cx, &instance, call).await?
             }
-            Self::Roots { instance, pr } => {
-                let basis = sandcastle_core::basis::Basis::parse(&pr).map_err(|e| {
-                    said(format!(
-                        "{pr:?} is no pull request owner/repo#N: {}",
-                        e.message
-                    ))
-                })?;
-                let (owner, repo) = basis.repo.split_once('/').unwrap_or_default();
-                let number = basis.number.to_string();
-                let path = ["roots", owner, repo, number.as_str()];
-                rest(cx, &instance, Call::new(Method::GET, &path)).await?
-            }
+            Self::Roots { instance, pr } => roots(cx, &instance, &pr).await?,
             Self::Unlock {
                 instance,
                 name,
@@ -287,6 +270,29 @@ impl Command {
 /// `call` on the instance `instance` names: the answer.
 async fn rest(cx: &Context, instance: &Instance, call: Call) -> Res<serde_yaml::Value> {
     At::new(instance, cx)?.rest(cx, call).await
+}
+
+/// The call of `destroy`: the staging `name`, the basis named, if any.
+fn destroy(name: &str, basis: Option<String>, request_id: Option<String>) -> Call {
+    let call = Call::new(Method::DELETE, &["stagings", name]).key(request_id);
+    match basis {
+        Some(basis) => call.query(&[("basis", basis)]),
+        None => call,
+    }
+}
+
+/// `roots`: the roots of the pull request `pr`, `owner/repo#N`.
+async fn roots(cx: &Context, instance: &Instance, pr: &str) -> Res<serde_yaml::Value> {
+    let basis = sandcastle_core::basis::Basis::parse(pr).map_err(|e| {
+        said(format!(
+            "{pr:?} is no pull request owner/repo#N: {}",
+            e.message
+        ))
+    })?;
+    let (owner, repo) = basis.repo.split_once('/').unwrap_or_default();
+    let number = basis.number.to_string();
+    let path = ["roots", owner, repo, number.as_str()];
+    rest(cx, instance, Call::new(Method::GET, &path)).await
 }
 
 /// `login`: the browser flow, or the exchange of a GitHub token.

@@ -5,7 +5,7 @@
 
 use crate::common::{
     root_plans::FakePlans,
-    roots_world::{Branch, PLATFORM, RootsWorld},
+    roots_world::{Branch, RootsWorld},
 };
 
 use super::*;
