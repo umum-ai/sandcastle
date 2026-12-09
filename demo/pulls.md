@@ -25,7 +25,7 @@ printf %s "$SANDCASTLE_GITHUB_TOKEN" | "$cli" login --github-token
 id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }
 ready() { "$cli" wait "$1" || { "$acli" approve "$(id "$1")" && "$cli" wait "$1"; }; }   # ready <name>, approving a first wait
 pr_head() { curl -sS "$gh/repos/demo/hello/pulls/$1" | jq -r .head.sha; }   # pr_head <n>: the SHA of PR n's head, as the fake GitHub gives it
-push() { curl -sS -X POST "$gh/_stand/repos/demo/hello/pulls/3/push"; echo; }   # a new commit on #3's head
+push() { curl -sS -X POST "$gh/_stand/repos/demo/hello/pulls/3/push"; echo; }   # a new commit on #3's head; it also delivers `pull_request` `synchronize`, 204 (the stand has no roots)
 pinned() { grep -A2 '^  hello:$'; }   # hello's composition in a block: requested and sha
 page() { curl -sS "$("$cli" status "$1" | sed -n 's/^  hello: \(http.*\)/\1/p')"; }   # what the staging's hello answers
 seq_of() { "$cli" status "$1" | sed -n 's/^seq: //p'; }

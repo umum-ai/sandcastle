@@ -20,6 +20,7 @@ use sandcastle_core::{
 use serde_json::{Value, json};
 
 mod config;
+mod fake;
 mod pushes;
 
 const REPO: &str = "demo/infra";
