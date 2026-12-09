@@ -1,5 +1,5 @@
 //! The stand's revocation of installation tokens: one issued, by its id,
-//! and the next one minted with a scope, armed beforehand.
+//! and the next execution's token minted, armed beforehand.
 
 use serde_json::{Value, json};
 
@@ -47,7 +47,7 @@ async fn a_token_revoked_by_its_id_is_refused() {
     assert_eq!(token["refused"][0]["status"], 401, "{page:#}");
 }
 
-/// Armed, the next token minted with a scope is revoked as it is issued
+/// Armed, the next execution's token minted is revoked as it is issued
 /// (its first read refused 401), and the arming is spent; an unscoped mint
 /// in between (the App's own token) neither takes nor spends it.
 #[tokio::test]

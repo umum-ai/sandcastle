@@ -3,10 +3,11 @@
 Sandcastle's second job (PRD §14): it takes the place of Digger for an
 adopter's long-lived infrastructure roots. This document holds what is
 built: the config's `roots`, the selection of a pull request's roots from
-the paths it changes, the PR's record and its approval id, and the reply
-on the PR. No surface approves a root yet, nothing is planned or applied,
-and nothing merges: those are milestone 53's later parts
-([roadmap](roadmap.md)).
+the paths it changes, the PR's record and its approval id, an approver's
+approval of that id, the merge commit Sandcastle makes of the approved PR
+with its write token, and the reply on the PR. Nothing is planned or
+applied yet, and nothing merges: the plan, `apply` and the merge are the
+milestone's later parts ([roadmap](roadmap.md)).
 
 ## The config's roots
 
@@ -119,12 +120,90 @@ the base, and no other head or base has it; the number keeps a head the
 PR returns to (a force-push back to an earlier head on the same base) from
 getting an id a push made void. A PR that selects no root, or a fork's, has none. A new head makes the
 id void: the record keeps it among the void ids and holds the new head's
-selection and id. No surface approves it yet.
+selection and id; so does a base moved under an approved id, found by a
+pass ([below](#the-merge-commit)). The record also holds the approval of
+its current id once given: the id, the approver, when, and then the merge
+commit made or that the PR cannot be merged.
 
 A fork's PR (its head in another repository, or in none) that selects a
 root is refused `fork_pr`, as commands by comment on fork PRs are
 ([github](github.md#which-comments-are-commands)): its record holds the
 selection and no id, its reply the refusal.
+
+## Approval
+
+An approver ([trust](trust.md#approvers)) approves a PR's current id with
+the one verb of approvals: `sandcastle approve <id>` by comment on the PR
+([github](github.md#approvals-and-unlock-by-comment)), `POST
+/v1/approvals/{id}` over REST ([rest](rest.md)) and `sandcastle approve
+<id>` with the CLI ([cli](cli.md)). An id found among the PR records'
+current or void ids is a root approval; any other id goes on to the trust
+approval as before ([trust](trust.md#approvals)). MCP has no tool that
+approves: an agent asks a human.
+
+Refused, changing nothing (the code of each in REST's table):
+
+- `not_approver`: an account outside `SANDCASTLE_APPROVERS`, also one of
+  the config's `allow`;
+- `void_approval`: an id a push, or a moved base, made void;
+- `wrong_basis`: a comment on another issue or PR than the id's own;
+- `fork_pr`: a comment on a fork's PR, as every command there
+  ([github](github.md#which-comments-are-commands));
+- `roots_unsupported` (REST 501): an instance on Google Cloud, where roots
+  do not run yet; by comment in the command's own reply. The PR's record,
+  approval and roots reply stay as they were, and no pass makes anything
+  of it.
+
+Otherwise the approval is recorded on the PR's record (conditionally on
+the generation read; an approval already recorded answers the same again,
+nothing new), the PR's roots reply is edited to show it, and `serve`'s
+background loop is woken to make the merge commit. The answer names the
+id, the PR, the head, the base branch and its commit, the roots and the
+approver.
+
+## The write token
+
+The merge commit is the one thing Sandcastle writes to a repository's
+contents, with a token of its own: an installation token asking for
+`contents: write` alone, limited to the roots' repositories (those of the
+config's roots) on the PR's own installation, so a config whose roots
+span installations still gets one for the PR's. Only `serve` and
+`sandcastle reconcile` mint it, in their pass, and never keep it apart
+from their own client's tokens; an execution never holds it: its token is
+a read-only one limited to the config's repositories, and its client
+cannot mint ([the App](app.md#the-apps-credentials)).
+
+## The merge commit
+
+Each pass of `serve` or `sandcastle reconcile` takes every PR whose
+current id is approved and that has neither a merge commit nor an answer
+that it cannot be merged. It reads the PR on GitHub, then its base
+branch's commit:
+
+- a head other than the recorded one (a push whose delivery has not come
+  yet) makes nothing: its delivery makes the id void;
+- a base branch or commit other than the recorded one makes nothing under
+  the id: the PR's selection is taken again on the moved base, its changed
+  paths read again although its head is the recorded one, so the roots
+  selected follow those paths; the old id goes void, and a new id is made
+  only when roots remain selected. The reply shows that selection;
+- a mergeability GitHub has not computed yet (`mergeable` null), a test
+  merge without its commit, or a test merge commit whose parents are not
+  the recorded base commit and head (GitHub lags behind a move) is waited
+  for: nothing is made or reported, the pass goes on with the other PRs and
+  stagings, and a later pass takes the PR up again;
+- `mergeable: false`: the approval is recorded as unmergeable and the reply
+  says the PR cannot be merged onto its base; nothing is made;
+- else Sandcastle creates its own commit (`POST
+  /repos/{owner}/{repo}/git/commits`) of the test merge's tree, with the
+  base commit and the head as its parents, using the write token, and
+  records its SHA on the PR's record. Creating it moves no branch: the base
+  branch stays where it was and the commit is on no branch.
+
+A push delivered while the merge commit is pending voids the id: the
+pass's write of the record is conditional on the generation it read, so a
+commit made meanwhile under the old id is never recorded. Such a commit
+stays on no branch, where it changes nothing.
 
 ## The reply on the PR
 
@@ -146,7 +225,12 @@ posted, a later one edited in place.
 
 It shows the head and, onto the base branch, the base's commit; the
 selected roots, numbered in `depends_on` order; and that they wait for an
-approver's approval under the id. The ids a push made void are shown
-struck through. A PR left selecting no root is told that no root is
+approver's approval under the id. Once the id is approved it shows the
+approver and that Sandcastle makes the merge commit of the head onto the
+base; then the merge commit's SHA, that the base branch is not moved, and
+that the roots wait for their plan (nothing is planned yet); or, for an
+unmergeable PR, that it cannot be merged onto its base and nothing is
+planned. A mergeability not computed yet is never shown as a conflict.
+The ids a push or a moved base made void are shown struck through. A PR left selecting no root is told that no root is
 selected any more, with no id. A fork's PR that selects a root shows the
 refusal `fork_pr`. A PR that never selected a root gets no comment.

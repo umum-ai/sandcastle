@@ -59,7 +59,8 @@ pub(super) struct Tokens {
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Record {
     pub(super) issued: Vec<Issued>,
-    /// The next token minted with a scope is revoked as it is issued
+    /// The next execution's token minted (limited to repositories,
+    /// `contents: read` alone) is revoked as it is issued
     /// (`/_stand/tokens/revoke-next`).
     pub(super) revoke_next: bool,
     /// Requests refused for a token the fake does not know.
@@ -427,7 +428,7 @@ fn html(json: &Value) -> Response {
             .join(", ")
     };
     let armed = if json["revoke_next"] == true {
-        "armed: the next token minted with a scope is revoked as it is issued"
+        "armed: the next execution's token minted is revoked as it is issued"
     } else {
         "not armed"
     };

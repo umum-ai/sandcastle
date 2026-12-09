@@ -366,7 +366,7 @@ api '/stagings/walk/logs?seq=1' | jq -c '.events[] | select(.step == "migrate")'
 link="$(api /stagings/walk | jq -r .builds.hello.link)"; build="${link##*/}"; build="${build%%\?*}"
 gcloud builds describe "$build" --region "$SANDCASTLE_GCP_REGION" --project "$SANDCASTLE_GCP_PROJECT" --format='value(status,results.images[0].name,results.images[0].digest)'   # SUCCESS, <images>/build:<attempt>, the digest of builds.hello
 curl -sS -u "stand:$SANDCASTLE_GCP_GITHUB_CREDENTIAL" -H 'accept: application/json' "$SANDCASTLE_GCP_GITHUB_URL/_stand/tokens" \
-  | jq -c '.tokens[] | select(.scope) | {scope, repos_read}'               # one per execution: contents read on the config's repositories, read only those
+  | jq -c '.tokens[] | select(.scope.repositories and .scope.permissions == {"contents": "read"}) | {scope, repos_read}'   # one per execution: contents read on the config's repositories, read only those
 api /stagings/walk -X DELETE | jq -c .                                    # seq 2
 wait1 2 | jq -r .status                                                   # destroyed
 gcloud storage ls "gs://$SANDCASTLE_GCP_STATE_BUCKET/walk/"               # nothing: state and lock gone

@@ -261,6 +261,13 @@ command supersedes it as it does a converging seq (`wait` on it then answers
 
 ## Approvals
 
+`approve <id>` is one verb for two approvals. An id found among the ids
+of the pull requests' roots (a PR's current or void root approval id) is
+a root approval: it approves that PR's selected roots, its merge commit
+then made by a pass, never trust of a component
+([roots](roots.md#approval)). Any other id is a pending manifest's, the
+trust approval below; an id of neither is refused `unknown_approval`.
+
 An approval (over [REST](rest.md#calls), [the CLI](cli.md) and
 [by comment](github.md#approvals-and-unlock-by-comment), never MCP) records
 trust of every component of the manifest, each with its role, first, then

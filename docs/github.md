@@ -394,6 +394,14 @@ from an author in `allow` or among the approvers ([above](#which-comments-are-co
 every other rule holds: not a bot, write permission, a fork's PR answered
 `fork_pr`, nothing run.
 
+`sandcastle approve <id>` of a PR's root approval id approves that PR's
+roots ([roots](roots.md#approval)) and is taken only on that PR: on an
+issue or another PR it is refused `wrong_basis`, of a void id
+`void_approval`, on an instance on Google Cloud `roots_unsupported`, each
+in the command's reply, changing nothing. The reply shows the answer
+`{id, basis, head, base, base_sha, roots, by}`; the PR's roots reply shows
+the approval, and later its merge commit.
+
 The comment's id is claimed before anything runs: its reply record is
 written first (`replies/<comment id>`, the command beside it), then the
 operation runs, then its answer is recorded and posted. The same delivery
@@ -409,3 +417,27 @@ config`, `get` or `sandcastle status <name>`) and that it can be repeated
 by a new comment.
 
 On the stand: [demo/comments.md](../demo/comments.md#approvals-by-comment-on-the-stand).
+
+## What Sandcastle reads and writes
+
+Every request under `/repos/{owner}/{repo}/` carries an installation token
+asking only for what its use needs ([the App](app.md#the-apps-credentials)),
+so the App's wider grant widens none of them:
+
+- reads, with the read token (`contents`, `issues` and `pull_requests`
+  read): the repository, a branch, a commit, a tarball of a commit, a pull
+  request (with its `mergeable`, `merge_commit_sha` and head and base), its
+  changed files, the open pull requests, an issue, an issue's or PR's
+  comments, a collaborator's permission, and a commit of the Git database
+  (`GET …/git/commits/{sha}`: its tree and parents);
+- the bot's replies, with the reply token (`issues: write`): posting a
+  comment on an issue or PR and editing its own;
+- the merge commit of a PR's approved roots, with the write token
+  (`contents: write`, limited to the roots' repositories on the PR's
+  installation; `serve` and `sandcastle reconcile` only): `POST
+  …/git/commits` of the test merge's tree with two parents, which moves no
+  ref ([roots](roots.md#the-merge-commit));
+- an execution's reads, with its own token (`contents: read`, limited to
+  the config's repositories).
+
+Sandcastle moves no branch and merges nothing yet.

@@ -1,5 +1,5 @@
 //! The stand's revocation of installation tokens: one issued, by its id, or
-//! the next one minted with a scope, as it is issued.
+//! the next execution's token minted, as it is issued.
 
 use std::sync::Arc;
 
@@ -29,10 +29,10 @@ pub(super) async fn revoke(
     Json(json!({"id": id, "revoked": true})).into_response()
 }
 
-/// `POST /_stand/tokens/revoke-next`: arms the revocation of the next token
-/// minted with a scope (an execution's), as it is issued; a token minted
-/// without one (the App's own) neither takes nor disarms it → `{revoke_next:
-/// true}`.
+/// `POST /_stand/tokens/revoke-next`: arms the revocation of the next
+/// execution's token minted (limited to repositories, `contents: read`
+/// alone), as it is issued; any other token (one of the App's own uses)
+/// neither takes nor disarms it → `{revoke_next: true}`.
 pub(super) async fn revoke_next(State(tokens): State<Arc<Tokens>>) -> Response {
     tokens.record.lock().unwrap().revoke_next = true;
     Json(json!({"revoke_next": true})).into_response()

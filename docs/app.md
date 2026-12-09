@@ -59,15 +59,36 @@ repository's installation, minting a token, the delivery log
   (`GET /repos/{owner}/{repo}/installation`, with the JWT) and kept for the
   life of the process; a 404 there is refused as "the GitHub App is not
   installed there";
-- a token is minted for the installation (`POST
-  /app/installations/{id}/access_tokens`, with the JWT) and kept with its
-  `expires_at`; a request that finds less than five minutes of it left on
+- a token is minted for the installation and the request's use (`POST
+  /app/installations/{id}/access_tokens`, with the JWT and a body asking
+  for that use's permissions, below) and kept with its `expires_at`, by
+  installation and what it may do, so a read, a reply and a commit on one
+  installation never share a token; a request that finds less than five
+  minutes of it left on
   the instance's clock mints a new one first, so a token in use never
   expires and its successor is issued before it does (GitHub's live an
   hour);
 - a request answered 401 (GitHub revoked or forgot the token) drops that
   token, mints a new one and is sent once more; a second 401 is the
   request's answer.
+
+Each token asks only for what its use needs, the App's own grant being
+wider than any one use ([what Sandcastle reads and
+writes](github.md#what-sandcastle-reads-and-writes)):
+
+| Use | Permissions asked | Repositories | Minted by |
+|---|---|---|---|
+| reads (resolving refs, a PR and its files, comments, permissions, tarballs, a test merge and its commit) | `contents`, `issues`, `pull_requests`: read | the installation's | `serve`, `sandcastle reconcile`, `converge` on the local adapter |
+| the bot's replies (post, edit) | `issues: write` (GitHub takes it for a PR's comments too) | the installation's | `serve`, `sandcastle reconcile` |
+| the write token: a PR's merge commit ([roots](roots.md#the-write-token)) | `contents: write` alone | the roots' repositories on the PR's installation | `serve`, `sandcastle reconcile` only, in their pass |
+| an execution's reads (below) | `contents: read` | the config's repositories | the process that launches the execution, or the execution as the App |
+
+`metadata: read`, which GitHub gives every installation token, is not
+asked. The write token is never given to an execution: an execution's
+client either holds the App's key for its reads alone (the local adapter)
+or holds no key, and refuses to create a commit without one, so it never
+mints the write token; its environment and arguments carry no token of
+`serve`'s.
 
 An execution that may not act as the App (on Google Cloud its identity
 may not read the key, PRD §11.3) reads GitHub with a token of its own,
