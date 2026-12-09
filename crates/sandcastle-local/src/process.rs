@@ -12,6 +12,9 @@ pub struct SystemLauncher;
 
 fn command(cmd: &Cmd) -> Command {
     let mut command = Command::new(&cmd.program);
+    for name in &cmd.unset {
+        command.env_remove(name);
+    }
     command.args(&cmd.args).envs(&cmd.env).stdin(Stdio::null());
     if let Some(dir) = &cmd.dir {
         command.current_dir(dir);

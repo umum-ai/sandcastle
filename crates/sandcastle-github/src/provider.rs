@@ -297,6 +297,14 @@ impl GitHub for HttpGitHub {
         self.mint_write(repo, writable).await
     }
 
+    async fn run_token(&self, repo: &str) -> anyhow::Result<String> {
+        let Some(installations) = &self.installations else {
+            anyhow::bail!("only a client acting as the GitHub App mints a root run's token");
+        };
+        let repos = [repo.to_owned()];
+        installations.scoped(&self.client, &self.base, &repos).await
+    }
+
     async fn create_commit(
         &self,
         repo: &str,

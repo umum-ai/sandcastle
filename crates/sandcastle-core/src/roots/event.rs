@@ -124,6 +124,10 @@ impl Ops {
             )
             .collect();
         let roots = config.roots.select(&basis.repo, &paths, cut);
+        let defined = (roots.iter())
+            .filter_map(|name| config.roots.all().iter().find(|r| &r.name == name))
+            .cloned()
+            .collect();
         let shown = format!("{}#{}", basis.repo, basis.number);
         // a number of its own, so that a head the PR returns to gets an id
         // none of its void ones is
@@ -141,6 +145,7 @@ impl Ops {
             base_sha,
             selection,
             roots,
+            defined,
             cut,
             fork: revision.fork,
             approval,

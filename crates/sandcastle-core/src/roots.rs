@@ -28,23 +28,26 @@
 //! commit of Sandcastle's own with those parents, created with the write
 //! token; no branch moves. Nothing is planned yet. A PR that never selected a root has no reply.
 
-use std::fmt::Write as _;
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
     basis::Basis,
-    ops::OpError,
-    providers::PULL_FILES_LIMIT,
-    replies::{self, Reply, yaml},
+    config::Root,
+    replies::{self, Reply},
     store::{Store, StoreError},
 };
 
 mod approve;
 mod event;
 mod merge;
+mod plan;
+mod reply;
+mod run;
 
 pub use approve::RootsApproved;
+pub use plan::RootRun;
+pub use reply::{COMMENT_LIMIT, body};
+pub use run::{PLAN_SETS, PLANS, PlanSet, ROOT_RUNS, RootPlan, RunRecord, Waiting, run_read};
 
 pub const ROOT_PRS: &str = "root-prs/";
 
@@ -80,6 +83,9 @@ pub struct RootPr {
     pub selection: u64,
     /// The roots selected, in `depends_on` order.
     pub roots: Vec<String>,
+    /// Their definitions as the config in effect gave them at this
+    /// selection: an approval plans these, whatever a later config says.
+    pub defined: Vec<Root>,
     /// GitHub listed fewer files than the PR changes: every root of the
     /// repository is selected.
     pub cut: bool,
@@ -113,6 +119,9 @@ pub struct RootApproval {
     /// GitHub reported the head cannot be merged onto the base: nothing is
     /// made.
     pub unmergeable: bool,
+    /// The plan set its root run saved on the merge commit, published while
+    /// this approval and merge commit were the PR's current ones.
+    pub plan: Option<PlanSet>,
 }
 
 /// The approval id of `basis` at `head` onto the base commit `base_sha`.
@@ -123,7 +132,13 @@ pub struct RootApproval {
 #[must_use]
 pub fn approval_id(basis: &str, head: &str, base_sha: &str, selection: u64) -> String {
     let text = format!("root-approval\n{basis}\n{head}\n{base_sha}\n{selection}\n");
-    crate::assets::sha256(text.as_bytes())[..16].to_owned()
+    hex16(&text)
+}
+
+/// The first 16 hex of SHA-256 over `text`.
+pub(crate) fn hex16(text: &str) -> String {
+    let digest = crate::assets::sha256(text.as_bytes());
+    digest.trim_start_matches("sha256:")[..16].to_owned()
 }
 
 /// The PR's record and its generation; `None` when it has none.
@@ -237,83 +252,4 @@ pub(crate) fn owe_replies(store: &dyn Store, now: &str) -> Result<(), StoreError
         }
     }
     Ok(())
-}
-
-/// The reply's body for the PR's record: the roots in `depends_on` order
-/// waiting for approval under the id, the void ids; a fork's refusal; or,
-/// once no root is selected any more, that, with no id.
-#[must_use]
-pub fn body(pr: &RootPr, repo: &str) -> String {
-    let short = |sha: &str| sha.chars().take(12).collect::<String>();
-    let mut text = String::from("**Sandcastle: long-lived roots**\n\n");
-    if pr.fork && !pr.roots.is_empty() {
-        text += &yaml::<()>(Err(OpError {
-            code: "fork_pr".into(),
-            message: format!(
-                "{} is a pull request from a fork: its roots are not planned",
-                pr.basis
-            ),
-        }));
-        return text;
-    }
-    let (head, base) = (short(&pr.head), short(&pr.base_sha));
-    let _ = writeln!(text, "Head `{head}` onto `{}` at `{base}`.\n", pr.base);
-    if pr.roots.is_empty() {
-        text += "No root is selected any more: this pull request changes no root's paths at its head.\n";
-    } else {
-        if pr.cut {
-            let _ = writeln!(
-                text,
-                "GitHub lists at most {PULL_FILES_LIMIT} of a pull request's files, fewer than this one changes: every root of `{repo}` is selected.\n"
-            );
-        }
-        text += "Selected roots, in `depends_on` order:\n\n";
-        for (i, root) in pr.roots.iter().enumerate() {
-            let _ = writeln!(text, "{}. `{root}`", i + 1);
-        }
-        approval_text(&mut text, pr);
-    }
-    if !pr.void.is_empty() {
-        let void: Vec<String> = pr.void.iter().map(|id| format!("~~`{id}`~~")).collect();
-        let _ = writeln!(
-            text,
-            "\nVoid, made so by a push or a moved base: {}.",
-            void.join(", ")
-        );
-    }
-    text
-}
-
-/// The part of the reply that says where the PR's approval id stands:
-/// waiting for an approver; approved, its merge commit to be made; made,
-/// the roots waiting for their plan; or the PR unmergeable.
-fn approval_text(text: &mut String, pr: &RootPr) {
-    let Some(id) = &pr.approval else { return };
-    let base = format!("`{}` at `{}`", pr.base, pr.base_sha);
-    let _ = match &pr.approved {
-        None => writeln!(
-            text,
-            "\nWaiting for an approver's approval under the id `{id}`."
-        ),
-        Some(a) if a.unmergeable => writeln!(
-            text,
-            "\nApproved by `{}` under the id `{id}`, but this pull request cannot be merged onto {base}: \
-             GitHub reports a conflict. Nothing is planned: a push that resolves it asks for a new approval.",
-            a.by
-        ),
-        Some(a) => match &a.merge {
-            None => writeln!(
-                text,
-                "\nApproved by `{}` under the id `{id}`: Sandcastle makes the merge commit of the head \
-                 `{}` onto {base}.",
-                a.by, pr.head
-            ),
-            Some(merge) => writeln!(
-                text,
-                "\nApproved by `{}` under the id `{id}`. Merge commit `{merge}` of the head `{}` onto \
-                 {base}; the base branch is not moved.\n\nThe roots wait for their plan: nothing is planned yet.",
-                a.by, pr.head
-            ),
-        },
-    };
 }

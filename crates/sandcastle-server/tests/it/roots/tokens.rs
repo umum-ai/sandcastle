@@ -63,7 +63,7 @@ async fn merged() -> (RootsWorld, u64, Value) {
 
 /// A `Launcher` that records what it is asked to start, and starts nothing.
 #[derive(Default)]
-struct Recording(Mutex<Vec<Cmd>>);
+pub(super) struct Recording(pub(super) Mutex<Vec<Cmd>>);
 
 #[async_trait::async_trait]
 impl Launcher for Recording {
@@ -152,6 +152,8 @@ async fn tokens_restricted_to_their_use() {
         json!({"contents": "read", "issues": "read", "pull_requests": "read"}),
         json!({"issues": "write"}),
         json!({"contents": "write"}),
+        // a root run's: the PR's repository alone
+        json!({"contents": "read"}),
     ]
     .into();
     for token in &tokens {

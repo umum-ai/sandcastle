@@ -10,6 +10,8 @@ use async_trait::async_trait;
 use sandcastle_core::providers::{Executor, Launch};
 use tokio::sync::{Notify, oneshot};
 
+use super::root_plans::RootStart;
+
 /// A start to hold (name, seq) and the channel that releases it: `Ok` lets
 /// it succeed, `Err` makes it fail with that message.
 pub type Hold = ((String, u64), oneshot::Receiver<Result<(), String>>);
@@ -48,6 +50,9 @@ pub struct FakeExecutor {
     pub alive_held: Notify,
     /// Ids whose next liveness check cannot tell (fails), once each.
     pub alive_fails: Mutex<BTreeSet<String>>,
+    /// Each root run started: its approval, launch key and token, and the
+    /// id it was given (`root-<n>`).
+    pub roots: Mutex<Vec<RootStart>>,
 }
 
 impl FakeExecutor {
@@ -143,6 +148,20 @@ impl Executor for FakeExecutor {
                 anyhow::bail!(message);
             }
         }
+        Ok(id)
+    }
+
+    async fn start_root(&self, run: &str, key: &str, token: &str) -> anyhow::Result<String> {
+        let mut roots = self.roots.lock().unwrap();
+        let id = format!("root-{}", roots.len() + 1);
+        roots.push(RootStart {
+            run: run.into(),
+            key: key.into(),
+            token: token.into(),
+            id: id.clone(),
+        });
+        drop(roots);
+        self.alive.lock().unwrap().insert(id.clone());
         Ok(id)
     }
 

@@ -109,6 +109,8 @@ pub struct OnFake {
     /// The fake's router, for the test's own reads and writes.
     pub fake: Router,
     pub github: Arc<HttpGitHub>,
+    /// The fake's base URL, as `serve` reaches it.
+    pub base: String,
     pub ops: Arc<Ops>,
     /// `serve`'s router (also served on its listener).
     pub router: Router,
@@ -195,6 +197,7 @@ impl OnFake {
         Self {
             fake,
             github,
+            base,
             ops,
             router,
             answers,

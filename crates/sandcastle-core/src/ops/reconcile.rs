@@ -184,6 +184,9 @@ impl Ops {
         if let Err(e) = Box::pin(self.merge_commits(&mut done)).await {
             fail("the roots' merge commits", &e, op_on_store(&e));
         }
+        if let Err(e) = Box::pin(self.root_runs(&mut done)).await {
+            fail("the root runs", &e, op_on_store(&e));
+        }
         let mut swept = Vec::new();
         let limits = &self.limits();
         let sweeper = sweep::Sweeper {

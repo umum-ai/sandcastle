@@ -33,6 +33,11 @@ pub mod releases;
     dead_code,
     reason = "the CLI's tests, which include this file, use only part of it"
 )]
+pub mod root_plans;
+#[allow(
+    dead_code,
+    reason = "the CLI's tests, which include this file, use only part of it"
+)]
 pub mod roots_world;
 pub mod router;
 

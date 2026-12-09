@@ -137,6 +137,7 @@ impl Ops {
                 at: rfc3339(self.clock.now()),
                 merge: None,
                 unmergeable: false,
+                plan: None,
             });
             if put(&*self.store, &basis, &pr, generation)? {
                 self.roots_reply(&basis, &pr).await?;

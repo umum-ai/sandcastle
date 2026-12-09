@@ -12,6 +12,9 @@ pub struct Cmd {
     pub args: Vec<String>,
     /// Added to the environment the process inherits.
     pub env: BTreeMap<String, String>,
+    /// Removed from the environment the process inherits, before `env` is
+    /// added.
+    pub unset: Vec<String>,
     pub dir: Option<PathBuf>,
 }
 

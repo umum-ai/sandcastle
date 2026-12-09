@@ -122,6 +122,19 @@ enum Command {
         #[arg(long)]
         launch: String,
     },
+    /// Run the root run of a PR's approval (started by a pass): plan its
+    /// roots on its merge commit with the token of `SANDCASTLE_GITHUB_TOKEN`
+    /// alone, save the plan set, and exit.
+    RootRun {
+        #[arg(long)]
+        settings: PathBuf,
+        /// The approval id.
+        #[arg(long)]
+        run: String,
+        /// The key it was launched with, as `converge`'s.
+        #[arg(long)]
+        launch: String,
+    },
     /// Serve a fake GitHub from `<repos>/<owner>/<repo>/<branch>/` (local stack
     /// only), with the user authorization of a GitHub App when given its
     /// client id and the file of its client secret (read at the start), and
@@ -231,6 +244,11 @@ async fn main() -> anyhow::Result<()> {
             seq,
             launch,
         } => return converge(&settings, &name, seq, launch).await,
+        Command::RootRun {
+            settings,
+            run,
+            launch,
+        } => return sandcastle::local::root_run::run(&settings, &run, launch).await,
         Command::FakeGithub(args) => {
             let listen = args.listen;
             (fake_github(*args)?, listen)

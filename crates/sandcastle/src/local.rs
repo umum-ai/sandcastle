@@ -6,6 +6,7 @@
 //! adapter's arrangement: one identity, one secret area for all three).
 
 pub mod import;
+pub mod root_run;
 
 use std::{
     path::{Path, PathBuf},
@@ -77,6 +78,30 @@ impl Local {
     /// lacks the App's id (`github-app-id`) or key (`github-app-key`): the
     /// error names which.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
+        Self::load_with(path, |settings, data| {
+            Ok(Arc::new(app_github(settings, data)?))
+        })
+    }
+
+    /// The instance settings of `path`, and GitHub with `token` alone,
+    /// reading the repository `repo` only: a root run's, which reads nothing
+    /// of the secret area (the App's key above all).
+    ///
+    /// # Errors
+    ///
+    /// When the settings cannot be read or are invalid.
+    pub fn load_reading(path: &Path, token: &str, repo: &str) -> anyhow::Result<Self> {
+        Self::load_with(path, |settings, _| {
+            let github = HttpGitHub::new(&settings.github.url);
+            let token = Some(token.to_owned());
+            Ok(Arc::new(github.with_token(token, vec![repo.to_owned()])))
+        })
+    }
+
+    fn load_with(
+        path: &Path,
+        github: impl FnOnce(&Settings, &Path) -> anyhow::Result<Arc<HttpGitHub>>,
+    ) -> anyhow::Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         // refused, naming the file, before anything of the data directory is opened
@@ -91,7 +116,7 @@ impl Local {
                 .map(|f| dir.join(f).display().to_string());
         }
         let data = PathBuf::from(&settings.local().with_context(named)?.data);
-        let http = Arc::new(app_github(&settings, &data)?);
+        let http = github(&settings, &data)?;
         Ok(Self {
             store: Arc::new(FsStore::open(&data.join("store"))?),
             github: http.clone(),

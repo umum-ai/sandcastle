@@ -24,6 +24,8 @@ mod config;
 mod fake;
 mod merges;
 mod moves;
+mod plan;
+mod planning;
 mod pushes;
 mod refusals;
 mod stale;

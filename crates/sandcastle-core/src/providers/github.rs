@@ -172,6 +172,12 @@ pub trait GitHub: Send + Sync {
     async fn write_token(&self, _repo: &str, _writable: &[String]) -> Result<String> {
         anyhow::bail!("this GitHub mints no write token")
     }
+    /// The token of a root run of a PR of `repo`: an installation token of
+    /// `repo`'s installation that reads the contents of `repo` alone. Only
+    /// a client acting as the App mints one.
+    async fn run_token(&self, _repo: &str) -> Result<String> {
+        anyhow::bail!("this GitHub mints no token of a root run")
+    }
     /// Creates `commit` in `repo` (GitHub's `POST /repos/{repo}/git/commits`),
     /// which moves no ref: its SHA. It is sent with `token` (a
     /// [`Self::write_token`]) and no other: a token GitHub refuses is

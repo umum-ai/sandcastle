@@ -65,6 +65,13 @@ pub trait Executor: Send + Sync {
     /// execution it launched, alive or dead, also one its launcher died
     /// before recording; else whether the launch began.
     async fn launched(&self, key: &str) -> Result<Launch>;
+    /// Launches the root run of the approval `run` with the launch key
+    /// `key` (PRD §14): an execution given `token`, which reads the
+    /// contents of the PR's repository alone, and none of Sandcastle's own
+    /// secrets; returns its id once it is launched.
+    async fn start_root(&self, _run: &str, _key: &str, _token: &str) -> Result<String> {
+        anyhow::bail!("this executor runs no root")
+    }
 }
 
 /// What became of a launch, by its key ([`Executor::launched`]).
@@ -439,6 +446,30 @@ pub trait IacRunner: Send + Sync {
     async fn version(&self, binary: &str) -> Result<String>;
     /// Removes the staging's state.
     async fn remove_state(&self, name: &str) -> Result<()>;
+    /// Plans a long-lived root (PRD §14): `init`, then `plan` saved to
+    /// `request.out`, in the root's own directory with the backend its own
+    /// code declares, nothing overriding it; returns the run's output (a
+    /// failure a [`crate::process::ToolFailed`] carrying it).
+    async fn plan(&self, _request: &PlanRequest) -> Result<Logged<()>> {
+        anyhow::bail!("this runner plans no root")
+    }
+}
+
+/// The plan of one long-lived root on a checkout of its merge commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanRequest {
+    /// The `IaC` executable: the config's binary, as a staging's apply runs.
+    pub binary: String,
+    /// Which binary that is (`tofu`, `terraform`).
+    pub iac: String,
+    /// The root's directory in the checkout: planned as it is, nothing
+    /// written into it by Sandcastle.
+    pub dir: PathBuf,
+    /// Where the plan is saved, outside `dir`.
+    pub out: PathBuf,
+    /// The run's own scratch directory, outside the checkout: the tool's
+    /// data directory and its plugins go there.
+    pub work: PathBuf,
 }
 
 /// A container labelled with a staging and the instance.

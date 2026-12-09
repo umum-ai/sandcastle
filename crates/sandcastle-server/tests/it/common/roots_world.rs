@@ -148,7 +148,14 @@ impl RootsWorld {
     /// The world with `branches` of [`PLATFORM`], on an instance of the
     /// local adapter, or of Google Cloud when `gcp`.
     pub async fn new(branches: &[Branch<'_>], gcp: bool) -> Self {
+        Self::new_with(branches, gcp, "").await
+    }
+
+    /// [`RootsWorld::new`] on the local adapter, `roots` (entries of the
+    /// config's `roots`, one per line) listed after the world's own.
+    pub async fn new_with(branches: &[Branch<'_>], gcp: bool, roots: &str) -> Self {
         let h = Harness::new();
+        let roots = roots.to_owned();
         let dir = tempfile::tempdir().unwrap();
         layout(dir.path(), PLATFORM, "main", &MAIN);
         let edge = [("roots/edge/main.tf", "# edge\n")];
@@ -166,7 +173,7 @@ impl RootsWorld {
         let seen = Arc::<Mutex<Vec<Seen>>>::default();
         let gate = Arc::<Gate>::default();
         let extra = Extra {
-            config: Some(Box::new(|text: String| {
+            config: Some(Box::new(move |text: String| {
                 let interval = format!("expiry_interval: {}m", INTERVAL.as_secs() / 60);
                 let text = text
                     .replace("expiry_interval: 30s", &interval)
@@ -175,7 +182,7 @@ impl RootsWorld {
                         "repos: [demo/infra,",
                         "repos: [demo-second/hello, demo/infra,",
                     );
-                format!("{text}{ROOTS}")
+                format!("{text}{ROOTS}{roots}")
             })),
             repos: Some(dir),
             gateway: Some(Box::new({

@@ -60,27 +60,40 @@ impl LocalExecutor {
             key.into(),
         ])
     }
-}
 
-#[async_trait]
-impl Executor for LocalExecutor {
-    async fn start(
-        &self,
-        name: &str,
-        seq: u64,
-        key: &str,
-        _repos: &[String],
-    ) -> anyhow::Result<String> {
+    /// The command of the root run of the approval `run`: `sandcastle
+    /// root-run`, given `token` in its environment (the variable
+    /// [`RUN_TOKEN`]) and none of `serve`'s variables of Sandcastle's own
+    /// (`SANDCASTLE_*`: tokens and the like). Sandcastle's own secrets live
+    /// in the secret area, which the run never reads.
+    #[must_use]
+    pub fn root_command(&self, run: &str, key: &str, token: &str) -> Cmd {
+        let mut cmd = Cmd::new(&self.exe).args([
+            "root-run".into(),
+            "--settings".into(),
+            self.settings.display().to_string(),
+            "--run".into(),
+            run.into(),
+            "--launch".into(),
+            key.into(),
+        ]);
+        cmd.unset = (std::env::vars_os())
+            .filter_map(|(k, _)| k.into_string().ok())
+            .filter(|k| k.starts_with("SANDCASTLE_"))
+            .collect();
+        cmd.env.insert(RUN_TOKEN.into(), token.into());
+        cmd
+    }
+
+    /// Marks the launch `key` as begun, spawns `cmd` logging to `log`, and
+    /// records the child's id by the key ([`LocalExecutor`]).
+    async fn launch(&self, key: &str, cmd: &Cmd, log: &Path) -> anyhow::Result<String> {
         let launches = self.logs.join("launches");
         create_dir_synced(&launches)?;
         std::fs::File::create(launches.join(key))?.sync_all()?;
         // The mark's entry: only once it is on disk has the launch begun.
         sync_dir(&launches)?;
-        let log = self.logs.join(format!("{name}-{seq}.log"));
-        let id = self
-            .launcher
-            .spawn(&self.command(name, seq, key), &log)
-            .await?;
+        let id = self.launcher.spawn(cmd, log).await?;
         // Published whole by a rename: a launcher killed mid-write leaves
         // the mark and a `.tmp`, never a record with part of an id.
         let tmp = launches.join(format!("{key}.tmp"));
@@ -92,6 +105,29 @@ impl Executor for LocalExecutor {
         std::fs::rename(&tmp, launches.join(key))?;
         sync_dir(&launches)?;
         Ok(id)
+    }
+}
+
+/// The variable of a root run's environment that holds its token.
+pub const RUN_TOKEN: &str = "SANDCASTLE_GITHUB_TOKEN";
+
+#[async_trait]
+impl Executor for LocalExecutor {
+    async fn start(
+        &self,
+        name: &str,
+        seq: u64,
+        key: &str,
+        _repos: &[String],
+    ) -> anyhow::Result<String> {
+        let log = self.logs.join(format!("{name}-{seq}.log"));
+        self.launch(key, &self.command(name, seq, key), &log).await
+    }
+
+    async fn start_root(&self, run: &str, key: &str, token: &str) -> anyhow::Result<String> {
+        let log = self.logs.join(format!("roots-{run}.log"));
+        self.launch(key, &self.root_command(run, key, token), &log)
+            .await
     }
 
     async fn alive(&self, id: &str) -> anyhow::Result<bool> {
