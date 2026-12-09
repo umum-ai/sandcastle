@@ -72,7 +72,16 @@ async fn root_plan_overrides_nothing() {
         assert_eq!(cmd.env["TF_IN_AUTOMATION"], "1");
         assert!(!cmd.env.keys().any(|k| k.starts_with("TF_VAR_")));
     }
+    // the lock file init wrote there, moved out of it
     assert_eq!(listing(&request.dir), ["main.tf"]);
+    assert!(request.work.join(".terraform.lock.hcl").exists());
+
+    // a root that commits its lock file keeps it as checked out
+    let lock = request.dir.join(".terraform.lock.hcl");
+    std::fs::write(&lock, "# committed\n").unwrap();
+    tofu.plan(&request).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&lock).unwrap(), "# committed\n");
+    assert_eq!(listing(&request.dir), [".terraform.lock.hcl", "main.tf"]);
 }
 
 #[tokio::test]

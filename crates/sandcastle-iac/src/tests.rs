@@ -13,7 +13,8 @@ mod tofu;
 /// Records each command and answers `output -json` with the fixture;
 /// `init` and the verb print a line each, and the verb in `fail` fails
 /// with a long output on both streams; the third field replaces the
-/// fixture.
+/// fixture. As the tool does, `init` writes the dependency lock file in the
+/// working directory (`-chdir`), and `plan` fails without it there.
 #[derive(Default)]
 struct Recorder(Mutex<Vec<Cmd>>, Option<&'static str>, Option<&'static str>);
 
@@ -22,6 +23,21 @@ impl Launcher for Recorder {
     async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
         self.0.lock().unwrap().push(cmd.clone());
         let verb = cmd.args.get(1).map_or("", String::as_str);
+        let chdir = (cmd.args.first()).and_then(|a| a.strip_prefix("-chdir="));
+        // a working directory the test made (the stagings' tests name none)
+        let lock = (chdir.map(Path::new).filter(|dir| dir.is_dir()))
+            .map(|dir| dir.join(".terraform.lock.hcl"));
+        match (verb, &lock) {
+            ("init", Some(lock)) => std::fs::write(lock, "# the providers' locks\n")?,
+            ("plan", Some(lock)) if !lock.exists() => {
+                return Ok(Output {
+                    code: Some(1),
+                    stdout: String::new(),
+                    stderr: "Error: Inconsistent dependency lock file\n".into(),
+                });
+            }
+            _ => {}
+        }
         if Some(verb) == self.1 {
             return Ok(Output {
                 code: Some(1),

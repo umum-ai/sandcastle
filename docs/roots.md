@@ -266,7 +266,12 @@ root's directory of the checkout ([`IacRunner::plan`](architecture.md)):
 declares, nothing overriding it: no override file, no `-backend-config`,
 `-state=`, `-lock=false` or `force-unlock`, no variable of a staging; the
 tool's data directory and plugins go under the run's own directory, and
-the plan file outside the root's directory. So a second run of the same
+the plan file outside the root's directory. The dependency lock file is the
+one file the tool writes in the root's directory (neither binary puts it
+anywhere else, and `plan` reads it there): once the plan ran it is moved to
+the run's own directory and a lock file the commit holds is put back, so the
+directory is left as the merge commit has it, and a root adding a provider
+still plans. So a second run of the same
 root reaches the same state; the place and the credentials of that
 backend must be reachable from the instance's host and that environment
 (the skill `adopt-sandcastle` tells an adopter). A checkout or a binary

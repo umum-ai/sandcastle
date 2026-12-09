@@ -1,5 +1,5 @@
 //! The plan of a long-lived root: its own directory, the backend its own
-//! code declares, nothing overriding it and nothing written into it.
+//! code declares, nothing overriding it and nothing left written into it.
 
 use std::path::Path;
 
@@ -15,7 +15,27 @@ impl Tofu {
     /// configuration, state path, lock flag or variable of a staging is
     /// given; the tool's data directory and plugins are under `work`, and
     /// the plan file is `out`. Returns the output of both.
+    ///
+    /// `init` writes the dependency lock file into the root's directory
+    /// and nowhere else (OpenTofu and Terraform alike), and `plan` needs it
+    /// there: once both ran, it is moved to `work`, and the directory is
+    /// left as it was checked out (the plan file carries the locks).
     pub(crate) async fn plan_root(&self, request: &PlanRequest) -> anyhow::Result<Logged<()>> {
+        let lock = request.dir.join(LOCK_FILE);
+        let checked_out = std::fs::read(&lock).ok();
+        let planned = self.init_and_plan(request).await;
+        if lock.exists() {
+            std::fs::create_dir_all(&request.work)?;
+            std::fs::copy(&lock, request.work.join(LOCK_FILE))?;
+            std::fs::remove_file(&lock)?;
+        }
+        if let Some(bytes) = checked_out {
+            std::fs::write(&lock, bytes)?;
+        }
+        planned
+    }
+
+    async fn init_and_plan(&self, request: &PlanRequest) -> anyhow::Result<Logged<()>> {
         let iac = &request.iac;
         let data = request.work.join("data");
         std::fs::create_dir_all(&data)?;
@@ -51,6 +71,9 @@ impl Tofu {
         Ok(Logged { value: (), output })
     }
 }
+
+/// The dependency lock file `init` writes in the working directory.
+const LOCK_FILE: &str = ".terraform.lock.hcl";
 
 fn path(p: &Path) -> String {
     p.display().to_string()
