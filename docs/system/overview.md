@@ -23,6 +23,9 @@ stagings.
   credential of `/mcp` and `/v1` ([auth](../auth.md#access-tokens)).
 - **`allow`**: the config's list of accounts that may run staging
   operations, checked on every call; approvers get tokens without it.
+- **`applied_unmerged`**: a root applied on its merge commit whose PR's base
+  moved before the fast-forward: the base is untouched and a new plan is
+  needed (PRD §14).
 - **approval**: the act of an approver that records trust of every
   component of a pending manifest and restarts the stagings waiting on it;
   its **id** is 16 hex of the SHA-256 of that manifest
@@ -97,8 +100,14 @@ stagings.
 - **owed**, **eligible**, **unresolved**: digests whose stored bytes wait to be
   reclaimed, those with data stored and no link, and those whose links could
   not be read ([reclaim](../reclaim.md)).
+- **merge commit** (of a root PR): the commit Sandcastle makes of a PR's head
+  onto its base, which the PR's roots are planned on and the base is
+  fast-forwarded to once every selected root is applied (PRD §14).
 - **pending config**: the control repository's config when it differs from
   the current one.
+- **plan set**: the saved plans of a PR's roots planned together on one merge
+  commit, under a **plan-set id**; `apply <plan-set-id>` applies exactly
+  them, and a push, a newer plan or a moved base voids it (PRD §14).
 - **receipt**: `receipts/<request-id>`, one per create or destroy, holding the
   answer a retry with the same request id gets again; it records the
   **surface** (`api`, `cli`).
@@ -113,6 +122,12 @@ stagings.
   basis ([github](../github.md)).
 - **result block**: the `sandcastle-result/v1` answer of a seq, the same on
   every surface (PRD §6.6).
+- **root** (long-lived infrastructure root): an entry of the config's
+  `roots`: a directory of a listed repository, the include patterns of its
+  code and the roots it follows (`depends_on`), run on the backend its own
+  code declares (PRD §14).
+- **root approval**: an approver's approval of a PR's selected roots, its id
+  bound to the PR's head and base; a push voids it (PRD §14).
 - **seq**: the number of an admitted command of a staging; the latest admitted
   one wins and older ones end **superseded**.
 - **service module**: the directory `module: <path>` of a service, a component
