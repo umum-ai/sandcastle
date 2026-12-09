@@ -23,7 +23,12 @@ async fn roots_approve_on_fork_refused() {
     let (mut w, n) = opened().await;
     let (id, before) = (w.id(n), w.reply(n).await);
     let answer = w
-        .comment(APPROVER, PLATFORM, FORK_PR, &format!("sandcastle approve {id}"))
+        .comment(
+            APPROVER,
+            PLATFORM,
+            FORK_PR,
+            &format!("sandcastle approve {id}"),
+        )
         .await;
     assert!(answer.contains("(`fork_pr`)"), "{answer}");
     unchanged(&w, n, &before).await;
@@ -63,9 +68,15 @@ async fn roots_refused_on_gcp() {
         .comment(APPROVER, PLATFORM, n, &format!("sandcastle approve {id}"))
         .await;
     assert!(answer.contains("(`roots_unsupported`)"), "{answer}");
-    assert!(answer.contains("do not run on Google Cloud yet"), "{answer}");
+    assert!(
+        answer.contains("do not run on Google Cloud yet"),
+        "{answer}"
+    );
     let (status, refused) = w.rest_approve(APPROVER, &id).await;
-    assert_eq!((status, &refused["code"]), (501, &json!("roots_unsupported")));
+    assert_eq!(
+        (status, &refused["code"]),
+        (501, &json!("roots_unsupported"))
+    );
     unchanged(&w, n, &before).await;
     assert_eq!(serde_json::to_value(w.record(n)).unwrap(), record);
 }

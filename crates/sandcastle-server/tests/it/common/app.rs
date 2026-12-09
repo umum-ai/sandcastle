@@ -96,9 +96,9 @@ pub const DELETED_HEAD_GREETING: &str = "hello from merged pull request 11, its 
 /// test's around its router).
 #[derive(Default)]
 pub struct Extra {
-    pub config: Option<Box<dyn FnOnce(String) -> String>>,
+    pub config: Option<Box<dyn FnOnce(String) -> String + Send>>,
     pub repos: Option<tempfile::TempDir>,
-    pub gateway: Option<Box<dyn FnOnce(Router) -> Router>>,
+    pub gateway: Option<Box<dyn FnOnce(Router) -> Router + Send>>,
 }
 
 /// The fake GitHub served with the App installed, delivering to a `serve`
@@ -169,7 +169,9 @@ impl OnFake {
         );
         let github = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", github.local_addr().unwrap());
-        let gateway = extra.gateway.map_or_else(|| fake.clone(), |gateway| gateway(fake.clone()));
+        let gateway = extra
+            .gateway
+            .map_or_else(|| fake.clone(), |gateway| gateway(fake.clone()));
         tokio::spawn(axum::serve(github, gateway).into_future());
         let github = Arc::new(as_app(&base, h.clock.clone()));
         let ops = ops_on(h, settings, &github).with_approvers(vec![USERS[2].0.into()]);

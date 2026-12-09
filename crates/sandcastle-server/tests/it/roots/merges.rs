@@ -43,7 +43,10 @@ async fn made_for(w: &RootsWorld, n: u64) -> Vec<Value> {
 async fn waits(w: &RootsWorld, n: u64) {
     let body = w.reply(n).await;
     assert!(body.contains("Sandcastle makes the merge commit"), "{body}");
-    assert!(!body.contains("conflict") && !body.contains("cannot be merged"), "{body}");
+    assert!(
+        !body.contains("conflict") && !body.contains("cannot be merged"),
+        "{body}"
+    );
     assert_eq!(w.record(n).approved.unwrap().merge, None);
 }
 
@@ -61,9 +64,14 @@ async fn roots_merge_commit_leaves_base() {
     assert_eq!(merge["repo"], PLATFORM);
     assert_eq!(merge["parents"], json!([main, pr.head]));
     // GitHub's test merge: its tree taken, its commit not shown
-    let test = w.pull(n).await["merge_commit_sha"].as_str().unwrap().to_owned();
+    let test = w.pull(n).await["merge_commit_sha"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_ne!(test, sha);
-    let (status, test) = w.f.read(&format!("/repos/{PLATFORM}/git/commits/{test}")).await;
+    let (status, test) =
+        w.f.read(&format!("/repos/{PLATFORM}/git/commits/{test}"))
+            .await;
     assert_eq!(status, 200, "{test}");
     assert_eq!(merge["tree"], test["tree"]["sha"]);
     assert_eq!(test["parents"][0]["sha"], main.as_str());
@@ -72,8 +80,13 @@ async fn roots_merge_commit_leaves_base() {
     // the base branch where it was; the commit on no branch
     assert_eq!(w.main().await, main);
     assert_eq!(w.pull(n).await["base"]["sha"], main.as_str());
-    let (status, read) = w.f.read(&format!("/repos/{PLATFORM}/git/commits/{sha}")).await;
-    assert_eq!((status.as_u16(), &read["tree"]["sha"]), (200, &merge["tree"]));
+    let (status, read) =
+        w.f.read(&format!("/repos/{PLATFORM}/git/commits/{sha}"))
+            .await;
+    assert_eq!(
+        (status.as_u16(), &read["tree"]["sha"]),
+        (200, &merge["tree"])
+    );
     // a later pass makes no second one
     w.pass().await;
     assert_eq!(w.created().await.len(), 1);
@@ -87,8 +100,13 @@ async fn roots_stale_test_merge_ignored() {
     w.hold(n, "frozen").await;
     w.push_delivered(n).await;
     let pr = w.record(n);
-    let stale = w.pull(n).await["merge_commit_sha"].as_str().unwrap().to_owned();
-    let (_, stale) = w.f.read(&format!("/repos/{PLATFORM}/git/commits/{stale}")).await;
+    let stale = w.pull(n).await["merge_commit_sha"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, stale) =
+        w.f.read(&format!("/repos/{PLATFORM}/git/commits/{stale}"))
+            .await;
     assert_ne!(stale["parents"][1]["sha"], pr.head.as_str());
     approve(&mut w, n).await;
     approve(&mut w, other).await;
@@ -97,7 +115,10 @@ async fn roots_stale_test_merge_ignored() {
     assert_eq!(made_for(&w, n).await, [] as [Value; 0]);
     waits(&w, n).await;
     let [ready] = made_for(&w, other).await.try_into().unwrap();
-    assert_eq!(w.record(other).approved.unwrap().merge, ready["sha"].as_str().map(str::to_owned));
+    assert_eq!(
+        w.record(other).approved.unwrap().merge,
+        ready["sha"].as_str().map(str::to_owned)
+    );
     w.pass().await;
     assert_eq!(made_for(&w, n).await, [] as [Value; 0]);
 
@@ -137,7 +158,8 @@ async fn roots_mergeability_pending_waits() {
 async fn roots_unmergeable_answered() {
     let mut w = RootsWorld::new(&[APP], false).await;
     // main changes the same file otherwise since the branch left it
-    w.push("main", &[("roots/app/main.tf", "# app, otherwise\n")]).await;
+    w.push("main", &[("roots/app/main.tf", "# app, otherwise\n")])
+        .await;
     let n = w.open(APP.name).await;
     assert_eq!(w.pull(n).await["mergeable"], false);
     let id = approve(&mut w, n).await;
@@ -146,7 +168,10 @@ async fn roots_unmergeable_answered() {
     let approved = w.record(n).approved.unwrap();
     assert!(approved.unmergeable && approved.merge.is_none());
     let body = w.reply(n).await;
-    assert!(body.contains(&id) && body.contains("cannot be merged onto"), "{body}");
+    assert!(
+        body.contains(&id) && body.contains("cannot be merged onto"),
+        "{body}"
+    );
     assert!(!body.contains("Merge commit"), "{body}");
     w.pass().await;
     assert_eq!(w.created().await, [] as [Value; 0]);

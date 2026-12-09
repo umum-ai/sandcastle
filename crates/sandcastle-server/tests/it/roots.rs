@@ -27,6 +27,7 @@ mod moves;
 mod pushes;
 mod refusals;
 mod stale;
+mod tokens;
 
 const REPO: &str = "demo/infra";
 

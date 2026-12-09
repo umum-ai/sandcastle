@@ -105,3 +105,58 @@ async fn roots_config_problems() {
         .yaml();
     assert_eq!(approved, json!({"id": id, "commit": commit}));
 }
+
+/// `approve <id>` of a PR's root approval id with the CLI, on the fake
+/// GitHub served in this process as the App: refused `not_approver` to
+/// demo-agent, as REST refuses it; the approver's prints what REST answers,
+/// and a pass makes the merge commit the PR's reply shows, as by comment.
+#[tokio::test]
+async fn roots_approve_with_cli_makes_merge_commit() {
+    use common::roots_world::{Branch, PLATFORM, RootsWorld};
+
+    let app = Branch {
+        name: "change-app",
+        derived: true,
+        files: &[("roots/app/main.tf", "# app, changed\n")],
+    };
+    let mut w = RootsWorld::new(&[app], false).await;
+    let n = w.open("change-app").await;
+    let id = w.id(n);
+    let dir = tempfile::tempdir().unwrap();
+    let as_user = |user: usize| {
+        BTreeMap::from([
+            ("SANDCASTLE_URL".to_owned(), w.url.clone()),
+            (TOKEN_DIR.to_owned(), dir.path().display().to_string()),
+            ("SANDCASTLE_TOKEN".to_owned(), w.token(user)),
+        ])
+    };
+    let refused = w.rest_approve(0, &id).await;
+    assert_eq!(refused.0, 403, "{refused:?}");
+    cli(&w.h, as_user(0), "", &["approve", &id])
+        .await
+        .refused(&refused);
+    assert_eq!(w.record(n).approved, None);
+
+    let approved = cli(&w.h, as_user(2), "", &["approve", &id]).await.yaml();
+    let pr = w.record(n);
+    assert_eq!(
+        approved,
+        json!({
+            "id": id, "basis": format!("{PLATFORM}#{n}"), "head": pr.head, "base": "main",
+            "base_sha": pr.base_sha, "roots": ["app"], "by": "demo-approver",
+        })
+    );
+    w.pass().await;
+    let created = w.created().await;
+    let [merge] = created.as_slice() else {
+        panic!("{created:#?}")
+    };
+    let sha = merge["sha"].as_str().unwrap();
+    assert_eq!(merge["parents"], json!([pr.base_sha, pr.head]));
+    assert_eq!(w.record(n).approved.unwrap().merge.as_deref(), Some(sha));
+    let body = w.reply(n).await;
+    for shown in [id.as_str(), sha, &pr.head, &pr.base_sha] {
+        assert!(body.contains(shown), "{shown}: {body}");
+    }
+    assert!(body.contains("The roots wait for their plan"), "{body}");
+}

@@ -112,13 +112,22 @@ async fn roots_approve_over_mcp_refused() {
     // no tool approves, and a call of one is an error
     let tools = rpc("tools/list", json!({})).await;
     let tools = tools["result"]["tools"].as_array().unwrap().clone();
-    assert!(!tools.is_empty());
+    assert_ne!(tools, [] as [Value; 0]);
     assert!(
-        tools.iter().all(|t| !t["name"].as_str().unwrap().contains("approve")),
+        tools
+            .iter()
+            .all(|t| !t["name"].as_str().unwrap().contains("approve")),
         "{tools:#?}"
     );
-    let called = rpc("tools/call", json!({"name": "approve", "arguments": {"id": id}})).await;
-    assert!(called["error"].is_object() || called["result"]["isError"] == true, "{called}");
+    let called = rpc(
+        "tools/call",
+        json!({"name": "approve", "arguments": {"id": id}}),
+    )
+    .await;
+    assert!(
+        called["error"].is_object() || called["result"]["isError"] == true,
+        "{called}"
+    );
     unchanged(&w, n, &before).await;
 }
 

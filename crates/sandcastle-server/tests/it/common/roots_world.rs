@@ -3,7 +3,8 @@
 //! (installation 1; the fake's issues and comments live there) with the
 //! roots `network`, `app` (following `network`) and `dns`,
 //! `demo-second/hello` (installation 2) with the root `edge`, and
-//! `demo/infra` (installation 1) with none; PRs opened
+//! `demo/infra`, `demo/web` and `demo/site` (installation 1, the config's
+//! other repositories) with none; PRs opened
 //! there deliver to `serve`, comments on them are commands, a pass of
 //! `sandcastle reconcile` makes their merge commits. Every request `serve`
 //! makes of the fake is seen, with the token it carried.
@@ -120,7 +121,9 @@ impl RootsWorld {
         layout(dir.path(), PLATFORM, "main", &MAIN);
         let edge = [("roots/edge/main.tf", "# edge\n")];
         layout(dir.path(), "demo-second/hello", "main", &edge);
-        layout(dir.path(), "demo/infra", "main", &[("README.md", "no root\n")]);
+        for repo in ["demo/infra", "demo/web", "demo/site"] {
+            layout(dir.path(), repo, "main", &[("README.md", "no root\n")]);
+        }
         for branch in branches {
             if branch.derived {
                 layout(dir.path(), PLATFORM, branch.name, &[(".base", "main\n")]);
@@ -145,17 +148,19 @@ impl RootsWorld {
             repos: Some(dir),
             gateway: Some(Box::new({
                 let seen = seen.clone();
-                move |fake: Router| fake.layer(from_fn(move |r: Request, next: Next| {
-                    let token = r.headers().get("authorization");
-                    let token = token.and_then(|t| t.to_str().ok()).unwrap_or_default();
-                    let token = token.rsplit(' ').next().unwrap_or_default().to_owned();
-                    seen.lock().unwrap().push(Seen {
-                        method: r.method().to_string(),
-                        path: r.uri().path().to_owned(),
-                        token,
-                    });
-                    next.run(r)
-                }))
+                move |fake: Router| {
+                    fake.layer(from_fn(move |r: Request, next: Next| {
+                        let token = r.headers().get("authorization");
+                        let token = token.and_then(|t| t.to_str().ok()).unwrap_or_default();
+                        let token = token.rsplit(' ').next().unwrap_or_default().to_owned();
+                        seen.lock().unwrap().push(Seen {
+                            method: r.method().to_string(),
+                            path: r.uri().path().to_owned(),
+                            token,
+                        });
+                        next.run(r)
+                    }))
+                }
             })),
         };
         let f = OnFake::serve_with(&h, settings(&h, &url, gcp), listener, extra).await;
@@ -308,8 +313,8 @@ impl RootsWorld {
             .header("content-type", "application/x-www-form-urlencoded")
             .body(Body::from(format!("hold={hold}")))
             .unwrap();
-        let (status, held) = self.fake(request).await;
-        assert_eq!(status, StatusCode::OK, "{held}");
+        let (status, answer) = self.fake(request).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
     }
 
     /// Pushes a commit to PR `n`'s head branch and delivers it
