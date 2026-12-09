@@ -45,6 +45,10 @@ pub struct PullRevision {
     pub merged: bool,
     /// Closed without merging (`state` closed, `merged` false).
     pub closed: bool,
+    /// The commit its merge put on the base (`merge_commit_sha` of a PR
+    /// read `merged`: a merge commit, a squash's, or the head for a base
+    /// moved to it); none while it is not merged.
+    pub merge_commit: Option<String>,
 }
 
 /// The most files GitHub lists of a pull request (`GET
@@ -113,6 +117,37 @@ pub struct Issue {
     pub pull: bool,
     /// Its `state` is `open`; a merged PR is `closed`.
     pub open: bool,
+}
+
+/// A commit status, as [`GitHub::set_status`] creates it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitStatus {
+    /// `error`, `failure`, `pending` or `success`.
+    pub state: String,
+    /// The name that tells it from others' statuses of the commit.
+    pub context: String,
+    /// At most 140 characters.
+    pub description: String,
+    /// Where its details are (`target_url`).
+    pub url: String,
+}
+
+/// A commit's combined status, as [`GitHub::combined_status`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CombinedStatus {
+    /// `failure` when one is `error` or `failure`, `pending` when there is
+    /// none or one is pending, else `success`.
+    pub state: String,
+    pub statuses: Vec<CommitStatus>,
+}
+
+/// An issue, as [`GitHub::issues`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedIssue {
+    pub number: u64,
+    /// Its author's login.
+    pub login: String,
+    pub body: String,
 }
 
 /// The part of GitHub the core reads.
@@ -234,6 +269,41 @@ pub trait GitHub: Send + Sync {
     /// `GET /repos/{repo}/compare/{sha}...{tip}`: `ahead` or `identical`).
     async fn contains(&self, _repo: &str, _tip: &str, _sha: &str) -> Result<bool> {
         anyhow::bail!("this GitHub compares no commits")
+    }
+    /// Creates a status of the commit `sha` of `repo` (GitHub's `POST
+    /// /repos/{repo}/statuses/{sha}`, `statuses: write`): the latest of a
+    /// context is the one GitHub shows.
+    async fn set_status(&self, _repo: &str, _sha: &str, _status: &CommitStatus) -> Result<()> {
+        anyhow::bail!("this GitHub sets no commit status")
+    }
+    /// The combined status of the commit `sha` of `repo` (GitHub's `GET
+    /// /repos/{repo}/commits/{sha}/status`, every page): the latest of each
+    /// context.
+    async fn combined_status(&self, _repo: &str, _sha: &str) -> Result<CombinedStatus> {
+        anyhow::bail!("this GitHub reads no commit status")
+    }
+    /// Opens an issue of `repo` as the App (GitHub's `POST
+    /// /repos/{repo}/issues`, `issues: write`): its number. An error (the
+    /// answer lost) may still have left it opened.
+    async fn open_issue(&self, _repo: &str, _title: &str, _body: &str) -> Result<u64> {
+        anyhow::bail!("this GitHub opens no issue")
+    }
+    /// Replaces the body of `repo`'s issue `number`, open again if it was
+    /// closed (GitHub's `PATCH /repos/{repo}/issues/{number}`): `false` when
+    /// it is gone (404 or 410).
+    async fn edit_issue(&self, _repo: &str, _number: u64, _body: &str) -> Result<bool> {
+        anyhow::bail!("this GitHub edits no issue")
+    }
+    /// The issues of `repo` whatever their state, no pull request among them
+    /// (GitHub's `GET /repos/{repo}/issues?state=all`, every page).
+    async fn issues(&self, _repo: &str) -> Result<Vec<ListedIssue>> {
+        anyhow::bail!("this GitHub lists no issues")
+    }
+    /// Pins `repo`'s issue `number` (GitHub's GraphQL `pinIssue`, on the
+    /// issue's `node_id`): `false` when GitHub refuses (a repository pins at
+    /// most three). An issue pinned already is pinned.
+    async fn pin_issue(&self, _repo: &str, _number: u64) -> Result<bool> {
+        anyhow::bail!("this GitHub pins no issue")
     }
     /// Whether this client may read every one of `repos`. A client acting as
     /// the App may; one holding a token minted for some repositories, only

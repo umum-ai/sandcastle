@@ -83,6 +83,7 @@ impl FakeGitHub {
             changed_files: self.changes(repo, &head.sha).len() as u64,
             merged: false,
             closed: false,
+            merge_commit: None,
         }
     }
 

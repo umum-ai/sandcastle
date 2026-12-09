@@ -96,6 +96,9 @@ impl GitHub for HttpGitHub {
                 .with_context(|| format!("GET {path}: a PR without changed_files"))?,
             merged: value["merged"].as_bool().unwrap_or(false),
             closed: value["state"] == "closed" && value["merged"] != true,
+            merge_commit: (value["merged"] == true)
+                .then(|| value["merge_commit_sha"].as_str().map(str::to_owned))
+                .flatten(),
         }))
     }
 
