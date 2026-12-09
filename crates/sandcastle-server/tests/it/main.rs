@@ -44,6 +44,7 @@ mod remote_modules;
 mod removal;
 mod reply_claims;
 mod rest;
+mod roots;
 mod scoped;
 mod scoped_tokens;
 mod service_modules;

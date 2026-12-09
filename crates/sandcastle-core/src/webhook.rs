@@ -59,6 +59,33 @@ pub struct IssueComment {
     pub sender: Account,
 }
 
+/// The value of [`EVENT_HEADER`] of a pull request's delivery.
+pub const PULL_REQUEST: &str = "pull_request";
+
+/// The part of a `pull_request` delivery's body that the roots read
+/// (GitHub's webhook payload; every other field is ignored, the PR's base
+/// and files are read from GitHub).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct PullRequest {
+    /// `opened`, `synchronize`, `closed`, …
+    pub action: String,
+    pub number: u64,
+    pub pull_request: PullRequestBody,
+    pub repository: Repository,
+    pub sender: Account,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct PullRequestBody {
+    pub head: Head,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Head {
+    /// The head commit the delivery was sent for.
+    pub sha: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct Issue {
     pub number: u64,

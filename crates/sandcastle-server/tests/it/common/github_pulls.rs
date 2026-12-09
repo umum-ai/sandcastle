@@ -104,7 +104,11 @@ impl FakeGitHub {
     /// branch, by path: added, modified, removed, and a removed file whose
     /// contents an added one has, renamed (`previous_filename`).
     fn changes(&self, repo: &str, sha: &str) -> Vec<PullFile> {
-        let base = self.branch(repo, &self.default_of(repo));
+        let default = self.default_of(repo);
+        let branches = self.branches.lock().unwrap();
+        let base = branches.get(repo).and_then(|b| b.get(&default)).cloned();
+        drop(branches);
+        let base = base.unwrap_or_default();
         let trees = self.trees.lock().unwrap();
         let empty = Tree::new();
         let (base, head) = (

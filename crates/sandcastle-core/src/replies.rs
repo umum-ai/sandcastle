@@ -112,13 +112,14 @@ pub struct Reply {
 
 impl Reply {
     /// The record's key under [`REPLIES`] and its comment's [`marker`]: a
-    /// comment's id for a command by comment; `request-<request id>` for a
+    /// comment's id for a command by comment; a PR's roots reply's id
+    /// ([`crate::roots::reply_id`]) for its roots; `request-<request id>` for a
     /// command given over another surface, so that a numeric request id
     /// equal to a comment's id names another record and another comment.
     /// The receipts stay one namespace: both are the command's receipt's id.
     #[must_use]
     pub fn key(&self) -> String {
-        if self.surface == COMMENT {
+        if self.surface == COMMENT || self.surface == crate::roots::ROOTS {
             self.request_id.clone()
         } else {
             format!("request-{}", self.request_id)
@@ -203,7 +204,11 @@ pub fn read(store: &dyn Store, id: &str) -> Result<Option<(u64, Reply)>, StoreEr
 
 /// Writes `reply` if its record is still at `generation` (0: only if
 /// absent): its new generation, `None` when another write came first.
-fn put(store: &dyn Store, reply: &Reply, generation: u64) -> Result<Option<u64>, StoreError> {
+pub(crate) fn put(
+    store: &dyn Store,
+    reply: &Reply,
+    generation: u64,
+) -> Result<Option<u64>, StoreError> {
     let value = serde_json::to_vec(reply).expect("a reply serializes");
     match store.put(&reply_key(&reply.key()), &value, generation) {
         Ok(generation) => Ok(Some(generation)),

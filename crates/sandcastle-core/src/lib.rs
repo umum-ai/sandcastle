@@ -22,6 +22,7 @@ pub mod receipts;
 pub mod reclaim;
 pub mod refresh;
 pub mod replies;
+pub mod roots;
 pub mod staging;
 pub mod store;
 pub mod sweep;

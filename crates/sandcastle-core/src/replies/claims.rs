@@ -7,7 +7,7 @@ use super::{put, read};
 /// The claim this process holds on the reply `id`, released when dropped
 /// (also mid-way, its future dropped): the record's holder is cleared if it
 /// is still this process.
-pub(super) struct Claim<'a> {
+pub(crate) struct Claim<'a> {
     ops: &'a Ops,
     id: String,
 }
@@ -44,7 +44,7 @@ impl Ops {
     /// reply, another write came first, or its holder lives (another task
     /// of this process, or another process, whatever the time). A holder
     /// the `Executor` cannot tell dead counts as alive.
-    pub(super) async fn claim(&self, id: &str) -> anyhow::Result<Option<Claim<'_>>> {
+    pub(crate) async fn claim(&self, id: &str) -> anyhow::Result<Option<Claim<'_>>> {
         let Some((generation, mut reply)) = read(&*self.store, id)? else {
             return Ok(None);
         };

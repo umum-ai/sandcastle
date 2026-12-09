@@ -4,7 +4,10 @@
 //! signature, or an instance without a secret, is refused with 401
 //! `{"code": "unauthorized", "message": …}` and nothing is recorded.
 //!
-//! A taken delivery is a command by comment only when it is an
+//! A taken `pull_request` delivery selects the PR's long-lived roots
+//! ([`sandcastle_core::roots`]): 202 when it recorded a new selection, 204
+//! when it changed nothing, 502 `github_unavailable` when GitHub could not
+//! be read. A taken delivery is a command by comment only when it is an
 //! `issue_comment` `created` on an issue or a pull request, sent by the
 //! comment's author, who is no bot, whose body starts with the word
 //! `sandcastle`, whose author is in `allow` (or, for `approve`,
@@ -38,7 +41,10 @@ use sandcastle_core::{
     replies::{Privileged, Reply, shown, yaml},
     staging::{Op, valid_name},
     watermark,
-    webhook::{EVENT_HEADER, ISSUE_COMMENT, IssueComment, SIGNATURE_HEADER, verifies},
+    webhook::{
+        EVENT_HEADER, ISSUE_COMMENT, IssueComment, PULL_REQUEST, PullRequest, SIGNATURE_HEADER,
+        verifies,
+    },
 };
 
 use crate::{links, mcp::Stagings};
@@ -71,14 +77,23 @@ pub async fn delivery(State(hook): State<Webhook>, headers: HeaderMap, body: Byt
         return (StatusCode::UNAUTHORIZED, Json(body)).into_response();
     }
     let event = headers.get(EVENT_HEADER).and_then(|v| v.to_str().ok());
-    // any other event, or a body not of an issue comment, is no command
-    let comment = (event == Some(ISSUE_COMMENT))
-        .then(|| serde_json::from_slice::<IssueComment>(&body).ok())
-        .flatten();
-    let Some(comment) = comment else {
-        return StatusCode::NO_CONTENT.into_response();
+    let taken = if event == Some(PULL_REQUEST) {
+        // a pull request's roots (docs/roots.md)
+        let Ok(pull) = serde_json::from_slice::<PullRequest>(&body) else {
+            return StatusCode::NO_CONTENT.into_response();
+        };
+        hook.ops.pull_request_delivered(&pull).await
+    } else {
+        // any other event, or a body not of an issue comment, is no command
+        let comment = (event == Some(ISSUE_COMMENT))
+            .then(|| serde_json::from_slice::<IssueComment>(&body).ok())
+            .flatten();
+        let Some(comment) = comment else {
+            return StatusCode::NO_CONTENT.into_response();
+        };
+        take(&hook.ops, &comment).await
     };
-    match take(&hook.ops, &comment).await {
+    match taken {
         Ok(true) => StatusCode::ACCEPTED.into_response(),
         Ok(false) => StatusCode::NO_CONTENT.into_response(),
         Err(OpError { code, message }) => {

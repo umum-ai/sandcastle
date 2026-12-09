@@ -54,7 +54,7 @@ impl Ops {
     /// its seq ([`Ops::progress`]) and recorded when it changed; then a body
     /// the comment does not show yet is posted or edited ([`Ops::show`]).
     /// The line of what it wrote, if anything.
-    pub(super) async fn advance(&self, id: &str, look: bool) -> anyhow::Result<Option<String>> {
+    pub(crate) async fn advance(&self, id: &str, look: bool) -> anyhow::Result<Option<String>> {
         let store = &*self.store;
         let Some((mut generation, mut reply)) = read(store, id)? else {
             return Ok(None);
@@ -65,6 +65,18 @@ impl Ops {
             reply.ended = true;
             generation = put(store, &reply, generation)?
                 .ok_or_else(|| anyhow::anyhow!("its record changed meanwhile"))?;
+        }
+        if reply.surface == crate::roots::ROOTS {
+            // computed again from the PR's record, its latest selection
+            let basis = reply.issue()?;
+            if let Some((_, pr)) = crate::roots::read(store, &basis)? {
+                let body = crate::roots::body(&pr, &basis.repo);
+                if body != reply.body {
+                    (reply.body, reply.shown) = (body, false);
+                    generation = put(store, &reply, generation)?
+                        .ok_or_else(|| anyhow::anyhow!("its record changed meanwhile"))?;
+                }
+            }
         }
         if let Some(command) = reply.staging.clone().filter(|_| !reply.ended) {
             let progress = self.progress(&reply, command.clone()).await?;
@@ -223,8 +235,10 @@ impl Ops {
         };
         for key in keys {
             let id = &key[REPLIES.len()..];
-            let owed =
-                read(&*self.store, id).map(|r| r.is_some_and(|(_, r)| !(r.ended && r.shown)));
+            // a PR's roots reply never ends: it is owed while not shown
+            let owed = read(&*self.store, id).map(|r| {
+                r.is_some_and(|(_, r)| !r.shown || !(r.ended || r.surface == crate::roots::ROOTS))
+            });
             let claim = match owed {
                 Ok(true) => self.claim(id).await,
                 Ok(false) => continue,
