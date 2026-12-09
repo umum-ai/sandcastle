@@ -770,13 +770,17 @@ listed state: before the step `iac` of every run the adapter reads each
 listed state and writes a state file of its outputs only into the run's own
 directory; one variable lists those run-local paths in the config's order,
 and the stack reads them with `terraform_remote_state` and backend `local`.
-A bundle records the sources its apply read (names only), and every run of
-it (destroy, expiry, replay, import) reads them again within the instance's
-reach at that time. A listed state that cannot be read at run time fails
+A create or update reads the current config's sources and records them in
+its new bundle (names only); every run of a recorded bundle (destroy,
+expiry, replay, import) reads that bundle's sources again within the
+instance's reach at that time. On the local adapter each read first judges
+the resolved source, its directory and an existing lock again (alias and
+overlap) and refuses, naming the source, before anything is changed. A listed state that cannot be read at run time fails
 the step `iac` naming it (`sandcastle import`: a named error before the
-IaC runs). On `gcp` the run's identity also asks Google for its own
+IaC runs). On `gcp` a run of the instance's identity (not `sandcastle import`, which
+reads with the operator's credentials) also asks Google for its own
 permissions on the listed bucket before `iac` and fails the step naming
-the source when it holds any write there. A config has a problem naming
+the source when it holds any write on the bucket. A config has a problem naming
 the source, judged on every pass and at its approval (`validate` checks
 only the entry's form, offline), for a source the settings do not list, a
 path aliasing into the stagings' own state, a listed state a staging's run
