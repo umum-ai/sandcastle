@@ -7,7 +7,8 @@
 //! [`DRIFT_RUN`]: its claim is a write conditional on the generation read,
 //! so two passes start one. A root a PR holds is skipped. The execution
 //! ([`super::drift_run`]) writes each root's output under
-//! `drift-plans/<run>/<root>` and ends its record; a pass then puts the
+//! `drift-plans/<run>/<root>` ([`super::drift_output`]) and ends its record;
+//! a pass then puts the
 //! outcomes on each repository's drift ([`super::drift`]), where a root
 //! found as it was before changes nothing. A run found dead is ended, never
 //! started again: its roots without an output read failed until the next.
@@ -25,16 +26,15 @@ use crate::{
 
 use super::{
     apply::refused,
-    drift::{DriftState, Found, ROOT_DRIFT, drift_read, update},
+    drift::{DriftState, Found, update},
+    drift_output::DriftOutput,
     event::unavailable,
+    follow::Run,
     lock::locks_read,
 };
 
 /// The record of the last drift run.
 pub const DRIFT_RUN: &str = "drift-run";
-
-/// The outputs of the drift plans, `<run>/<root>`.
-pub const DRIFT_PLANS: &str = "drift-plans/";
 
 /// A drift run: its claim, its lease and what it plans.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,19 +69,6 @@ pub struct DriftRepo {
     pub roots: Vec<Root>,
     /// The roots skipped, each with the PR holding it.
     pub skipped: BTreeMap<String, String>,
-}
-
-/// One root's plan of a drift run, as its link reads it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DriftOutput {
-    pub run: String,
-    pub root: String,
-    pub repo: String,
-    pub commit: String,
-    pub at: String,
-    /// `clear`, `drifted` or `failed`.
-    pub state: DriftState,
-    pub output: String,
 }
 
 /// The answer of an operator's drift plan.
@@ -136,30 +123,6 @@ pub(super) fn drift_run_put(
         Err(StoreError::Conflict(_)) => Ok(false),
         Err(e) => Err(e),
     }
-}
-
-/// The key of a root's output in a drift run.
-pub(super) fn output_key(run: &str, root: &str) -> String {
-    format!("{DRIFT_PLANS}{run}/{root}")
-}
-
-fn output_read(
-    store: &dyn Store,
-    run: &str,
-    root: &str,
-) -> Result<Option<DriftOutput>, StoreError> {
-    let key = output_key(run, root);
-    let Some(record) = store.get(&key)? else {
-        return Ok(None);
-    };
-    let output =
-        serde_json::from_slice(&record.value).map_err(|e| StoreError::Io(format!("{key}: {e}")))?;
-    Ok(Some(output))
-}
-
-pub(super) fn output_put(store: &dyn Store, output: &DriftOutput) -> Result<(), StoreError> {
-    let value = serde_json::to_vec(output).expect("a record serializes");
-    super::plan::keep(store, &output_key(&output.run, &output.root), &value)
 }
 
 impl Ops {
@@ -224,20 +187,6 @@ impl Ops {
         let planned = self.start_drift(&config).await?;
         self.merge_due.notify_one();
         Ok(planned)
-    }
-
-    /// The output of the root `root` in the drift run `run`.
-    ///
-    /// # Errors
-    ///
-    /// `not_found` when there is none (any more), or the Store's failure.
-    pub fn drift_output(&self, run: &str, root: &str) -> Result<DriftOutput, OpError> {
-        output_read(&*self.store, run, root)?.ok_or_else(|| {
-            refused(
-                "not_found",
-                format!("no output of `{root}` in the drift plan {run}"),
-            )
-        })
     }
 
     /// Claims a drift run of `config`'s roots and starts it, unless one
@@ -311,6 +260,7 @@ impl Ops {
                 .ok_or_else(|| refused("internal", format!("{DRIFT_RUN}: written and gone")));
         }
         if !run.ended {
+            self.follow(Run::Drift, &run.id, &run.key);
             let started = self.executor.start_drift(&run.id, &run.key, &tokens).await;
             while let (generation, Some(mut now)) = drift_run_read(&*self.store)? {
                 if now.key != run.key {
@@ -328,6 +278,12 @@ impl Ops {
             started.map_err(|e| unavailable(format!("{e:#}")))?;
         }
         Ok(run.answer(false))
+    }
+
+    /// Whether the drift run `run`, not ended, is dead ([`Ops::start_dead`]).
+    pub(super) async fn drift_dead(&self, run: &DriftRun) -> Result<bool, OpError> {
+        let execution = run.execution.clone().or_else(|| run.started.clone());
+        self.start_dead(execution, &run.launcher, &run.key).await
     }
 
     /// The tip of `repo`'s default branch.
@@ -352,8 +308,8 @@ impl Ops {
             return Ok(());
         }
         if !run.ended {
-            let execution = run.execution.clone().or_else(|| run.started.clone());
-            if !self.start_dead(execution, &run.launcher, &run.key).await? {
+            self.follow(Run::Drift, &run.id, &run.key);
+            if !self.drift_dead(&run).await? {
                 return Ok(());
             }
             run.ended = true;
@@ -393,71 +349,6 @@ impl Ops {
         run.recorded = true;
         if drift_run_put(&*self.store, &run, generation)? {
             done.push(format!("recorded the drift plan {}", run.id));
-        }
-        Ok(())
-    }
-
-    /// The outcome of `root` in `run`, ended: its output as the execution
-    /// wrote it, else a failure written now, so that its link reads why.
-    fn outcome(
-        &self,
-        run: &DriftRun,
-        repo: &DriftRepo,
-        root: &str,
-    ) -> Result<DriftOutput, OpError> {
-        if let Some(output) = output_read(&*self.store, &run.id, root)? {
-            return Ok(output);
-        }
-        let output = DriftOutput {
-            run: run.id.clone(),
-            root: root.into(),
-            repo: repo.repo.clone(),
-            commit: repo
-                .commit
-                .clone()
-                .unwrap_or_else(|_| "no commit read".into()),
-            at: run.at.clone(),
-            state: DriftState::Failed,
-            output: repo
-                .commit
-                .clone()
-                .err()
-                .unwrap_or_else(|| "the drift run ended before it planned this root\n".into()),
-        };
-        output_put(&*self.store, &output)?;
-        Ok(output)
-    }
-
-    /// Removes the outputs neither a repository's drift nor a body its issue
-    /// may show links any more, the last run's aside. While a body is being
-    /// written, which may link any of them, none goes: a later pass removes
-    /// them.
-    async fn prune_outputs(&self) -> Result<(), StoreError> {
-        // listed first: what a run started since writes is not among them
-        let outputs = self.store.list(DRIFT_PLANS)?;
-        let (_, Some(last)) = drift_run_read(&*self.store)? else {
-            return Ok(());
-        };
-        let mut linked = BTreeSet::new();
-        for key in self.store.list(ROOT_DRIFT)? {
-            let repo = key[ROOT_DRIFT.len()..].replacen('.', "/", 1);
-            let (_, drift) = drift_read(&*self.store, &repo)?;
-            if self.publishing(&drift).await {
-                return Ok(());
-            }
-            linked.extend(drift.plans.iter().map(|(root, f)| output_key(&f.run, root)));
-            linked.extend(outputs.iter().filter(|key| drift.may_link(key)).cloned());
-        }
-        for key in outputs {
-            if linked.contains(&key) || key.starts_with(&output_key(&last.id, "")) {
-                continue;
-            }
-            if let Some(record) = self.store.get(&key)? {
-                match self.store.delete(&key, record.generation) {
-                    Ok(()) | Err(StoreError::Conflict(_)) => {}
-                    Err(e) => return Err(e),
-                }
-            }
         }
         Ok(())
     }

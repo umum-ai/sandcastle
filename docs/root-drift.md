@@ -99,9 +99,12 @@ not plan read failed until the next run.
 
 ## The output of a drift plan
 
-Each output is kept under `drift-plans/<run>/<root>` while a repository's drift, or
-a body its issue may show, links it: a pass removes it only once GitHub answered an
-edit without that link, and while no edit is under way. The issue, which anyone who
+Each output (`roots/drift_output.rs`) is kept under `drift-plans/<run>/<root>` while a
+repository's drift, or a body its issue may show, links it, and 7 days more, counted
+on the clock from when GitHub answered the edit that removed its last link, whatever
+its run's age (`unlinked` on the record): a link someone read in the issue still
+answers then. An output the issue never linked goes with the next pass that finds it
+so. No output goes while an edit is under way. The issue, which anyone who
 reads the repository reads, links `<public_url>/v1/drift-plans/<run>/<root>`: a REST
 read behind Sandcastle's access tokens, `allow` checked on the call
 ([auth](auth.md)), never a capability link.

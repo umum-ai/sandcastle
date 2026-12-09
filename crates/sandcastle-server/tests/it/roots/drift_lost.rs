@@ -8,7 +8,7 @@ use std::{sync::Arc, time::Duration};
 use axum::http::StatusCode;
 use sandcastle_core::{
     replies::POST_GRACE,
-    roots::{Drift, DriftState, drift_read},
+    roots::{Drift, DriftState, KEPT, drift_read},
 };
 
 use crate::common::{
@@ -62,18 +62,19 @@ async fn lose_answer(w: &RootsWorld) {
 }
 
 /// Whether the drift issue links the output of `network` in `run`, which
-/// then opens for an account of `allow`.
+/// opens for an account of `allow` then, and for [`KEPT`] after.
 async fn links(w: &RootsWorld, run: &DriftStart) -> bool {
     let path = format!("/{}/network", run.run);
     let (_, body) = issue(w).await.unwrap();
     let linked = body.contains(&format!("/v1/drift-plans{path})"));
     let (code, _) = rest(w, "GET", Some(AGENT), &path).await;
-    assert_eq!(code, if linked { 200 } else { 404 }, "{body}");
+    assert_eq!(code, 200, "{body}");
     linked
 }
 
 /// The issue links the last drift's output until GitHub shows the body that
-/// no longer does: it opens all that while, and goes after.
+/// no longer does: it opens all that while, and goes [`KEPT`] after GitHub
+/// answered that edit, whatever its run's age.
 #[tokio::test]
 async fn an_output_stays_while_the_issue_links_it() {
     let w = RootsWorld::new(&[], false).await;
@@ -107,7 +108,15 @@ async fn an_output_stays_while_the_issue_links_it() {
     w.pass().await;
     let (_, body) = issue(&w).await.unwrap();
     assert!(!body.contains(&path), "{body}");
+    w.h.clock
+        .advance(KEPT.checked_sub(Duration::from_secs(1)).unwrap());
+    w.pass().await;
+    let (code, output) = rest(&w, "GET", Some(AGENT), &path).await;
+    assert_eq!((code, &output["run"]), (200, &json!(first.run)));
+    w.h.clock.advance(Duration::from_secs(1));
+    w.pass().await;
     assert_eq!(rest(&w, "GET", Some(AGENT), &path).await.0, 404);
+    assert!(recorded(&w).unlinked.is_empty());
 }
 
 /// The answer to the issue's creation is lost and the drift is gone by the

@@ -16,7 +16,8 @@ use crate::{
 
 use super::{
     drift::DriftState,
-    drift_plan::{DriftOutput, DriftRepo, DriftRun, drift_run_put, drift_run_read, output_put},
+    drift_output::{DriftOutput, output_put},
+    drift_plan::{DriftRepo, DriftRun, drift_run_put, drift_run_read},
 };
 
 /// A drift run, as `sandcastle drift-run` puts it together.

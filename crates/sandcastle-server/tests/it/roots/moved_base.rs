@@ -3,8 +3,10 @@
 //! each applied root reads `applied_unmerged`, the reply keeps what was
 //! applied on which merge commit and asks for a new approval of the
 //! selection taken again on the new base. A base moved to the PR's head
-//! merges the PR on GitHub; its roots are then planned on the base's tip
-//! itself and recorded merged there with no `updateRefs`.
+//! merges the PR on GitHub: holding the very tree the roots were applied
+//! from, it is recorded merged there; moved on by another commit since, its
+//! roots are planned on the base's tip itself and recorded merged there,
+//! with no `updateRefs` either way.
 
 use crate::common::{
     root_plans::FakePlans,
@@ -14,6 +16,7 @@ use crate::common::{
 use super::*;
 
 use applying::{AGENT, applied, offered};
+use holding::{holder, move_main};
 use merge_advance::{applied_both, arm_move, update_refs};
 use planning::{APPROVER, NET_APP, approve, published, run, starts};
 use status::{states, status};
@@ -91,17 +94,19 @@ async fn roots_moved_base_reads_applied_unmerged() {
 }
 
 /// A PR of [`NET_APP`] both of whose roots were applied, its base moved to
-/// its head by someone else between Sandcastle's read and its write: the
-/// PR, its old sets, the merge commit they were applied on and the old id.
+/// its head by someone else, then on by a commit of their own, before a
+/// pass looks: the PR, its old sets, the merge commit they were applied on
+/// and the old id.
 async fn moved_to_head(
     w: &mut RootsWorld,
     plans: &std::sync::Arc<FakePlans>,
 ) -> (u64, [String; 2], String, String) {
     let (n, sets, _) = applied_both(w, plans).await;
     let (old, merge) = (w.id(n), w.record(n).approved.unwrap().merge.unwrap());
-    arm_move(w, json!({ "head_of": n })).await;
+    move_main(w, &json!({ "head_of": n })).await;
+    w.push("main", &[("README.md", "someone else's\n")]).await;
     w.pass().await;
-    assert_eq!(update_refs(w).await, 1);
+    assert_eq!(update_refs(w).await, 0);
     (n, sets, merge, old)
 }
 
@@ -110,8 +115,6 @@ async fn roots_base_moved_to_the_head_reads_applied_unmerged() {
     let mut w = RootsWorld::new(&[NET_APP], false).await;
     let plans = FakePlans::new();
     let (n, sets, merge, old) = moved_to_head(&mut w, &plans).await;
-    let head = w.record(n).head;
-    assert_eq!(w.main().await, head);
     let pull = w.pull(n).await;
     assert_eq!(
         (pull["merged"].as_bool(), pull["mergeable"].is_null()),
@@ -132,6 +135,34 @@ async fn roots_base_moved_to_the_head_reads_applied_unmerged() {
     unmerged(&w, n, &sets, &merge, &old).await;
 }
 
+/// Every root applied, its base moved to its head by someone else, found by
+/// the pass before its write or by the write refused: the very tree
+/// applied, so the PR is recorded merged there, its roots not asked again.
+#[tokio::test]
+async fn roots_base_moved_to_the_head_once_applied_reads_merged() {
+    for armed in [false, true] {
+        let mut w = RootsWorld::new(&[NET_APP], false).await;
+        let plans = FakePlans::new();
+        let (n, _, _) = applied_both(&mut w, &plans).await;
+        let (id, head) = (w.id(n), w.record(n).head);
+        if armed {
+            arm_move(&w, json!({ "head_of": n })).await;
+        } else {
+            move_main(&w, &json!({ "head_of": n })).await;
+        }
+        w.pass().await;
+        assert_eq!(update_refs(&w).await, u64::from(armed));
+        let approved = w.record(n).approved.unwrap();
+        assert!(approved.merged && w.record(n).unmerged.is_empty());
+        assert_eq!((approved.merge, w.id(n)), (Some(head.clone()), id));
+        let body = w.reply(n).await;
+        assert!(body.contains("the pull request is merged"), "{body}");
+        assert!(body.contains(&head), "{body}");
+        w.pass().await;
+        assert_eq!(holder(&w, "network"), None);
+    }
+}
+
 #[tokio::test]
 async fn roots_status_on_a_base_moved_to_the_head() {
     let mut w = RootsWorld::new(&[NET_APP], false).await;
@@ -139,8 +170,8 @@ async fn roots_status_on_a_base_moved_to_the_head() {
     let (n, _, merge, _) = moved_to_head(&mut w, &plans).await;
     let (code, read) = status(&w, APPROVER, n).await;
     assert_eq!(code, 200, "{read}");
-    let head = w.record(n).head;
-    assert_eq!(read["github"], json!({"merged": true, "base_tip": head}));
+    let tip = w.main().await;
+    assert_eq!(read["github"], json!({"merged": true, "base_tip": tip}));
     assert_eq!(
         (read["merged"].as_bool(), read["merge_commit"].is_null()),
         (Some(false), true)
@@ -158,7 +189,7 @@ async fn roots_base_at_the_head_is_planned_and_recorded_merged() {
     let mut w = RootsWorld::new(&[NET_APP], false).await;
     let plans = FakePlans::new();
     let (n, _, _, _) = moved_to_head(&mut w, &plans).await;
-    let (head, made, before) = (w.record(n).head, w.created().await.len(), starts(&w).len());
+    let (head, made, before) = (w.main().await, w.created().await.len(), starts(&w).len());
     let id = approve(&mut w, n).await;
     w.pass().await;
     // planned on the base's tip itself: no commit made
@@ -190,7 +221,7 @@ async fn roots_base_at_the_head_is_planned_and_recorded_merged() {
     );
     assert_eq!(
         (update_refs(&w).await, w.main().await, w.id(n)),
-        (1, head.clone(), id)
+        (0, head.clone(), id)
     );
     let (_, read) = status(&w, APPROVER, n).await;
     assert_eq!(

@@ -10,8 +10,9 @@
 //! be read. A taken delivery is a command by comment only when it is an
 //! `issue_comment` `created` on an issue or a pull request, sent by the
 //! comment's author, who is no bot, whose body starts with the word
-//! `sandcastle`, whose author is in `allow` (or, for `approve`,
-//! `approve-config` and `unlock`, an approver) and may write to the issue's
+//! `sandcastle`, whose author is in `allow` (or, for an approver's command,
+//! an approver; for `unlock-root`, anyone, who is refused `not_approver`
+//! unless one) and may write to the issue's
 //! repository (GitHub's collaborator permission `admin` or `write`). Any
 //! other is ignored (204), nothing recorded, as is one whose `created_at`
 //! is no RFC 3339 UTC time: that time is the command's `issued_at`, which
@@ -119,14 +120,18 @@ async fn take(ops: &Ops, event: &IssueComment) -> Result<bool, OpError> {
     // an approver needs no `allow` for an approver's command, as over REST
     let approvers = matches!(
         words.first(),
-        Some(&("approve" | "approve-config" | "unlock" | "apply" | "unlock-root"))
+        Some(&("approve" | "approve-config" | "unlock" | "apply"))
     );
+    // and anyone who may write is told that an `unlock-root` is an approver's
+    let allowed = words.first() == Some(&"unlock-root")
+        || ops.allowed(author)
+        || approvers && ops.approver(author);
     let ignored = event.action != "created"
         || event.sender.login != *author
         || comment.user.kind == "Bot"
         || first != Some("sandcastle")
         || watermark::second(&comment.created_at).is_none()
-        || !(ops.allowed(author) || approvers && ops.approver(author));
+        || !allowed;
     let repo = &event.repository.full_name;
     if ignored || !ops.writes(repo, author).await? {
         return Ok(false);

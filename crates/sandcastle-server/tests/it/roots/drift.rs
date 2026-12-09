@@ -62,7 +62,7 @@ async fn status(w: &RootsWorld, sha: &str) -> Option<(String, String, String)> {
 }
 
 /// [`merge_as`] by a squash.
-async fn merge_by_hand(w: &mut RootsWorld, n: u64) -> String {
+pub async fn merge_by_hand(w: &mut RootsWorld, n: u64) -> String {
     merge_as(w, n, "squash").await
 }
 

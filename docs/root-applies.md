@@ -114,7 +114,12 @@ directory and plugin cache go under the work directory.
 
 Each root's state is written on the apply's record before its apply begins
 (`applying`) and after it (`applied`, or `failed` with the end of its
-output and its link, `/logs/roots-apply-<set id>/<n>/<id>`). A failure does
+output and its link, `/logs/roots-apply-<set id>/<n>/<id>`). That outcome counts from then
+on, published by a pass or not (`roots/outcomes.rs`): a selection taken again
+(a push, a moved base) keeps each root applied by then selected and
+`applied_unmerged` with its set and merge commit, and a hand merge reports
+only the roots not applied. A root such an apply applies after its approval
+went void is shown so by the next pass. A failure does
 not stop the set's other roots. A root whose apply failed shows its
 failure and link, and nothing more runs for it in this milestone; a root
 following it waits; an apply of the same set again is refused

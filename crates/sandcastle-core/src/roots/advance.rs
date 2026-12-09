@@ -11,6 +11,9 @@
 //! - at the base commit the plans were made on: the branch is moved to the
 //!   merge commit, fast-forward only from that commit, with the write
 //!   token, and the PR recorded merged once the move is answered;
+//! - at another commit of the very tree the roots were applied from, GitHub
+//!   reading the PR merged: someone merged it once everything was applied,
+//!   and it is recorded merged there with no write;
 //! - anywhere else, or the move refused because the branch moved: the
 //!   branch is left where it is, and the PR's selection is taken again on
 //!   it, with the roots applied before, which read `applied_unmerged`.
@@ -22,7 +25,7 @@ use crate::{
     basis::Basis,
     faults::fault,
     ops::{OpError, Ops},
-    providers::Advance,
+    providers::{Advance, PullRevision},
     staging::rfc3339,
 };
 
@@ -80,7 +83,9 @@ impl Ops {
             return self.merged(basis, pr, generation, line).await;
         }
         if revision.base != pr.base || base_sha != pr.base_sha {
-            return self.unmerged(basis, &pr, generation, &base_sha).await;
+            return self
+                .moved_on(basis, pr, generation, &revision, base_sha)
+                .await;
         }
         // one pass at a time submits the write: the others leave it to it
         let Some((_claim, generation)) = self.claim_advance(basis, &mut pr, generation).await?
@@ -116,7 +121,8 @@ impl Ops {
                 if (&revision.head, &revision.base, &base_sha) == (&pr.head, &pr.base, &merge) {
                     return self.merged(basis, pr, generation, line).await;
                 }
-                self.unmerged(basis, &pr, generation, &base_sha).await
+                self.moved_on(basis, pr, generation, &revision, base_sha)
+                    .await
             }
             refused @ (Advance::NotFastForward | Advance::Forbidden) => Err(unavailable(format!(
                 "{what} from {} to {merge}: refused ({refused:?})",
@@ -185,6 +191,39 @@ impl Ops {
             |pr: &RootPr| pr.approved.as_ref().and_then(|a| a.advancer.as_ref()) == Some(&self.me);
         let now = read(&*self.store, basis)?.filter(|(_, pr)| mine(pr));
         Ok(now.map(|(generation, _)| (claim, generation)))
+    }
+
+    /// `pr`, every root of it applied, when someone else moved its base to
+    /// `base_sha`. GitHub reads it merged and the base holds the very tree
+    /// the roots were applied from: a merge by hand of all that is applied,
+    /// recorded there. Else the base moved ([`Self::unmerged`]).
+    async fn moved_on(
+        &self,
+        basis: &Basis,
+        mut pr: RootPr,
+        generation: u64,
+        revision: &PullRevision,
+        base_sha: String,
+    ) -> Result<Vec<String>, OpError> {
+        if revision.merged && revision.base == pr.base {
+            let (id, merge) = due(&pr).expect("every root applied");
+            let what = format!("the trees of {merge} and {base_sha} of {}", pr.basis);
+            let trees = async {
+                let applied = self.github.git_commit(&basis.repo, &merge).await?;
+                let base = self.github.git_commit(&basis.repo, &base_sha).await?;
+                anyhow::Ok(applied.zip(base).is_some_and(|(a, b)| a.tree == b.tree))
+            };
+            let same = self.bounded(&what, trees).await;
+            if same.map_err(|e| unavailable(format!("{e:#}")))? {
+                let line = format!(
+                    "{}: merged by hand once every root of approval {id} was applied: recorded at {base_sha}",
+                    pr.basis
+                );
+                pr.approved.as_mut().expect("due").merge = Some(base_sha);
+                return self.merged(basis, pr, generation, line).await;
+            }
+        }
+        self.unmerged(basis, &pr, generation, &base_sha).await
     }
 
     /// `pr`'s base moved to `base_sha` before Sandcastle's merge: the branch

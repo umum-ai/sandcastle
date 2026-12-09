@@ -74,8 +74,11 @@ impl Ops {
     /// its start and then every `limits.expiry_interval` of the current
     /// config on the clock (its default while nothing is approved; a
     /// config's approval ends a wait, and the next one is the approved
-    /// config's; a root approval ends it with a pass at once), each followed by the replies still owed posted
-    /// ([`Ops::publish`]). Its log (stderr) gets the sweep's lines and the
+    /// config's), each followed by the replies still owed posted
+    /// ([`Ops::publish`]). What lets the roots' flow go on ends the wait with
+    /// a pass at once: an approval, an apply admitted, an unlock, a step the
+    /// last pass made, and the end of a run a pass saw unfinished, asked
+    /// for while one is ([`crate::roots::WATCH`]). Its log (stderr) gets the sweep's lines and the
     /// replies posted.
     pub async fn background(&self) {
         loop {
@@ -91,9 +94,12 @@ impl Ops {
                 let mut due = pin!(self.merge_due.notified());
                 due.as_mut().enable();
                 tokio::select! {
-                    () = self.clock.sleep(self.limits().expiry_interval) => break,
+                    // a pass due at once waits out nothing
+                    biased;
                     () = due => break,
+                    () = self.clock.sleep(self.limits().expiry_interval) => break,
                     () = approved => {}
+                    () = self.watch_runs() => {}
                 }
             }
         }
@@ -180,6 +186,7 @@ impl Ops {
         if let Err(e) = self.close_down(by, &mut done).await {
             fail("closed bases", &e, op_on_store(&e));
         }
+        let before = self.roots_made();
         // boxed: its GitHub calls would grow every caller's future past clippy's limit
         if let Err(e) = Box::pin(self.merge_commits(&mut done)).await {
             fail("the roots' merge commits", &e, op_on_store(&e));
@@ -189,6 +196,11 @@ impl Ops {
         }
         if let Err(e) = Box::pin(self.drift_pass(&mut done)).await {
             fail("the drift of the roots", &e, op_on_store(&e));
+        }
+        if let (Ok(before), Ok(after)) = (before, self.roots_made())
+            && before != after
+        {
+            self.merge_due.notify_one();
         }
         let mut swept = Vec::new();
         let limits = &self.limits();

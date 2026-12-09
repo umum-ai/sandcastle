@@ -93,7 +93,8 @@ order; any other is ignored (answered 204), nothing recorded and no reply:
 6. the author is in the current config's `allow`, or, for `approve`,
    `approve-config`, `apply` and `unlock` (the first word after `sandcastle`), is an
    approver ([trust](trust.md#approvers)): an approver needs no `allow`, as
-   over REST;
+   over REST. An `unlock-root` is taken from anyone who may write (7): one
+   who is no approver is answered `not_approver`;
 7. the author may write to the repository of the issue or pull request:
    GitHub's collaborator permission (`GET
    /repos/{owner}/{repo}/collaborators/{user}/permission`, read as the App

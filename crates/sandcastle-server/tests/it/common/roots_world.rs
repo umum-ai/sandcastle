@@ -87,6 +87,8 @@ enum Held {
 pub struct Gate {
     armed: Mutex<Option<(String, String, Held)>>,
     kept: Mutex<Option<Request>>,
+    /// The path whose every request is answered 502, while one is.
+    down: Mutex<Option<String>>,
     pub reached: tokio::sync::Notify,
     pub release: tokio::sync::Notify,
 }
@@ -106,6 +108,9 @@ impl Gate {
     /// What to do with `method path`, when it is the request armed,
     /// disarming it.
     fn take(&self, method: &str, path: &str) -> Option<Held> {
+        if self.down.lock().unwrap().as_deref() == Some(path) {
+            return Some(Held::Answered(StatusCode::BAD_GATEWAY));
+        }
         let hit = (self.armed.lock().unwrap()).take_if(|(m, p, _)| m == method && p == path);
         hit.map(|(_, _, held)| held)
     }
@@ -263,6 +268,11 @@ impl RootsWorld {
             .unwrap();
         let (status, body) = super::send(self.f.router.clone(), request).await;
         (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+    }
+
+    /// Answers each request of `path` 502 from now on; none: no more.
+    pub fn down(&self, path: Option<&str>) {
+        *self.gate.down.lock().unwrap() = path.map(str::to_owned);
     }
 
     /// The request the gate answered itself ([`Gate::answer`]) reaches the

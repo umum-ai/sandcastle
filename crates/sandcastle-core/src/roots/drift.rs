@@ -24,7 +24,7 @@ use crate::{
     store::{Store, StoreError},
 };
 
-use super::{ApplyState, RootPr, read};
+use super::{ApplyState, RootPr, drift_output::links, read};
 
 pub const ROOT_DRIFT: &str = "root-drift/";
 
@@ -50,18 +50,29 @@ pub struct Drift {
     /// its outcome is unknown: it may land until
     /// [`crate::replies::POST_GRACE`] after.
     pub writing: Option<Duration>,
+    /// The outputs of drift plans the issue links no more, by key, each
+    /// with when GitHub answered the write that removed its last link.
+    #[serde(default)]
+    pub unlinked: BTreeMap<String, Duration>,
     /// The process writing to GitHub, while one is: the others leave it to
     /// it while it lives.
     pub publisher: Option<String>,
 }
 
 impl Drift {
-    /// Whether a body GitHub may show links the drift plan's output under
-    /// `key`.
-    pub(super) fn may_link(&self, key: &str) -> bool {
-        // as a body holds it, less the instance's URL
-        let link = format!("/v1/{key})");
-        self.bodies.iter().any(|body| body.contains(&link))
+    /// GitHub answered at `now` that its issue shows `body` alone (none: it
+    /// has no issue): the outputs linked by the bodies before it and not by
+    /// it are linked no more from now on.
+    pub(super) fn shows(&mut self, body: Option<&str>, now: Duration) {
+        let before = std::mem::replace(
+            &mut self.bodies,
+            body.map(str::to_owned).into_iter().collect(),
+        );
+        (self.unlinked).extend(before.iter().flat_map(|b| links(b)).map(|key| (key, now)));
+        for key in body.into_iter().flat_map(links) {
+            self.unlinked.remove(&key);
+        }
+        self.writing = None;
     }
 }
 

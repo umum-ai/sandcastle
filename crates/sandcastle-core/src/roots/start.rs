@@ -31,6 +31,7 @@ use super::{
     advance::due as every_root_applied,
     apply::{ApplyRecord, apply_put, apply_read},
     event::unavailable,
+    follow::Run,
     lock::{RootLocks, locks_read, reopened, waits},
     read,
     recovery::Recovery,
@@ -290,19 +291,23 @@ impl Ops {
         if revision.base != pr.base || base_sha != pr.base_sha {
             let merge = pr.approved.as_ref().and_then(|a| a.merge.as_deref());
             if revision.base == pr.base
-                && Some(base_sha.as_str()) == merge
+                && (Some(base_sha.as_str()) == merge || revision.merged)
                 && every_root_applied(pr).is_some()
             {
-                // every root applied, the base at the merge commit is no
-                // moved base: the advance records the merge; with a root
+                // every root applied, the base at the merge commit, or the
+                // PR merged by hand, is the advance's to judge; with a root
                 // outstanding, someone else's move is one like any other
                 return Ok(Some(Vec::new()));
             }
             let Some(config) = self.current()? else {
                 return Ok(Some(Vec::new()));
             };
-            self.select(&config, basis, &pr.head, Some(generation))
-                .await?;
+            if !self
+                .select(&config, basis, &pr.head, Some(generation))
+                .await?
+            {
+                return Ok(Some(Vec::new()));
+            }
             let id = pr.approval.as_deref().unwrap_or_default();
             return Ok(Some(vec![format!(
                 "{}: its base {} moved to {base_sha}: approval {id} and its plan sets are void, its roots \
@@ -357,8 +362,13 @@ impl Ops {
             ),
         };
         if !run_put(&*self.store, &run, generation)? {
+            // claimed by another's pass
+            if let Some((_, theirs)) = run_read(&*self.store, &run.id)? {
+                self.follow(Run::Plan, &run.id, &theirs.key);
+            }
             return Ok(None);
         }
+        self.follow(Run::Plan, &run.id, &run.key);
         let start = self.executor.start_root(&run.id, &run.key, token);
         let started = start.await.map_err(|e| unavailable(format!("{e:#}")))?;
         // the run may take its lease meanwhile: read again
@@ -393,7 +403,10 @@ impl Ops {
     ) -> Result<Option<String>, OpError> {
         let key = crate::receipts::new_request_id()?;
         (apply.launcher, apply.key) = (Some(self.me.clone()), Some(key.clone()));
-        if !apply_put(&*self.store, &apply, generation)? {
+        let claimed = apply_put(&*self.store, &apply, generation)?;
+        // its one start, also when another's pass claimed it
+        self.follow(Run::Apply, &apply.set, &key);
+        if !claimed {
             return Ok(None);
         }
         let start = self.executor.start_apply(&apply.set, &key, token);

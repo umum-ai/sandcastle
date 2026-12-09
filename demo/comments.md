@@ -23,14 +23,15 @@ The accounts, and what a command of each gets:
 | `demo-agent` | yes | `write` | a reply |
 | `demo-approver` | yes | `admin` | a reply |
 | `demo-reader` | yes | `read` | nothing (no write access) |
-| `demo-outsider` | no | `write` | nothing (not in `allow`) |
+| `demo-outsider` | no | `write` | nothing (not in `allow`); its `sandcastle unlock-root` alone is answered, `not_approver` |
 | `demo-bot[bot]` (type Bot) | no | `none` | nothing (a bot) |
 | `sandcastle-stand[bot]` (type Bot) | no | `none` | nothing: Sandcastle's own bot, the author of its replies, which only Sandcastle posts as (with the App's installation tokens) |
 
 Posting a comment: the page's form (pick the account, write the body,
 *Comment*), or `SANDCASTLE_COMMENT`, the script `stack-up` prints, with an
 account (`demo-agent`, `demo-outsider`, `demo-approver`, `demo-reader` or
-`demo-bot[bot]`), the issue's or PR's number and the body; it prints the
+`demo-bot[bot]`), the issue's or PR's number (of `demo/hello`; of another
+repository `<owner>/<repo>#<number>`) and the body; it prints the
 comment's JSON, its `id` among it. `SANDCASTLE_POST_COMMENT` is its first
 example written out. The demo bot also posts from the page's form, or with
 its token over GitHub's API:

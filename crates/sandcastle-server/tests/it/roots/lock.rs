@@ -254,8 +254,9 @@ async fn a_hand_merged_holder_releases_the_waiting_pr() {
     w.pass().await;
     let before = starts(&w).len();
     assert!(run_apply(&w, &apply_start(&w, &set), &plans).await);
-    // someone merges #2 by hand before Sandcastle records it
+    // someone merges #2 by hand, and more, before Sandcastle records it
     move_main(&w, &json!({ "head_of": two })).await;
+    w.push("main", &[("README.md", "more\n")]).await;
     for _ in 0..3 {
         w.pass().await;
         assert!(!asks_approval(&w, one).await, "{}", w.reply(one).await);

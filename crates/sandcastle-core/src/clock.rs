@@ -107,6 +107,20 @@ impl ManualClock {
             .await;
     }
 
+    /// Returns once a task sleeps on this clock until later than `past` from
+    /// now, every sleeper having seen the time: a loop waits out its
+    /// interval, whatever it polls meanwhile, and no call's timeout is as
+    /// long.
+    pub async fn until_sleeping_past(&self, past: Duration) {
+        let mut sleepers = self.sleepers.subscribe();
+        let _ = sleepers
+            .wait_for(|all| {
+                let now = self.now();
+                all.iter().all(|s| s.seen == now) && all.iter().any(|s| s.end > now + past)
+            })
+            .await;
+    }
+
     /// Runs `hook` in every later sleep between its registration and its
     /// first read of the time, in the sleeping task.
     ///

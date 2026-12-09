@@ -45,6 +45,9 @@ pub async fn comment_unlock(w: &mut RootsWorld, user: usize, n: u64, root: &str)
     w.comment(user, PLATFORM, n, &body).await
 }
 
+/// The demo account outside `allow` and no approver, which may write.
+const OUTSIDER: usize = 1;
+
 /// PR `n` of [`NET`] planned, applied (its run ended), then closed before
 /// a pass advanced its base: it holds `network` with no apply under way.
 async fn closed_holder(plans: &Arc<FakePlans>) -> (RootsWorld, u64) {
@@ -212,6 +215,22 @@ async fn a_stranger_is_refused() {
     // demo-agent is in `allow`, so its comment is taken, and refused
     let answer = comment_unlock(&mut w, AGENT, n, "network").await;
     assert!(answer.contains("(`not_approver`)"), "{answer}");
+    assert_eq!(holder(&w, "network"), Some(pr(n)));
+    // demo-outsider is not, may write to the repository, and is told too
+    let answer = comment_unlock(&mut w, OUTSIDER, n, "network").await;
+    assert!(answer.contains("(`not_approver`)"), "{answer}");
+    let before = w.comments(PLATFORM, n).await.len();
+    for body in [
+        "sandcastle unlock network some-lock",
+        "sandcastle apply 0123456789abcdef",
+        "sandcastle list",
+    ] {
+        let path = format!("/repos/{PLATFORM}/issues/{n}/comments");
+        let (code, _) = w.post(OUTSIDER, &path, &json!({ "body": body })).await;
+        assert_eq!(code, 201);
+        assert_eq!(w.f.answers.recv().await.unwrap(), 204, "{body}");
+    }
+    assert_eq!(w.comments(PLATFORM, n).await.len(), before + 3, "no reply");
     assert_eq!(holder(&w, "network"), Some(pr(n)));
     let (_, locks) = sandcastle_core::roots::locks_read(&*w.h.store, PLATFORM).unwrap();
     assert!(locks.unlocks.is_empty() && locks.roots["network"].released.is_none());

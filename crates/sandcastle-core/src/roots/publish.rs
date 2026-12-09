@@ -17,13 +17,13 @@
 use crate::{
     basis::Basis,
     ops::{OpError, Ops},
-    providers::Launch,
 };
 
 use super::{
     ApplyState, RootPr,
     admission::admission_of,
     apply::{ApplyRecord, apply_put, apply_read},
+    follow::Run,
     lock::locks_read,
     put, read,
     run::{run_read, saved_set},
@@ -52,6 +52,9 @@ impl Ops {
             && run.merge == merge
         {
             new.extend(saved_set(&*self.store, &id)?);
+            if new.is_empty() && run.failed.is_none() && run.starts > 0 {
+                self.follow(Run::Plan, &id, &run.key);
+            }
         }
         if new.is_empty() || !self.live_head(basis, &pr).await? {
             return Ok(Vec::new());
@@ -93,6 +96,7 @@ impl Ops {
         if !done.is_empty() {
             self.roots_reply(basis, &pr).await?;
         }
+        done.extend(self.late_outcomes(basis).await?);
         Ok(done)
     }
 
@@ -148,25 +152,18 @@ impl Ops {
         apply: ApplyRecord,
         generation: u64,
     ) -> Result<Option<String>, OpError> {
-        let mut id = apply.started.clone();
-        if id.is_none() {
-            let launcher = apply.launcher.as_deref().unwrap_or_default();
-            if self.executor.alive(launcher).await.map_err(|e| gone(&e))? {
-                return Ok(None);
-            }
-            let key = apply.key.as_deref().unwrap_or_default();
-            if let Launch::Execution(started) =
-                self.executor.launched(key).await.map_err(|e| gone(&e))?
-            {
-                id = Some(started);
-            }
-        }
-        if let Some(id) = &id
-            && self.executor.alive(id).await.map_err(|e| gone(&e))?
-        {
+        self.follow(Run::Apply, &apply.set, apply.key.as_deref().unwrap_or(""));
+        if !self.apply_dead(&apply).await? {
             return Ok(None);
         }
         self.end_interrupted(apply, generation)
+    }
+
+    /// Whether the claimed run of `apply` is dead ([`Ops::start_dead`]).
+    pub(super) async fn apply_dead(&self, apply: &ApplyRecord) -> Result<bool, OpError> {
+        let launcher = apply.launcher.as_deref().unwrap_or_default();
+        let key = apply.key.as_deref().unwrap_or_default();
+        self.start_dead(apply.started.clone(), launcher, key).await
     }
 
     /// Ends `apply`, read at `generation`: each root without an outcome
@@ -223,8 +220,4 @@ fn current(pr: &RootPr) -> Option<(String, String, Vec<String>)> {
     }
     let held = approved.sets.iter().map(|s| s.id.clone()).collect();
     Some((approved.id.clone(), approved.merge.clone()?, held))
-}
-
-fn gone(e: &anyhow::Error) -> OpError {
-    super::event::unavailable(format!("{e:#}"))
 }

@@ -69,7 +69,7 @@ impl Ops {
 
     /// Whether `run`'s last start is dead ([`Ops::start_dead`]): the
     /// lease's execution, or the one its start returned.
-    async fn plan_dead(&self, run: &RunRecord) -> Result<bool, OpError> {
+    pub(super) async fn plan_dead(&self, run: &RunRecord) -> Result<bool, OpError> {
         let id = run.execution.clone().or_else(|| run.started.clone());
         self.start_dead(id, &run.launcher, &run.key).await
     }

@@ -131,9 +131,8 @@ impl Ops {
                 })?;
                 return Err(unavailable(format!("{what}: it is gone")));
             }
-            update(&*self.store, repo, |d| {
-                (d.bodies, d.writing) = (vec![body.clone()], None);
-            })?;
+            let now = self.clock.now();
+            update(&*self.store, repo, |d| d.shows(Some(&body), now))?;
             done.push(format!("{repo}: edited its drift issue #{number}"));
         }
         let (_, drift) = drift_read(&*self.store, repo)?;
@@ -171,9 +170,8 @@ impl Ops {
         } else if self.may_land(drift.writing) {
             return Ok(None);
         } else if !found_drift(drift) {
-            update(&*self.store, repo, |d| {
-                (d.bodies, d.writing) = (Vec::new(), None);
-            })?;
+            let now = self.clock.now();
+            update(&*self.store, repo, |d| d.shows(None, now))?;
             return Ok(None);
         } else {
             self.sending(repo, body)?;
@@ -184,9 +182,10 @@ impl Ops {
             done.push(format!("{repo}: opened its drift issue #{opened}"));
             (opened, body.to_owned())
         };
+        let now = self.clock.now();
         update(&*self.store, repo, |d| {
             (d.issue, d.pinned) = (Some(number), false);
-            (d.bodies, d.writing) = (vec![shown.clone()], None);
+            d.shows(Some(&shown), now);
         })?;
         Ok(Some(number))
     }

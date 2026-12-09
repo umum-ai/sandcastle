@@ -120,7 +120,8 @@ nothing, even after another PR took the root since: an unlock refused is
 tried again by a new command (a new comment, another key).
 
 Refused, changing nothing: `not_approver` from anyone but an approver (as
-an approval is); `root_not_held` for a root no PR holds; `root_applying`
+an approval is; by comment, from any account that may write to the
+repository, in `allow` or not); `root_not_held` for a root no PR holds; `root_applying`
 while the apply whose admission took it has a root with no outcome yet
 (admitted and not started, or running, a root of a multi-root apply still
 pending among them), so no admitted apply of a former holder ever runs on a

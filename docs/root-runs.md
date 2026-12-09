@@ -259,8 +259,11 @@ revision](root-applies.md#the-live-revision) reads it):
   a later pass takes the PR up again. A write with no answer records
   nothing: the next pass finds the branch at the merge commit, or where it
   was, and goes on from there;
-- the base branch anywhere else (someone moved it, also to the PR's head):
-  it is left where it is, never overwritten. The PR's selection is taken
+- the base branch at another commit of the very tree of the merge commit
+  (compared by their `tree`), GitHub reading the PR `merged`: someone merged
+  it once every root was applied, so it is recorded merged at that commit,
+  with no write, no drift entry and nothing to approve again;
+- the base branch anywhere else (someone moved it): it is left where it is, never overwritten. The PR's selection is taken
   again on it, as for any moved base ([root
   applies](root-applies.md#the-live-revision)), with the roots applied
   before: their outcomes move to the record's `unmerged` (each root, the

@@ -12,11 +12,12 @@ use crate::{
 };
 
 use super::{
-    ApplyState, RootPr, Unmerged,
+    RootPr,
     admission::interrupted,
     approval_id,
     drift::drift_read,
     lock::{RootLocks, locks_read, waits},
+    outcomes::{carried, recorded},
     owe_reply, put, read, reply_id,
 };
 
@@ -32,30 +33,6 @@ pub(super) fn unavailable(message: String) -> OpError {
         code: "github_unavailable".into(),
         message,
     }
-}
-
-/// The roots `old` applied on a merge commit the base never reached: those
-/// of its earlier approvals, and those applied under its current one unless
-/// Sandcastle recorded it merged; a root's latest apply wins.
-fn carried(old: &RootPr) -> Vec<Unmerged> {
-    let mut unmerged = old.unmerged.clone();
-    let current = (old.approved.as_ref())
-        .filter(|a| !a.merged && old.approval.as_deref() == Some(a.id.as_str()));
-    for set in current.iter().flat_map(|a| &a.sets) {
-        if let Some(view) = &set.apply {
-            for root in view.roots.iter().filter(|r| r.state == ApplyState::Applied) {
-                unmerged.retain(|u| u.root != root.root);
-                unmerged.push(Unmerged {
-                    root: root.root.clone(),
-                    set: set.id.clone(),
-                    merge: set.merge.clone(),
-                    by: view.by.clone(),
-                    link: root.link.clone(),
-                });
-            }
-        }
-    }
-    unmerged
 }
 
 /// A revision of the PR as read in one go: its head, base branch and count
@@ -88,7 +65,10 @@ impl Ops {
             number: event.number,
         };
         if matches!(event.action.as_str(), "closed" | "reopened") {
-            return self.closed(&basis).await.map(|()| false);
+            self.closed(&basis).await?;
+            // a merge to record, or a base to advance again
+            self.merge_due.notify_one();
+            return Ok(false);
         }
         if !matches!(event.action.as_str(), "opened" | "synchronize") {
             return Ok(false);
@@ -111,7 +91,8 @@ impl Ops {
         let Some(revision) = self.revision(basis).await? else {
             return Ok(());
         };
-        self.hand_merged(basis, Some(&pr), &pr.roots, &revision)?;
+        let now = recorded(&*self.store, pr.clone())?;
+        self.hand_merged(basis, Some(&now), &pr.roots, &revision)?;
         if !pr.replied || revision.closed == pr.closed.is_some() {
             return Ok(());
         }
@@ -189,8 +170,8 @@ impl Ops {
         if !ours && old.is_none() {
             return Ok(Some(false));
         }
-        let recorded = (old.as_ref().map(|pr| pr.head.as_str())).filter(|_| again.is_none());
-        let reading = self.files(basis, delivered, recorded);
+        let known = (old.as_ref().map(|pr| pr.head.as_str())).filter(|_| again.is_none());
+        let reading = self.files(basis, delivered, known);
         let Some(((revision, base_sha), files)) = reading.await? else {
             return Ok(Some(false));
         };
@@ -205,13 +186,16 @@ impl Ops {
             )
             .collect();
         // the roots applied before on a merge commit the base never
-        // reached are selected again with the PR's own
-        let unmerged = old.as_ref().map(carried).unwrap_or_default();
+        // reached, as their applies recorded them by now, are selected
+        // again with the PR's own
+        let (_, locks) = locks_read(&*self.store, &basis.repo)?;
+        let old = old.map(|pr| recorded(&*self.store, pr)).transpose()?;
+        let unmerged = (old.as_ref()).map(|pr| carried(&*self.store, pr, &locks));
+        let unmerged = unmerged.transpose()?.unwrap_or_default();
         let mut names: std::collections::BTreeSet<String> =
             unmerged.iter().map(|u| u.root.clone()).collect();
         // and so are those it holds whose apply was interrupted, which keep
         // it from merging until their unlock
-        let (_, locks) = locks_read(&*self.store, &basis.repo)?;
         let shown = format!("{}#{}", basis.repo, basis.number);
         names.extend(interrupted(&*self.store, &shown, &locks)?.into_keys());
         names.extend(config.roots.select(&basis.repo, &paths, cut));
