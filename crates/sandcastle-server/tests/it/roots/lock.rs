@@ -42,7 +42,20 @@ async fn a_held_root_waits_for_its_holder() {
             (&json!("waiting_for_holder"), &json!(pr(two))),
             "{st}"
         );
+        // named and linked: the holder's page on GitHub's web
+        let link = format!("/{}", pr(two).replacen('#', "/pull/", 1));
+        let url = r["waits_for_url"].as_str().unwrap_or_default();
+        assert!(url.starts_with("http") && url.ends_with(&link), "{st}");
     }
+    let held = root_of(&st, "network")["holder_url"]
+        .as_str()
+        .map(str::to_owned);
+    assert_eq!(
+        held.as_deref(),
+        root_of(&st, "app")["waits_for_url"].as_str(),
+        "{st}"
+    );
+    assert_eq!(root_of(&st, "app")["holder_url"], Value::Null, "{st}");
     assert_eq!(root_of(&st, "dns")["state"], "planned", "{st}");
     // over further passes nothing more is planned
     let before = starts(&w).len();
@@ -256,11 +269,19 @@ async fn a_hand_merged_holder_releases_the_waiting_pr() {
     let again = plan_next(&w, two, &plans).await;
     hold(&mut w, two, &again).await;
     assert!(run_apply(&w, &apply_start(&w, &again), &plans).await);
+    while !w.record(two).approved.unwrap().merged {
+        w.pass().await;
+    }
+    // someone else's commit on main before #2's hold is released: the
+    // carried approval goes on to the selection on that base too
+    assert_eq!(holder(&w, "network"), Some(pr(two)));
+    w.push("main", &[("README.md", "someone else's commit\n")])
+        .await;
     for _ in 0..5 {
         w.pass().await;
         assert!(!asks_approval(&w, one).await, "{}", w.reply(one).await);
     }
-    assert!(w.record(two).approved.unwrap().merged);
+    assert_eq!(w.record(one).base_sha, w.main().await);
     assert_eq!(last_plan(&w), ["network"]);
     let start = starts(&w).last().unwrap().clone();
     let run = sandcastle_core::roots::run_read(&*w.h.store, &start.run);

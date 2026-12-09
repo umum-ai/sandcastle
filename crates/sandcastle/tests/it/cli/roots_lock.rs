@@ -11,13 +11,14 @@ use common::{
     roots_world::{Branch, PLATFORM, RootsWorld},
 };
 
-/// A branch changing `network` and `dns`.
+/// A branch changing `network`, `dns` and `app`, which follows `network`.
 const NET_DNS: Branch = Branch {
     name: "change-network-dns",
     base: "main",
     files: &[
         ("roots/network/main.tf", "# network, changed\n"),
         ("roots/dns/main.tf", "# dns, changed\n"),
+        ("roots/app/main.tf", "# app, changed\n"),
     ],
 };
 
@@ -91,6 +92,16 @@ async fn the_status_shows_each_roots_holder() {
             Value::Null
         };
         assert_eq!(network["waits_for"], waits, "{printed}");
+        // each named and linked: #2's page on GitHub's web
+        let link = format!("/{PLATFORM}/pull/{two}");
+        let url = network["holder_url"].as_str().unwrap_or_default();
+        assert!(url.starts_with("http") && url.ends_with(&link), "{printed}");
+        if n == one {
+            let app = roots.iter().find(|r| r["root"] == "app").unwrap();
+            assert_eq!(app["waits_for"], holder, "{printed}");
+            assert_eq!(app["waits_for_url"].as_str(), Some(url), "{printed}");
+            assert_eq!(network["waits_for_url"].as_str(), Some(url), "{printed}");
+        }
     }
 }
 

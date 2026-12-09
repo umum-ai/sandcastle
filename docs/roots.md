@@ -274,7 +274,9 @@ it. The answer:
   in no set of the current one yet: its void set and that merge commit);
   each with its `holder` (the PR holding it, this one or another, if any)
   and `waits_for` (the PR whose hold it waits for, if it does: [root
-  locks](root-locks.md#a-pr-waiting-for-a-hold));
+  locks](root-locks.md#a-pr-waiting-for-a-hold)), each beside its page on
+  GitHub's web (`holder_url`, `waits_for_url`: `github.web`, else
+  `github.url`, then `/<owner>/<repo>/pull/<N>`);
 - `sets`: the plan sets of the current approval in the order published,
   each `{id, state, roots}`, its state `to_apply` (the one an approver
   applies now), `applying`, `applied`, `nothing_to_apply` or `void` (a

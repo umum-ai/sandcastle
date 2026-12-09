@@ -75,7 +75,8 @@ The reply names each waiting root and the PR it waits for (`` `network`:
 waits for demo/hello#2, which holds it: … ``; GitHub links the reference),
 and the roots' status ([roots](roots.md#the-roots-status)) gives each root
 its `holder` and, for a waiting root, `waits_for` and the state
-`waiting_for_holder`.
+`waiting_for_holder`, each PR beside the link to its page (`holder_url`,
+`waits_for_url`).
 
 ## The approval carried
 
@@ -89,5 +90,9 @@ selection waits any more), a pass records the PR's current id approved by
 that approver, `carried` from the holder, if the PR's head is still the
 approved head and its selection holds no root the approval did not;
 otherwise the carry is dropped and the reply asks for an ordinary approval.
+A carried approval that made nothing yet (no merge commit) is carried again
+when the base moves before its merge commit (someone's commit on the base
+while the holder's hold was still being released), checked against the
+same head and roots.
 This departs from the binding of an approval to the base's commit ([PRD
 §14](PRD.md#14-long-lived-infrastructure-roots-replaces-digger)).

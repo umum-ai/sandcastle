@@ -53,11 +53,14 @@ pub struct RootState {
     /// `waiting_for_upstream`, `waiting_for_holder`, `applying`, `applied`,
     /// `failed`, `apply_interrupted` or `applied_unmerged`.
     pub state: &'static str,
-    /// The PR holding it (`owner/repo#N`), this one or another, if any.
+    /// The PR holding it (`owner/repo#N`), this one or another, if any,
+    /// and its page on GitHub's web.
     pub holder: Option<String>,
+    pub holder_url: Option<String>,
     /// The PR whose hold it waits for (`waiting_for_holder`): the holder
-    /// of it, or of a root it follows.
+    /// of it, or of a root it follows; and its page.
     pub waits_for: Option<String>,
+    pub waits_for_url: Option<String>,
     /// The plan set it is of, and the merge commit that set was planned
     /// on (for `applied_unmerged`, the void set it was applied from).
     pub set: Option<String>,
@@ -128,7 +131,9 @@ impl Ops {
                 .map(|r| {
                     let mut state = root_state(&pr, r, sets);
                     state.holder = locks.hold(r).map(|h| h.pr.clone());
+                    state.holder_url = state.holder.as_deref().map(|p| self.pull_url(p));
                     state.waits_for = waiting.get(r).cloned();
+                    state.waits_for_url = state.waits_for.as_deref().map(|p| self.pull_url(p));
                     if state.waits_for.is_some() && !matches!(state.state, "applied" | "applying") {
                         state.state = "waiting_for_holder";
                     }
@@ -147,6 +152,17 @@ impl Ops {
             merged: current.is_some_and(|a| a.merged),
             github,
         })
+    }
+}
+
+impl Ops {
+    /// The page of the PR `pr` (`owner/repo#N`) on GitHub's web
+    /// (`github.web`, else `github.url`).
+    pub(super) fn pull_url(&self, pr: &str) -> String {
+        let github = &self.settings.github;
+        let web = github.web.as_deref().unwrap_or(&github.url);
+        let path = pr.replacen('#', "/pull/", 1);
+        format!("{}/{path}", web.trim_end_matches('/'))
     }
 }
 
@@ -174,7 +190,9 @@ fn root_state(pr: &RootPr, name: &str, sets: &[PlanSet]) -> RootState {
         set: set.map(str::to_owned),
         merge_commit: merge.map(str::to_owned),
         holder: None,
+        holder_url: None,
         waits_for: None,
+        waits_for_url: None,
     };
     if let Some(set) = sets
         .iter()
