@@ -117,6 +117,7 @@ pub(super) async fn create_pull(
     }
     let body = field("body").unwrap_or_default();
     let pull = repos.states.create(&full_name, (title, body), (head, into));
+    repos.take_base(pull);
     let base = base(&headers);
     let Some(shown) = pull_json(repos, &base, pull) else {
         return not_found("Not Found");

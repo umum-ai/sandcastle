@@ -334,34 +334,55 @@ async fn squashed(router: &Router) {
     let compare = read(router, &format!("{REPO}/compare/{head}...{squash}")).await;
     assert_eq!(compare["status"], "diverged");
 
-    // the default leaves the base where it is, whose tip is the PR's commit
-    let (code, _) = stand(router, &merge(9), "").await;
-    assert_eq!((code, main().await), (StatusCode::OK, squash.clone()));
     // a PR that does not merge is not squashed, asked as JSON or a form
     let conflict = api("POST", &format!("/_stand/{}", merge(10)), "");
     let (code, _, _) = call(router, conflict, r#"{"merge_method": "squash"}"#).await;
     assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(pull(10).await["state"], "open");
-    // the base moved later moves neither PR's commit
+    // the base moved later moves not the PR's commit
     let push = "/_stand/repos/demo/hello/branches/main/push";
     let files = json!({"files": {"NEWS": "later"}});
     let (code, _) = send(router, ("POST", push), "", files).await;
     assert_eq!(code, StatusCode::OK);
     assert_ne!(main().await, squash);
-    for n in [3, 9] {
-        let read = pull(n).await;
-        assert_eq!(
-            (&read["merged"], &read["merge_commit_sha"]),
-            (&json!(true), &json!(squash))
-        );
-    }
     let after = pull(3).await;
+    assert_eq!(
+        (&after["merged"], &after["merge_commit_sha"]),
+        (&json!(true), &json!(squash))
+    );
+    assert_eq!(after["base"], before["base"], "the base it was opened on");
     assert_eq!(
         (&after["head"]["sha"], &after["changed_files"]),
         (&before["head"]["sha"], &before["changed_files"])
     );
     let again = stand(router, &merge(3), "merge_method=squash").await;
     assert_eq!(again.0, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// The default merge puts a merge commit on the base, of the tip before it
+/// and the head: the PR's `merge_commit_sha`.
+async fn merged_by_a_commit(router: &Router) {
+    let main = format!("{REPO}/branches/main");
+    let (base, before) = (
+        read(router, &main).await,
+        read(router, &format!("{REPO}/pulls/9")).await,
+    );
+    let (code, _) = stand(router, "repos/demo/hello/pulls/9/merge", "").await;
+    assert_eq!(code, StatusCode::OK);
+    let (tip, after) = (
+        read(router, &main).await,
+        read(router, &format!("{REPO}/pulls/9")).await,
+    );
+    let tip = tip["commit"]["sha"].as_str().unwrap();
+    assert_ne!(base["commit"]["sha"], tip);
+    assert_eq!(
+        (&after["merged"], &after["merge_commit_sha"]),
+        (&json!(true), &json!(tip))
+    );
+    let commit = read(router, &format!("{REPO}/git/commits/{tip}")).await;
+    let parents = commit["parents"].as_array().unwrap().iter();
+    let parents: Vec<&Value> = parents.map(|p| &p["sha"]).collect();
+    assert_eq!(parents, [&base["commit"]["sha"], &before["head"]["sha"]]);
 }
 
 #[tokio::test]
@@ -372,6 +393,7 @@ async fn statuses_and_pinned_issues() {
     opened_issues(router, issues).await;
     pinned_issues(router, issues).await;
     squashed(router).await;
+    merged_by_a_commit(&app_router()).await;
 }
 
 /// A merge, squashed or not, delivers `pull_request` `closed` of the PR
@@ -381,11 +403,10 @@ async fn a_merge_delivers_pull_request_closed() {
     let hook = Hook::default();
     let url = hook.serve().await;
     let router = fake(&url, Arc::new(ManualClock::new(START)));
-    for (i, (n, form)) in [(3, "merge_method=squash"), (9, "")]
-        .into_iter()
-        .enumerate()
-    {
-        let (code, _) = stand(&router, &format!("repos/demo/hello/pulls/{n}/merge"), form).await;
+    let merges = [("hello", 3, "merge_method=squash"), ("web", 1, "")];
+    for (i, (repo, n, form)) in merges.into_iter().enumerate() {
+        let pull = format!("repos/demo/{repo}/pulls/{n}");
+        let (code, _) = stand(&router, &format!("{pull}/merge"), form).await;
         assert_eq!(code, StatusCode::OK);
         log(&router, i + 1).await;
         let (headers, body) = hook.got.lock().unwrap()[i].clone();
@@ -395,15 +416,17 @@ async fn a_merge_delivers_pull_request_closed() {
             (&sent["action"], &sent["number"]),
             (&json!("closed"), &json!(n))
         );
+        let shown = read(&router, &format!("/{pull}")).await;
         let pull = &sent["pull_request"];
-        assert_eq!(*pull, read(&router, &format!("{REPO}/pulls/{n}")).await);
+        assert_eq!(*pull, shown);
         assert_eq!(pull["merged"], true);
         assert!(pull["merge_commit_sha"].is_string());
     }
 }
 
-/// The statuses, the issues opened, the pins and a merge's commit are in
-/// the kept state, a squash is refused by a fake that keeps one.
+/// The statuses, the issues opened, the pins and a merge are in the kept
+/// state; a fake that keeps one makes no commit of a merge, and refuses a
+/// squash.
 #[tokio::test]
 async fn a_restarted_fake_keeps_statuses_issues_and_pins() {
     let dir = tempfile::tempdir().unwrap();
@@ -446,6 +469,8 @@ async fn a_restarted_fake_keeps_statuses_issues_and_pins() {
         before[0].contains("#12 Drift</a> <b class=\"pinned\">"),
         "{before:?}"
     );
-    assert!(before[2].contains(sha), "merged at main's tip: {before:?}");
+    for part in ["\"merged\":true", "\"merge_commit_sha\":null"] {
+        assert!(before[2].contains(part), "{part}: {before:?}");
+    }
     assert!(before[3].contains("\"total_count\":1"), "{before:?}");
 }

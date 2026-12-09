@@ -15,6 +15,7 @@ use super::{
     ApplyState, RootPr, Unmerged,
     admission::interrupted,
     approval_id,
+    drift::drift_read,
     lock::{RootLocks, locks_read, waits},
     owe_reply, put, read, reply_id,
 };
@@ -87,7 +88,7 @@ impl Ops {
             number: event.number,
         };
         if matches!(event.action.as_str(), "closed" | "reopened") {
-            return self.closed(&basis).await;
+            return self.closed(&basis).await.map(|()| false);
         }
         if !matches!(event.action.as_str(), "opened" | "synchronize") {
             return Ok(false);
@@ -99,26 +100,45 @@ impl Ops {
             .await
     }
 
-    /// Records whether the PR, as GitHub reads it now, is closed without
-    /// merging (a `closed` or `reopened` delivery): its reply says so, its
-    /// base is never advanced, and its holds stay. Always `false`: no new
-    /// selection.
-    async fn closed(&self, basis: &Basis) -> Result<bool, OpError> {
+    /// Records whether the PR, as GitHub reads it now, was merged by hand
+    /// ([`super::drift`]) or is closed without merging (a `closed` or
+    /// `reopened` delivery, or a pass's look): closed, its reply says so, its
+    /// base is never advanced, and its holds stay. It selects nothing anew.
+    async fn closed(&self, basis: &Basis) -> Result<(), OpError> {
         let Some((generation, mut pr)) = read(&*self.store, basis)? else {
-            return Ok(false);
+            return Ok(());
         };
-        let Some((revision, _)) = self.snapshot(basis).await? else {
-            return Ok(false);
+        let Some(revision) = self.revision(basis).await? else {
+            return Ok(());
         };
         self.hand_merged(basis, Some(&pr), &pr.roots, &revision)?;
         if !pr.replied || revision.closed == pr.closed.is_some() {
-            return Ok(false);
+            return Ok(());
         }
         pr.closed = revision.closed.then(|| rfc3339(self.clock.now()));
         if put(&*self.store, basis, &pr, generation)? {
             self.roots_reply(basis, &pr).await?;
         }
-        Ok(false)
+        Ok(())
+    }
+
+    /// A pass's look at a PR that selects roots and is neither recorded
+    /// merged nor closed, approved or not ([`Self::closed`]): its merge by
+    /// hand is found though no delivery of it came.
+    pub(super) async fn look_merged(&self, basis: &Basis) -> Result<Vec<String>, OpError> {
+        let Some((_, pr)) = read(&*self.store, basis)? else {
+            return Ok(Vec::new());
+        };
+        let recorded =
+            (pr.approved.iter()).any(|a| a.merged && pr.approval.as_deref() == Some(a.id.as_str()));
+        let settled = pr.roots.is_empty() || pr.fork || pr.closed.is_some() || recorded;
+        if self.runs_roots() && !settled {
+            let (_, drift) = drift_read(&*self.store, &basis.repo)?;
+            if !drift.merges.contains_key(&pr.basis) {
+                self.closed(basis).await?;
+            }
+        }
+        Ok(Vec::new())
     }
 
     /// Selects the PR's roots at the head `delivered`, taken again while
@@ -289,34 +309,40 @@ impl Ops {
     }
 
     /// The PR's revision as GitHub shows it now, and its base branch's
-    /// commit; `None` when it has no such PR. The PR is read again after its
-    /// branch: a head pushed, a base changed or its branch moved while the
-    /// branch was read is never paired with the revision before it. A
-    /// `base.sha` that lags the branch reads as moved: nothing is paired
-    /// until both agree.
+    /// commit; `None` when it has no such PR. Both are read twice: a head
+    /// pushed, a base changed, its branch moved or the PR merged between the
+    /// reads is never paired with what was read before it. The PR's own
+    /// `base.sha` says nothing here: GitHub leaves it at an older commit of
+    /// the branch, for an open PR as for a merged one.
     pub(crate) async fn snapshot(&self, basis: &Basis) -> Result<Option<Snapshot>, OpError> {
-        let Some(mut revision) = self.revision(basis).await? else {
+        let Some(mut seen) = self.revision_and_tip(basis).await? else {
             return Ok(None);
         };
         for _ in 0..READS {
-            let what = format!("the branch {} of {}", revision.base, basis.repo);
-            let base_sha = self.bounded(&what, self.github.branch(&basis.repo, &revision.base));
-            let base_sha = base_sha.await.map_err(|e| unavailable(format!("{e:#}")))?;
-            let base_sha =
-                base_sha.ok_or_else(|| unavailable(format!("{what}: no such branch")))?;
-            let Some(again) = self.revision(basis).await? else {
+            let Some(again) = self.revision_and_tip(basis).await? else {
                 return Ok(None);
             };
-            let same = (&again.head, &again.base) == (&revision.head, &revision.base);
-            if same && again.base_sha == base_sha {
-                return Ok(Some((again, base_sha)));
+            if again == seen {
+                return Ok(Some(seen));
             }
-            revision = again;
+            seen = again;
         }
         Err(unavailable(format!(
             "the head or the base of {}#{} moved on each of {READS} reads of its base branch",
             basis.repo, basis.number
         )))
+    }
+
+    /// One read of the PR, then of its base branch's commit.
+    async fn revision_and_tip(&self, basis: &Basis) -> Result<Option<Snapshot>, OpError> {
+        let Some(revision) = self.revision(basis).await? else {
+            return Ok(None);
+        };
+        let what = format!("the branch {} of {}", revision.base, basis.repo);
+        let tip = self.bounded(&what, self.github.branch(&basis.repo, &revision.base));
+        let tip = tip.await.map_err(|e| unavailable(format!("{e:#}")))?;
+        let tip = tip.ok_or_else(|| unavailable(format!("{what}: no such branch")))?;
+        Ok(Some((revision, tip)))
     }
 
     /// The PR's revision as GitHub shows it now; `None` when it has no such

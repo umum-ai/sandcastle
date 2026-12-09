@@ -228,6 +228,7 @@ impl Repos {
             files,
         });
         drop(pushes);
+        self.take_bases(pull.repo, pull.head);
         Some((sha, greeting))
     }
 }
@@ -262,7 +263,6 @@ fn repo_json(full_name: &str) -> serde_json::Value {
 /// names is missing.
 pub(super) fn pull_json(repos: &Repos, base: &str, pull: &Pull) -> Option<serde_json::Value> {
     let base_ref = repos.pull_base(pull);
-    let base_head = repos.branch(pull.repo, &base_ref)?;
     let changes = pull_changes(repos, pull)?;
     let (head_repo, head_sha) = match (pull.fork, served_head(repos, pull)) {
         (_, Some((repo, head))) => (repo, head.sha),
@@ -304,7 +304,7 @@ pub(super) fn pull_json(repos: &Repos, base: &str, pull: &Pull) -> Option<serde_
         "base": {
             "label": label(pull.repo, &base_ref),
             "ref": base_ref,
-            "sha": base_head.sha,
+            "sha": repos.shown_base(pull)?,
             "repo": repo_json(pull.repo),
         },
     }))

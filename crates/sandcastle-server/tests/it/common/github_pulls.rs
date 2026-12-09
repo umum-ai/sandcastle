@@ -72,13 +72,9 @@ impl FakeGitHub {
     /// branch, its changed files counted as GitHub counts them.
     pub(super) fn revision(&self, repo: &str, head: &PullHead) -> PullRevision {
         let base = self.default_of(repo);
-        let branches = self.branches.lock().unwrap();
-        let tip = branches.get(repo).and_then(|b| b.get(&base)).cloned();
-        drop(branches);
         PullRevision {
             head: head.sha.clone(),
             fork: head.fork,
-            base_sha: tip.unwrap_or_default(),
             base,
             changed_files: self.changes(repo, &head.sha).len() as u64,
             merged: false,

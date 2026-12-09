@@ -152,6 +152,7 @@ impl Ops {
                 .and_then(|pr| Basis::parse(&pr.basis).ok());
             let Some(basis) = basis else { continue };
             let steps = [
+                self.look_merged(&basis).await,
                 self.release_merged(&basis),
                 self.publish_plans(&basis).await,
                 self.publish_applies(&basis).await,

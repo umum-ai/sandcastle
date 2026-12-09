@@ -34,9 +34,6 @@ pub struct PullRevision {
     pub fork: bool,
     /// The name of its base branch (`base.ref`).
     pub base: String,
-    /// Its base branch's commit as GitHub reports it with the PR
-    /// (`base.sha`), which a live revision compares with the branch read.
-    pub base_sha: String,
     /// How many files it changes (`changed_files`), which the list of its
     /// files may fall short of ([`PULL_FILES_LIMIT`]).
     pub changed_files: u64,

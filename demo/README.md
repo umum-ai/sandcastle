@@ -295,6 +295,8 @@ curl -s -X POST "$SANDCASTLE_GITHUB_URL/_stand/repos/demo/hello/pulls/9/merge"  
 curl -s "$SANDCASTLE_GITHUB_URL/repos/demo/web/pulls?state=open&per_page=2&page=1" # open PRs, newest first; a Link header names the next page
 ```
 
+The merge puts a merge commit on the PR's base branch (`merge_method=squash`:
+one commit that does not hold its head), so run a walk of `main` before it.
 Reopening a merged PR, or merging a closed one, answers 422 `{message}`; an
 unknown number, or an issue's to `merge`, 404. The state is kept in the fake
 GitHub's memory like pushes: a restart returns every issue and PR to its

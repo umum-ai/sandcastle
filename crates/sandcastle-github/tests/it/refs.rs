@@ -194,7 +194,6 @@ async fn update_refs_after_an_armed_move_is_refused() {
         (pull["state"].as_str(), &pull["mergeable"]),
         (Some("closed"), &Value::Null)
     );
-    assert_eq!(pull["base"]["sha"].as_str(), Some(head.as_str()));
     assert_eq!(fake.github.pull_files(REPO, 3).await.unwrap(), files);
     let revision = fake.github.pull_revision(REPO, 3).await.unwrap().unwrap();
     assert!(revision.merged);

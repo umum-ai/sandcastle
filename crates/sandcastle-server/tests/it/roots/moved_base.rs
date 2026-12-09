@@ -86,10 +86,7 @@ async fn roots_moved_base_reads_applied_unmerged() {
     w.pass().await;
     assert_eq!(update_refs(&w).await, 1);
     let pull = w.pull(n).await;
-    assert_eq!(
-        (pull["merged"].as_bool(), pull["base"]["sha"].as_str()),
-        (Some(false), Some(&*w.main().await))
-    );
+    assert_eq!(pull["merged"], json!(false), "{pull}");
     unmerged(&w, n, &sets, &merge, &old).await;
 }
 

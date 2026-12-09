@@ -3,13 +3,14 @@
 //! `pull_request` `closed` delivered; 404 for no such PR (an issue's number
 //! too), 422 `{message}` for one not open.
 //!
-//! `merge_method` (a form's or JSON's field) says how: `merge`, the default,
-//! marks it merged and leaves its base branch where it is, its
-//! `merge_commit_sha` the base's tip then; `squash` puts one commit on the
-//! base, the PR's `merge_commit_sha`: the tree of its test merge, the base's
-//! tip before it the only parent, so that the base does not contain the
-//! head. 422 for another value or a PR that does not merge; a squash is
-//! refused 501 by a fake that keeps a state, which keeps no such commit.
+//! The merge puts one commit on the base, the PR's `merge_commit_sha`: the
+//! tree of its test merge. `merge_method` (a form's or JSON's field) says
+//! which: `merge`, the default, a merge commit, its parents the base's tip
+//! before it and the head; `squash` one whose only parent is that tip, so
+//! that the base does not contain the head. 422 for another value or a PR
+//! that does not merge. A fake that keeps a state keeps no such commit: its
+//! `merge` marks the PR merged alone, its base where it is and its
+//! `merge_commit_sha` null as a fixture's, and a squash is refused 501.
 
 use std::sync::Arc;
 
@@ -47,11 +48,11 @@ async fn method(request: Request) -> Result<Option<String>, Response> {
 }
 
 impl Repos {
-    /// Squashes the open PR `pull` onto its base branch: `false` when it
-    /// does not merge.
-    fn squash(&self, pull: &Pull) -> bool {
+    /// Merges the open PR `pull` onto its base branch by a commit of its
+    /// own: `false` when it does not merge.
+    fn merge(&self, pull: &Pull, squash: bool) -> bool {
         let head = served_head(self, pull);
-        let (Some(commit), Some((_, head))) = (self.squash_commit(pull), head) else {
+        let (Some(commit), Some((_, head))) = (self.merge_of(pull, squash), head) else {
             return false;
         };
         self.mark_merged(pull, head, self.compare_base(pull), &commit.sha);
@@ -88,10 +89,9 @@ pub(super) async fn merge(
     if !open {
         return unprocessable("Only an open pull request can be merged");
     }
-    if !squash {
-        let tip = repos.branch(pull.repo, &repos.pull_base(pull));
-        (repos.states).merged(pull.repo, pull.number, tip.map(|b| b.sha));
-    } else if !repos.squash(pull) {
+    if repos.state.is_some() {
+        repos.states.merged(pull.repo, pull.number, None);
+    } else if !repos.merge(pull, squash) {
         return unprocessable("The pull request does not merge onto its base");
     }
     drop(moving);

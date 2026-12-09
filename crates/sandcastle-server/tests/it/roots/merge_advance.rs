@@ -87,7 +87,7 @@ pub async fn merged(w: &RootsWorld, n: u64, id: &str, calls: u64) -> String {
     assert_eq!(update_refs(w).await, calls);
     let pull = w.pull(n).await;
     assert_eq!(
-        (pull["merged"].as_bool(), pull["base"]["sha"].as_str()),
+        (pull["merged"].as_bool(), pull["merge_commit_sha"].as_str()),
         (Some(true), Some(merge.as_str())),
         "{pull}"
     );

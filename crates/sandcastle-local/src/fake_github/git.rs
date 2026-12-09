@@ -184,17 +184,23 @@ impl Repos {
         })
     }
 
-    /// The commit that squashes the open PR `pull` onto its base branch now:
-    /// its test merge's tree, the base's commit its only parent; `None` when
-    /// it does not merge.
-    pub(super) fn squash_commit(&self, pull: &Pull) -> Option<Branch> {
+    /// The commit that merges the open PR `pull` onto its base branch now:
+    /// its test merge's tree and parents, or for a `squash` the base's commit
+    /// its only parent; `None` when it does not merge.
+    pub(super) fn merge_of(&self, pull: &Pull, squash: bool) -> Option<Branch> {
         let test = self.test_merge(pull)?.sha?;
         let mut git = self.git.lock().unwrap();
         let mut commit = git.commits[&test].clone();
-        commit.parents.truncate(1);
-        commit.message = format!("{} (#{})", pull.title, pull.number);
+        let n = pull.number;
+        if squash {
+            commit.parents.truncate(1);
+            commit.message = format!("{} (#{n})", pull.title);
+        } else {
+            let (owner, _) = pull.fork.unwrap_or(pull.repo).split_once('/')?;
+            commit.message = format!("Merge pull request #{n} from {owner}/{}", pull.head);
+        }
         let files = git.trees[&commit.tree].clone();
-        let sha = hex(Sha1::digest(format!("squash\0{test}")));
+        let sha = hex(Sha1::digest(format!("merged\0{squash}\0{test}")));
         git.commits.insert(sha.clone(), commit);
         drop(git);
         Some(Branch { sha, files })

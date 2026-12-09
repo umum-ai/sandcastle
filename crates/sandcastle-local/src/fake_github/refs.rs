@@ -48,7 +48,9 @@
 //! neither), its `merge_commit_sha` is the branch's tip right after that
 //! move (the head itself for a move to it), whatever the branch does after,
 //! and its head and files are those it had at the merge, whatever its head
-//! branch does after.
+//! branch does after. A PR's `base.sha` follows no move of its base branch,
+//! as GitHub's does not: it is that branch's commit when the PR was opened
+//! or its head last moved, for an open PR as for a merged one.
 //!
 //! What these change lives in memory only: the kept state (`persist`) keeps
 //! none of it (but the PRs' states), and a push is refused 501 by a fake
@@ -96,6 +98,9 @@ pub(super) struct Refs {
     /// before that move: its files stay those of the merge, whatever its
     /// base branch does after (a fast-forward to its head branch included).
     pub(super) merged_from: BTreeMap<(String, u64), Branch>,
+    /// The `base.sha` of each PR created, or whose head moved, since the
+    /// start ([`Repos::shown_base`]).
+    bases: BTreeMap<(String, u64), String>,
 }
 
 /// The global id of the repository `full_name`.
@@ -149,6 +154,45 @@ impl Repos {
         Ok(self.set_tip(full_name, branch, tip))
     }
 
+    /// The `base.sha` of `pull`, as GitHub shows it: its base branch's
+    /// commit when it was opened (a fixture's as loaded) or its head last
+    /// moved, whatever that branch did since, its merge included.
+    pub(super) fn shown_base(&self, pull: &Pull) -> Option<String> {
+        let refs = self.refs.lock().unwrap();
+        let kept = refs.bases.get(&(pull.repo.to_owned(), pull.number));
+        if let Some(sha) = kept {
+            return Some(sha.clone());
+        }
+        drop(refs);
+        let branch = self.pull_base(pull);
+        let loaded = self.by_name.get(pull.repo)?.get(&branch);
+        let loaded = loaded.map(|b| b.sha.clone());
+        loaded.or_else(|| Some(self.branch(pull.repo, &branch)?.sha))
+    }
+
+    /// Takes the base branch's commit now as the `base.sha` of `pull`.
+    pub(super) fn take_base(&self, pull: &Pull) {
+        if let Some(tip) = self.branch(pull.repo, &self.pull_base(pull)) {
+            let key = (pull.repo.to_owned(), pull.number);
+            self.refs.lock().unwrap().bases.insert(key, tip.sha);
+        }
+    }
+
+    /// Takes the `base.sha` of each open PR of `full_name` from `branch`,
+    /// whose head moved.
+    pub(super) fn take_bases(&self, full_name: &str, branch: &str) {
+        for pull in self.states.pulls() {
+            let current = self.states.current(pull.repo, pull.number);
+            if pull.repo == full_name
+                && pull.fork.is_none()
+                && pull.head == branch
+                && current.is_some_and(|s| s.open)
+            {
+                self.take_base(pull);
+            }
+        }
+    }
+
     /// Moves `branch` of `full_name` to `tip`, then marks every open PR onto
     /// it whose head it contains merged: the new SHA.
     pub(super) fn set_tip(&self, full_name: &str, branch: &str, tip: Branch) -> String {
@@ -161,6 +205,7 @@ impl Repos {
             .entry(key)
             .or_default()
             .push(tip);
+        self.take_bases(full_name, branch);
         self.merge_contained(full_name, branch, &from);
         sha
     }

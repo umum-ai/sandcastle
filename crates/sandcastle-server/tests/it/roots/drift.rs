@@ -61,11 +61,16 @@ async fn status(w: &RootsWorld, sha: &str) -> Option<(String, String, String)> {
     Some((text("state"), text("description"), text("target_url")))
 }
 
-/// Squashes PR `n` onto its base on GitHub as someone, the delivery
-/// handled: the commit that merge put on the base.
+/// [`merge_as`] by a squash.
 async fn merge_by_hand(w: &mut RootsWorld, n: u64) -> String {
+    merge_as(w, n, "squash").await
+}
+
+/// Merges PR `n` onto its base on GitHub as someone, by `method`, the
+/// delivery handled: the commit that merge put on the base.
+async fn merge_as(w: &mut RootsWorld, n: u64, method: &str) -> String {
     let path = format!("/_stand/repos/{PLATFORM}/pulls/{n}/merge");
-    let (code, merged) = w.post(0, &path, &json!({"merge_method": "squash"})).await;
+    let (code, merged) = w.post(0, &path, &json!({"merge_method": method})).await;
     assert_eq!(code, 200, "{merged}");
     // the bot's own comments are delivered too: until this one is handled
     let recorded = |w: &RootsWorld| {
@@ -75,11 +80,11 @@ async fn merge_by_hand(w: &mut RootsWorld, n: u64) -> String {
     while !recorded(w) {
         w.f.answers.recv().await.unwrap();
     }
-    let sha = w.pull(n).await["merge_commit_sha"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let pull = w.pull(n).await;
+    let sha = pull["merge_commit_sha"].as_str().unwrap().to_owned();
     assert_eq!(w.main().await, sha);
+    // as GitHub leaves it: the base before the merge
+    assert_ne!(pull["base"]["sha"], json!(sha));
     sha
 }
 
@@ -133,13 +138,35 @@ async fn a_hand_merge_turns_its_commit_red() {
     passes(&w, 3).await;
     assert_eq!(status(&w, &later).await, None);
     assert_eq!(status(&w, &merged).await.unwrap().0, "failure");
-    // never approved
+    // never approved, merged by GitHub's merge commit
     let n = w.open(NET.name).await;
-    let merged = merge_by_hand(&mut w, n).await;
+    let merged = merge_as(&mut w, n, "merge").await;
+    assert_eq!(w.parents(&merged).await, [later.clone(), w.record(n).head]);
     w.pass().await;
     let (state, description, _) = status(&w, &merged).await.expect("a status");
     assert_eq!(state, "failure");
     assert!(description.ends_with(": network"), "{description}");
+    assert_eq!(status(&w, &later).await, None, "the base before it");
+}
+
+/// A base moved to the head of a PR never approved, no delivery of it: a
+/// pass finds the merge by the PR's recorded selection.
+#[tokio::test]
+async fn a_pass_finds_the_hand_merge_of_an_unapproved_pr() {
+    let mut w = RootsWorld::new(&[NET], false).await;
+    let n = w.open(NET.name).await;
+    w.pass().await;
+    let head = w.record(n).head;
+    assert_eq!(status(&w, &head).await, None);
+    move_main(&w, &json!({ "head_of": n })).await;
+    assert!(w.record(n).approved.is_none());
+    w.pass().await;
+    let (state, description, _) = status(&w, &head).await.expect("a status");
+    assert_eq!(state, "failure");
+    assert!(description.ends_with(": network"), "{description}");
+    let (_, body) = issue(&w).await.expect("a drift issue");
+    assert!(body.contains(&format!("`network` of {}", pr(n))), "{body}");
+    assert!(body.contains(&head), "{body}");
 }
 
 #[tokio::test]

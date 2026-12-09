@@ -20,8 +20,9 @@ Sandcastle advances a PR's base only once every root it selects is applied
 ([root runs](root-runs.md#the-base-advanced-and-the-pr-merged)). So a PR that
 GitHub reads merged while a root it selects is not applied by its current
 approval (approved or never approved) was merged by someone else. It is found by
-its `closed` delivery, or by any pass that finds its base moved, and recorded
-before its selection is taken again: the PR, the commit that merge put on the
+its `closed` delivery, or, none come, by a pass: each reads the PR of every
+selection that is neither recorded merged nor closed, approved or not. It is
+recorded before its selection is taken again: the PR, the commit that merge put on the
 base (GitHub's `merge_commit_sha` of the merged PR: a merge commit, a squash, or
 the head the base was moved to) and the roots not applied then.
 
@@ -83,8 +84,9 @@ not plan read failed until the next run.
 
 ## The output of a drift plan
 
-Each output is kept under `drift-plans/<run>/<root>` while a repository's drift links
-it. The issue, which anyone who reads the repository reads, links
+Each output is kept under `drift-plans/<run>/<root>` while a repository's drift, or
+the body its issue last showed, links it: a pass removes it only once GitHub took an
+edit without that link, and while no edit is under way. The issue, which anyone who reads the repository reads, links
 `<public_url>/v1/drift-plans/<run>/<root>`: a REST read behind Sandcastle's access
 tokens, `allow` checked on the call ([auth](auth.md)), never a capability link.
 `sandcastle drift-plan <run> <root>` reads the same.

@@ -29,7 +29,10 @@ of its body Sandcastle reads only `action`, `number`, the head's SHA
 `opened` (a PR made) and `synchronize` (a push to its head) select the
 PR's roots ([roots](roots.md#selection)), answered 202 when a new
 selection was recorded and 204 when nothing changed (any other action, a
-stale or repeated head, no root concerned); a GitHub that cannot be read
+stale or repeated head, no root concerned); `closed` and `reopened`, answered
+204, record whether the PR is closed without merging, and its merge by hand
+before its roots were applied ([root drift](root-drift.md#a-pr-merged-by-hand));
+a GitHub that cannot be read
 answers 502 `github_unavailable`, and the delivery is redelivered by a
 later pass. The selection reads the PR from GitHub as the App: `GET
 /repos/{owner}/{repo}/pulls/{N}` (its head, `base.ref`, `changed_files`),

@@ -83,7 +83,8 @@ async fn a_pulls_test_merge_follows_its_base_and_head_unless_held() {
     assert_eq!(hold(&router, "frozen").await, StatusCode::OK);
     let moved = push_main(&router, "hello from a moved main\n").await;
     let pull = read(&router, "/repos/demo/hello/pulls/3").await;
-    assert_eq!(pull["base"]["sha"], moved);
+    assert_ne!(*main, moved);
+    assert_eq!(pull["base"]["sha"], *main, "the base it was opened on");
     assert_eq!(pull["merge_commit_sha"], merge.as_str(), "stale");
     assert_eq!(hold(&router, "none").await, StatusCode::OK);
     let pull = read(&router, "/repos/demo/hello/pulls/3").await;

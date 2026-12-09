@@ -177,7 +177,7 @@ async fn admitted_apply_of_moved_pr_applies_nothing() {
     );
 
     // a base moved while the pass reads the PR after its base branch: the
-    // PR's base commit is not the branch's read, nothing starts
+    // branch is read again after it, nothing starts
     let mut w = RootsWorld::new(&[NET_DNS], false).await;
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     let old = w.id(n);
@@ -214,8 +214,8 @@ pub async fn pushed_during_branch_read(w: &RootsWorld, branch: &str, file: &str)
 
 /// Runs a pass held at its read of PR `n` after the base branch, after it
 /// minted the run's token, moves `main` on (delivering nothing) while held,
-/// so that the PR's `base.sha` answers the new commit the branch read
-/// missed, and lets it go: it started nothing.
+/// past the commit the branch read answered, and lets it go: it started
+/// nothing.
 pub async fn base_moved_during_pr_read(w: &RootsWorld, n: u64) {
     let pass = held_pass(w, Some(n)).await;
     move_base(w).await;
