@@ -145,3 +145,87 @@ async fn a_moved_file_is_listed_once_as_renamed_with_its_previous_filename() {
         (&json!(2), &json!(1))
     );
 }
+
+/// Writes `contents` at `path` (`<owner>/<repo>/<branch>/…`) under `dir`.
+fn put(dir: &std::path::Path, path: &str, contents: &str) {
+    let file = dir.join(path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, contents).unwrap();
+}
+
+/// The filenames of PR `n` of `repo`'s files, every one on its first page.
+async fn filenames(router: &Router, repo: &str, n: u64) -> Vec<String> {
+    let path = format!("/repos/{repo}/pulls/{n}/files?per_page=100");
+    let (status, _, files) = read(router, &path).await;
+    assert_eq!(status, StatusCode::OK, "{files}");
+    (files.as_array().unwrap().iter())
+        .map(|f| f["filename"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A PR's files are compared from the merge base, as GitHub compares a PR:
+/// a base that moved on from where the head forked (both derive from
+/// `main`) lists none of its own changes, a root's file the head does not
+/// touch among them; only the head's.
+#[tokio::test]
+async fn a_prs_files_count_from_the_merge_base_not_a_base_moved_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    put(d, "acme/files/main/roots/net/main.tf", "# net\n");
+    put(d, "acme/files/main/roots/app/main.tf", "# app\n");
+    put(d, "acme/files/moved/.base", "main\n");
+    put(
+        d,
+        "acme/files/moved/roots/net/main.tf",
+        "# net, on the base\n",
+    );
+    put(
+        d,
+        "acme/files/moved/roots/net/new.tf",
+        "# added on the base\n",
+    );
+    put(d, "acme/files/topic/.base", "main\n");
+    put(d, "acme/files/topic/roots/app/main.tf", "# app, changed\n");
+    let router = router(Repos::load(d).unwrap());
+    let json = json!({"title": "app", "head": "topic", "base": "moved"}).to_string();
+    let request = api("POST", "/repos/acme/files/pulls", USERS[0].1);
+    let (status, _, body) = call(&router, request, &json).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let pr: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(pr["changed_files"], 1);
+    let n = pr["number"].as_u64().unwrap();
+    assert_eq!(
+        filenames(&router, "acme/files", n).await,
+        ["roots/app/main.tf"]
+    );
+}
+
+/// A fork's PR whose fork the fake serves lists the files its head
+/// changes, a root's among them, and shows that head's commit.
+#[tokio::test]
+async fn a_fork_prs_files_are_its_heads_when_the_fork_is_served() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    put(d, "demo/hello/main/roots/app/main.tf", "# app\n");
+    put(d, "demo-fork/hello/main/roots/app/main.tf", "# app\n");
+    put(d, "demo-fork/hello/patch-1/.base", "main\n");
+    put(
+        d,
+        "demo-fork/hello/patch-1/roots/app/main.tf",
+        "# from a fork\n",
+    );
+    let repos = Repos::load(d).unwrap();
+    let head = repos.resolve("demo-fork/hello", "patch-1").unwrap();
+    let router = router(repos);
+    // the fixture PR 5 of demo/hello: from demo-fork/hello's patch-1
+    let (status, _, pr) = read(&router, "/repos/demo/hello/pulls/5").await;
+    assert_eq!(status, StatusCode::OK, "{pr}");
+    assert_eq!(
+        (&pr["head"]["sha"], &pr["changed_files"]),
+        (&json!(head), &json!(1))
+    );
+    assert_eq!(
+        filenames(&router, "demo/hello", 5).await,
+        ["roots/app/main.tf"]
+    );
+}

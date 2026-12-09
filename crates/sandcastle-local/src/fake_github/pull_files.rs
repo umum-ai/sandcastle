@@ -1,6 +1,6 @@
 //! A pull request's changed files (`GET /repos/…/pulls/{number}/files`): the
-//! difference between the tree of its base branch and the tree of its head,
-//! both as they are now.
+//! difference from the merge base of its base branch and its head to the
+//! tree of its head now.
 
 use std::{fmt::Write as _, sync::Arc};
 
@@ -132,21 +132,35 @@ pub(super) fn changes(base: &Branch, head: &Branch) -> Vec<Change> {
     all
 }
 
-/// The changes of the PR `pull` now, none for a fork's PR (its head is not
-/// here); `None` when a branch it names is missing.
-pub(super) fn pull_changes(repos: &Repos, pull: &Pull) -> Option<Vec<Change>> {
-    let base = repos.branch(pull.repo, &repos.pull_base(pull))?;
-    if pull.fork.is_some() {
-        return Some(Vec::new());
+/// The head commit of the PR `pull` now and its repository: a fork's head
+/// branch when the fake serves that fork, else none.
+pub(super) fn served_head(repos: &Repos, pull: &Pull) -> Option<(&'static str, Branch)> {
+    match pull.fork {
+        Some(fork) => Some((fork, repos.branch(fork, pull.head)?)),
+        None => Some((pull.repo, repos.pull_head(pull)?)),
     }
-    Some(changes(&base, &repos.pull_head(pull)?))
+}
+
+/// The changes of the PR `pull` now, as GitHub compares a PR: from the
+/// merge base of its base branch and its head ([`Repos::merge_base`]; the
+/// base branch now when they share none) to its head, so that what only
+/// the base changed is not the PR's. shortcut: a fork's PR whose fork the
+/// fake does not serve lists none, its head being no commit here. `None`
+/// when a branch it names is missing.
+pub(super) fn pull_changes(repos: &Repos, pull: &Pull) -> Option<Vec<Change>> {
+    let base_ref = repos.pull_base(pull);
+    let tip = repos.branch(pull.repo, &base_ref)?;
+    let Some((head_repo, head)) = served_head(repos, pull) else {
+        return pull.fork.map(|_| Vec::new());
+    };
+    let base = repos.merge_base(pull.repo, &base_ref, head_repo, pull.head);
+    Some(changes(&base.unwrap_or(tip), &head))
 }
 
 /// `GET /repos/{owner}/{repo}/pulls/{number}/files`: a page of the PR's
 /// files by filename (`per_page`, default 30, at most 100; `page` from 1),
 /// at most [`LIMIT`] over all pages, with the `Link` header of the next and
-/// last pages, as GitHub does; 404 for no such PR. shortcut: a fork's PR
-/// lists no files, its head being no commit the fake serves.
+/// last pages, as GitHub does; 404 for no such PR.
 pub(super) async fn pull_files(
     State(repos): State<Arc<Repos>>,
     headers: header::HeaderMap,
@@ -161,7 +175,7 @@ pub(super) async fn pull_files(
     let Some((pull, mut all)) = pull.and_then(|p| Some((p, pull_changes(&repos, p)?))) else {
         return not_found("Not Found");
     };
-    let head = repos.pull_head(pull).map_or_else(String::new, |b| b.sha);
+    let head = served_head(&repos, pull).map_or_else(String::new, |(_, b)| b.sha);
     all.truncate(LIMIT);
     let (per_page, page) = paging(&params);
     let base = base(&headers);

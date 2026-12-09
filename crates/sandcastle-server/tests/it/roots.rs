@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 mod config;
 mod fake;
 mod pushes;
+mod stale;
 
 const REPO: &str = "demo/infra";
 
@@ -147,9 +148,12 @@ fn record(h: &Harness, n: u64) -> Option<RootPr> {
         .map(|(_, pr)| pr)
 }
 
-/// The approval id of PR `n` at `head` onto `main` now.
+/// The approval id of PR `n` at `head` onto `main` now, of its record's
+/// selection.
 fn id(h: &Harness, n: u64, head: &str) -> String {
-    approval_id(&format!("{REPO}#{n}"), head, &h.github.branch(REPO, "main"))
+    let selection = record(h, n).unwrap().selection;
+    let main = h.github.branch(REPO, "main");
+    approval_id(&format!("{REPO}#{n}"), head, &main, selection)
 }
 
 /// The roots a reply lists, in order.

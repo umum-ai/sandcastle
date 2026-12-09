@@ -33,7 +33,10 @@
 //! `config-approval-after-read` (the pending config read and judged, the
 //! promotion not written). In an `unlock`, `after-unlock` (its journal
 //! write made, nothing launched). In a `create` or `destroy` by comment,
-//! `after-reply-record` (its reply recorded, its receipt not written). A test may hold a run at a point
+//! `after-reply-record` (its reply recorded, its receipt not written). In a
+//! `pull_request` delivery, `before-root-pr-record` (the PR's revision and
+//! files read, its record not written) and `after-root-pr-record` (its
+//! record written, its reply not). A test may hold a run at a point
 //! ([`Faults::hold`]) and release it, instead of stopping it.
 
 /// Stops at the point if a test armed it: the code after it never runs.

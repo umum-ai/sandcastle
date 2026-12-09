@@ -1,5 +1,5 @@
-//! Only the current config selects; a refused edit of the reply is
-//! published by the next pass from the PR's record.
+//! Only the current config selects; a refused edit of the reply, or one
+//! never written, is published by the next pass from the PR's record.
 
 use super::*;
 
@@ -60,4 +60,40 @@ async fn roots_reply_republished() {
     // shown: the next pass edits nothing
     sandcastle_server::reconcile(&h.ops).await;
     assert_eq!(h.comments.edits.lock().unwrap().len(), 2);
+}
+
+/// `serve` stopped once a selection is recorded and before its reply is:
+/// the next reconciler pass publishes it from the PR's record, with no new
+/// delivery, once: a first selection posted, a later one edited in place.
+#[tokio::test]
+async fn roots_reply_republished_after_a_stop_between_its_writes() {
+    let mut h = harness();
+    let first = push(&h, 1, 1, &[("roots/dns/main.tf", Some("# v2\n"))]);
+    stopped_after_the_record(&h, &event("opened", 1, &first)).await;
+    assert_eq!(h.comments.on(REPO, 1), []);
+    h.restart();
+    sandcastle_server::reconcile(&h.ops).await;
+    let old = selects(&h, 1, &first, &["dns"]);
+    let posted = comments(&h, 1)[0].id;
+
+    let second = push(&h, 1, 2, &[("roots/network/main.tf", Some("# v2\n"))]);
+    stopped_after_the_record(&h, &event("synchronize", 1, &second)).await;
+    assert!(!reply(&h, 1).contains("~~"));
+    h.restart();
+    sandcastle_server::reconcile(&h.ops).await;
+    selects(&h, 1, &second, &["network"]);
+    assert!(reply(&h, 1).contains(&format!("~~`{old}`~~")));
+    assert_eq!(comments(&h, 1)[0].id, posted);
+    sandcastle_server::reconcile(&h.ops).await;
+    assert_eq!(h.comments.edits.lock().unwrap().len(), 1);
+}
+
+/// Delivers `event`, stopped for good once the PR's record is written.
+async fn stopped_after_the_record(h: &Harness, event: &Value) {
+    let reached = h.faults.arm("after-root-pr-record");
+    tokio::select! {
+        biased;
+        _ = reached => {}
+        status = deliver(h, event) => panic!("{status}"),
+    }
 }

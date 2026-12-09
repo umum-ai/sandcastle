@@ -223,6 +223,14 @@ impl Ops {
         if self.comments.is_none() {
             return (done, None);
         }
+        let now = crate::staging::rfc3339(self.clock.now());
+        // a PR's selection recorded without its reply is owed here
+        let failed = crate::roots::owe_replies(&*self.store, &now)
+            .err()
+            .and_then(|e| {
+                eprintln!("root-prs: {e}");
+                matches!(e, StoreError::Io(_)).then(|| format!("root-prs: {e}"))
+            });
         // shortcut: reads every reply record on each pass; index the owed
         // ones once an instance keeps many thousands of them.
         let keys = match self.store.list(REPLIES) {
@@ -257,7 +265,7 @@ impl Ops {
                 Err(e) => eprintln!("the reply to comment {id}: {e:#}"),
             }
         }
-        (done, None)
+        (done, failed)
     }
 }
 

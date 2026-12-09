@@ -14,7 +14,7 @@ use sha1::{Digest, Sha1};
 
 use super::{
     ISSUE_REPO, Repos,
-    pull_files::pull_changes,
+    pull_files::{pull_changes, served_head},
     repos::{Branch, File, commit_sha},
     request::{Params, Repo, RepoRef, base, not_found, paging},
 };
@@ -264,9 +264,10 @@ pub(super) fn pull_json(repos: &Repos, base: &str, pull: &Pull) -> Option<serde_
     let base_ref = repos.pull_base(pull);
     let base_head = repos.branch(pull.repo, &base_ref)?;
     let changes = pull_changes(repos, pull)?;
-    let (head_repo, head_sha) = match pull.fork {
-        Some(fork) => (fork, commit_sha(fork, pull.head, &BTreeMap::new())),
-        None => (pull.repo, repos.pull_head(pull)?.sha),
+    let (head_repo, head_sha) = match (pull.fork, served_head(repos, pull)) {
+        (_, Some((repo, head))) => (repo, head.sha),
+        (Some(fork), None) => (fork, commit_sha(fork, pull.head, &BTreeMap::new())),
+        (None, None) => return None,
     };
     let n = pull.number;
     let label = |full_name: &str, branch: &str| {

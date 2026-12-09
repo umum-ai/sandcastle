@@ -1,10 +1,10 @@
 //! Pushes to a PR: its id voided, its selection and reply following its
-//! head, and deliveries of older heads, or delivered twice, changing nothing.
+//! head.
 
 use super::*;
 
 /// The void ids a reply shows, struck through.
-fn shows_void(body: &str, id: &str) -> bool {
+pub(super) fn shows_void(body: &str, id: &str) -> bool {
     body.contains(&format!("~~`{id}`~~"))
 }
 
@@ -37,7 +37,25 @@ async fn roots_push_voids() {
         shows_void(&body, &old) && !shows_void(&body, &new),
         "{body}"
     );
-    assert_eq!(record(&h, 1).unwrap().void, [old]);
+    assert_eq!(record(&h, 1).unwrap().void, std::slice::from_ref(&old));
+
+    // forced back to the first head on the same base: a third id, neither
+    // void one, which the same delivery again keeps
+    let tree = h.github.tree(&first);
+    h.github.set_commit(REPO, "pr-1", &first, tree);
+    let back = event("synchronize", 1, &first);
+    assert_eq!(deliver(&h, &back).await, 202);
+    let third = selects(&h, 1, &first, &["network"]);
+    assert!(third != old && third != new, "{third}");
+    assert_eq!(record(&h, 1).unwrap().void, [old.clone(), new.clone()]);
+    let body = reply(&h, 1);
+    assert!(
+        shows_void(&body, &old) && shows_void(&body, &new) && !shows_void(&body, &third),
+        "{body}"
+    );
+    assert_eq!(deliver(&h, &back).await, 204);
+    assert_eq!(selects(&h, 1, &first, &["network"]), third);
+    assert_eq!(comments(&h, 1)[0].id, posted);
 }
 
 /// A push that leaves a PR selecting no root voids its id: the same reply,
@@ -75,44 +93,4 @@ async fn roots_push_selects() {
     assert_eq!(deliver(&h, &event("synchronize", 1, &second)).await, 202);
     selects(&h, 1, &second, &["network"]);
     assert_eq!(record(&h, 1).unwrap().void, Vec::<String>::new());
-}
-
-/// A late `opened` of the first head after the second's `synchronize`, and
-/// a delivery taken twice, leave the selection, id and reply of the current
-/// head: one comment, no new id. A head that moves while the files are read
-/// is read again: what is recorded is of the head it moved to, and that
-/// head's own delivery changes nothing after.
-#[tokio::test]
-async fn roots_stale_delivery() {
-    let h = harness();
-    let first = push(&h, 1, 1, &[("roots/dns/main.tf", Some("# v2\n"))]);
-    let opened = event("opened", 1, &first);
-    let second = push(&h, 1, 2, &[("roots/app/main.tf", Some("# v2\n"))]);
-    let synchronized = event("synchronize", 1, &second);
-    assert_eq!(deliver(&h, &synchronized).await, 202);
-    let id = selects(&h, 1, &second, &["app"]);
-    let edits = h.comments.edits.lock().unwrap().len();
-
-    // the first head's opened, late; the second's again
-    assert_eq!(deliver(&h, &opened).await, 204);
-    assert_eq!(deliver(&h, &synchronized).await, 204);
-    assert_eq!(selects(&h, 1, &second, &["app"]), id);
-    assert_eq!(record(&h, 1).unwrap().void, Vec::<String>::new());
-    assert_eq!(h.comments.edits.lock().unwrap().len(), edits);
-
-    // a third head pushed while the second's files are read
-    let third_tree = changed(&h, &[("roots/network/main.tf", Some("# v3\n"))]);
-    let third = sha("pr-2-2");
-    h.github.set_commit(REPO, "moved", &third, third_tree);
-    let fourth = push(&h, 2, 1, &[("roots/app/main.tf", Some("# v2\n"))]);
-    h.github
-        .moves
-        .lock()
-        .unwrap()
-        .push((REPO.into(), 2, third.clone()));
-    assert_eq!(deliver(&h, &event("opened", 2, &fourth)).await, 202);
-    let moved = selects(&h, 2, &third, &["network"]);
-    assert_eq!(deliver(&h, &event("synchronize", 2, &third)).await, 204);
-    assert_eq!(selects(&h, 2, &third, &["network"]), moved);
-    assert_eq!(comments(&h, 2).len(), 1);
 }

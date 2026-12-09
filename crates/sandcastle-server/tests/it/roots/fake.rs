@@ -95,7 +95,7 @@ async fn roots_pr_selection_reads_a_later_page_of_the_files() {
 
     let head = pull["head"]["sha"].as_str().unwrap();
     let base_sha = pull["base"]["sha"].as_str().unwrap();
-    let id = approval_id(&format!("demo/hello#{n}"), head, base_sha);
+    let id = approval_id(&format!("demo/hello#{n}"), head, base_sha, 1);
     let list = Request::get(format!("/repos/demo/hello/issues/{n}/comments"))
         .body(axum::body::Body::empty())
         .unwrap();

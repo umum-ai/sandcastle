@@ -57,12 +57,16 @@
 //!   most 3000 over all pages as GitHub lists them (those past the 3000th
 //!   never), with the `Link` header of `rel="next"` and `rel="last"` while a
 //!   next page exists; 404 for no such PR. The files are the difference
-//!   between the tree of the PR's base and the tree of its head, both now:
+//!   from the PR's merge base to the tree of its head now, as GitHub
+//!   compares a PR: the merge base the nearest branch the base and the head
+//!   both derive from (a branch directory's `.base`, followed), as loaded,
+//!   or the base branch now when they share none:
 //!   `added`, `removed`, `modified` (other bytes or exec bit; `additions` and
 //!   `deletions` by a line diff), and a removed path whose exact bytes and
 //!   exec bit an added path has `renamed` to it (each removed and added file
-//!   paired once, in path order). A fork's PR lists none (its head is not
-//!   here)
+//!   paired once, in path order). A fork's PR lists its head's files when
+//!   the fake serves the fork (a repository of the directory, its head
+//!   branch there), and none otherwise (its head is not here)
 //! - `POST /repos/{owner}/{repo}/pulls` (JSON `{title, head, base, body?}`,
 //!   `head` a branch or `<owner>:<branch>` of the repository's owner) with a
 //!   token as a comment's (a demo account's or a live installation token;

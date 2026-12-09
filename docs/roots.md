@@ -67,11 +67,13 @@ record, nothing happens (204).
    that head is stale (a late `opened` of an earlier head, a redelivery of
    an earlier `synchronize`) and changes nothing; so does one whose head
    the PR's record has already (the same delivery twice).
-2. The PR's files are read (`GET /repos/{repo}/pulls/{number}/files`,
-   every page of 100), then the head again: when it moved meanwhile, the
-   files are read again at the new head, up to five times, so that the
-   head, the base and the paths recorded describe one revision. The base
-   branch's commit is read last (`GET /repos/{repo}/branches/{base}`).
+2. The base branch's commit is read with the PR (`GET
+   /repos/{repo}/branches/{base}`), then the PR's files (`GET
+   /repos/{repo}/pulls/{number}/files`, every page of 100), then the PR
+   and its base branch again: when the head, the base branch or its commit
+   moved meanwhile, the files are read again, up to five times, so that
+   the head, the base and the paths recorded describe one revision, read
+   alike before and after its files.
 3. The changed paths are each file's `filename` and, for a renamed file,
    its `previous_filename`: a file renamed out of a root's directory
    selects it.
@@ -83,24 +85,35 @@ record, nothing happens (204).
    selected, and the reply says why.
 5. The selection is ordered by `depends_on`.
 
-A GitHub that cannot be read (or a head that moved on each of five reads)
-answers the delivery 502 `github_unavailable`, and a record written by
-another delivery meanwhile 500 `conflict`: GitHub logs the failure and the
-next reconciler pass redelivers it ([the App](app.md#failed-deliveries-and-their-redelivery)).
+The PR's record is read before GitHub is, and written conditionally on
+that read: when another delivery wrote it meanwhile (a newer head's, or
+the same delivery taken twice), the write fails and the delivery is taken
+again from the start, where it is stale or handled. A revision read
+earlier never replaces one recorded later, though the delivery of the
+older head reached its write last.
+
+A GitHub that cannot be read (or a head or base that moved on each of five
+reads) answers the delivery 502 `github_unavailable`, and a record written
+by other deliveries on each of three attempts 500 `conflict`: GitHub logs
+the failure and the next reconciler pass redelivers it ([the
+App](app.md#failed-deliveries-and-their-redelivery)).
 
 ## The PR's record and its approval id
 
 `root-prs/<owner>.<number>.<repo>` in the Store holds the PR's last
 selection: its basis (`owner/repo#N`), the head it is of, the base branch
-and that branch's commit, the roots in `depends_on` order, whether the
-list was cut, whether the head is a fork's, the approval id and the ids
-made void. It is written once a PR first selects a root, and then for
+and that branch's commit, the number of the selection (1 for the first,
+one more for each later one), the roots in `depends_on` order, whether
+the list was cut, whether the head is a fork's, the approval id and the
+ids made void. It is written once a PR first selects a root, and then for
 each new head, conditionally on the generation read; a PR that never
 selected a root has none.
 
-The approval id is the first 16 hex of SHA-256 over the basis, the head
-and the base's commit: it is bound to them, and no other head or base has
-it. A PR that selects no root, or a fork's, has none. A new head makes the
+The approval id is the first 16 hex of SHA-256 over the basis, the head,
+the base's commit and the selection's number: it is bound to the head and
+the base, and no other head or base has it; the number keeps a head the
+PR returns to (a force-push back to an earlier head on the same base) from
+getting an id a push made void. A PR that selects no root, or a fork's, has none. A new head makes the
 id void: the record keeps it among the void ids and holds the new head's
 selection and id. No surface approves it yet.
 
@@ -120,7 +133,12 @@ the PR's record, so a post or an edit GitHub refused stays owed and the
 next pass of `serve` or `sandcastle reconcile` publishes it from the
 record, with no new delivery and no originating comment. The reply never
 ends: it is owed whenever it does not show its body, and computed again
-from the record on each publication.
+from the record on each publication. The record and the reply are two
+writes: before it lists the replies, each pass makes every PR's reply owe
+its record (made when missing, its body replaced and marked not shown when
+it shows another), so a selection recorded by a `serve` that stopped
+before writing its reply is published by the next pass, a first one
+posted, a later one edited in place.
 
 It shows the head and, onto the base branch, the base's commit; the
 selected roots, numbered in `depends_on` order; and that they wait for an

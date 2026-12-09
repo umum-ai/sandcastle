@@ -35,7 +35,8 @@ later pass. The selection reads the PR from GitHub as the App: `GET
 /repos/{owner}/{repo}/pulls/{N}` (its head, `base.ref`, `changed_files`),
 `GET …/pulls/{N}/files` (every page of 100: each `filename`, and a renamed
 file's `previous_filename`; GitHub lists at most 3,000 files, so a list
-shorter than `changed_files` is cut) and `GET …/branches/{base}`.
+shorter than `changed_files` is cut) and `GET …/branches/{base}`, the PR
+and its base branch before the files and again after.
 
 ## The App's credentials
 

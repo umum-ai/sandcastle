@@ -32,6 +32,9 @@ pub const USERS: [(&str, &str); 4] = [
 #[derive(Default)]
 pub struct Repos {
     pub(super) by_name: BTreeMap<String, BTreeMap<String, Branch>>,
+    /// The branch each branch derives from (its directory's `.base`), by
+    /// repository: their history, as far as the fake has one.
+    bases: BTreeMap<String, BTreeMap<String, String>>,
     /// The `slow-build-<x>` branches served so far, by repository.
     derived: Mutex<BTreeMap<String, BTreeMap<String, Branch>>>,
     /// The file of default branches, if any.
@@ -87,6 +90,7 @@ impl Repos {
     /// is not among them.
     pub fn load(dir: &Path) -> anyhow::Result<Self> {
         let mut repos = BTreeMap::new();
+        let mut bases = BTreeMap::new();
         let mut variants = Vec::new();
         for owner in subdirs(dir)? {
             for repo in subdirs(&dir.join(&owner))? {
@@ -118,6 +122,10 @@ impl Repos {
                 if !branches.contains_key(DEFAULT_BRANCH) {
                     bail!("{full_name} has no branch {DEFAULT_BRANCH}");
                 }
+                let derived = trees
+                    .into_iter()
+                    .filter_map(|(b, (base, _))| Some((b, base?)));
+                bases.insert(full_name.clone(), derived.collect());
                 repos.insert(full_name, branches);
             }
         }
@@ -132,10 +140,13 @@ impl Repos {
                     (name.clone(), Branch { sha, files })
                 })
                 .collect();
+            let derived = bases.get(&of).cloned().unwrap_or_default();
+            bases.insert(full_name.clone(), derived);
             repos.insert(full_name, branches);
         }
         Ok(Self {
             by_name: repos,
+            bases,
             derived: Mutex::default(),
             default_branches: None,
             moved: Mutex::default(),
@@ -153,6 +164,7 @@ impl Repos {
     ///
     /// When a repository is in both.
     pub fn with(mut self, other: Self) -> anyhow::Result<Self> {
+        self.bases.extend(other.bases);
         for (name, branches) in other.by_name {
             if self.by_name.insert(name.clone(), branches).is_some() {
                 bail!("{name} is in more than one directory of repositories");
@@ -226,6 +238,35 @@ impl Repos {
         moved.insert(full_name.to_owned(), branch.to_owned());
         drop(moved);
         Some(sha)
+    }
+
+    /// The commit `head` of `head_repo` forked from on its way from
+    /// `base` of `base_repo`, as GitHub's merge base: the nearest branch
+    /// both derive from (`.base`, followed by name), as loaded, before any
+    /// push; `None` when they share none.
+    pub(super) fn merge_base(
+        &self,
+        base_repo: &str,
+        base: &str,
+        head_repo: &str,
+        head: &str,
+    ) -> Option<Branch> {
+        let chain = |repo: &str, branch: &str| {
+            let bases = self.bases.get(repo);
+            let mut chain = vec![branch.to_owned()];
+            while let Some(next) = bases.and_then(|b| b.get(chain.last()?)) {
+                if chain.contains(next) {
+                    break;
+                }
+                chain.push(next.clone());
+            }
+            chain
+        };
+        let ours = chain(base_repo, base);
+        let shared = chain(head_repo, head)
+            .into_iter()
+            .find(|b| ours.contains(b))?;
+        self.by_name.get(base_repo)?.get(&shared).cloned()
     }
 
     /// The tree a ref of `owner/repo` resolves to, as its tarball serves

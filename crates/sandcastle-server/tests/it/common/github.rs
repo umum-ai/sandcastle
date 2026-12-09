@@ -70,6 +70,12 @@ pub struct FakeGitHub {
     /// Heads a PR moves to while its files are read, one per read: the
     /// repository, the PR and the new head's SHA (a push meanwhile).
     pub moves: Mutex<Vec<(String, u64, String)>>,
+    /// Commits a repository's default branch moves to while a PR's files
+    /// are read, one per read: the repository and the commit's SHA.
+    pub base_moves: Mutex<Vec<(String, String)>>,
+    /// Each commit set on another branch: the default branch's commit then,
+    /// where it forked from (a PR's files are counted from it).
+    pub(super) forked: Mutex<BTreeMap<String, String>>,
 }
 
 /// GitHub's web base the double answers as, and its App's client id and
@@ -159,8 +165,12 @@ impl FakeGitHub {
 
     /// Points `branch` at the commit `sha` with the tree `tree`.
     pub fn set_commit(&self, repo: &str, branch: &str, sha: &str, tree: Tree) {
+        let default = self.default_of(repo);
         let mut all = self.branches.lock().unwrap();
         let branches = all.entry(repo.into()).or_default();
+        if let Some(tip) = branches.get(&default).filter(|_| branch != default) {
+            self.forked.lock().unwrap().insert(sha.into(), tip.clone());
+        }
         branches.insert(branch.into(), sha.into());
         self.commits.lock().unwrap().push((repo.into(), sha.into()));
         self.trees.lock().unwrap().insert(sha.into(), tree);

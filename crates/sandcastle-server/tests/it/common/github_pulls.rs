@@ -81,10 +81,22 @@ impl FakeGitHub {
 
     /// The files of PR `number` at `head`, as GitHub lists them: at most
     /// [`PULL_FILES_LIMIT`]; then the PR moves to its next head of
-    /// [`FakeGitHub::moves`], if one is set.
+    /// [`FakeGitHub::moves`], and the default branch to its next commit of
+    /// [`FakeGitHub::base_moves`], if one is set.
     pub(super) fn files(&self, repo: &str, number: u64, head: &PullHead) -> Vec<PullFile> {
         let mut files = self.changes(repo, &head.sha);
         files.truncate(usize::try_from(PULL_FILES_LIMIT).unwrap());
+        let mut moves = self.base_moves.lock().unwrap();
+        if let Some(at) = moves.iter().position(|(r, _)| r == repo) {
+            let (_, sha) = moves.remove(at);
+            drop(moves);
+            let default = self.default_of(repo);
+            let mut branches = self.branches.lock().unwrap();
+            branches
+                .entry(repo.into())
+                .or_default()
+                .insert(default, sha);
+        }
         let mut moves = self.moves.lock().unwrap();
         let at = moves.iter().position(|(r, n, _)| r == repo && *n == number);
         if let Some((_, _, sha)) = at.map(|at| moves.remove(at)) {
@@ -100,15 +112,17 @@ impl FakeGitHub {
         files
     }
 
-    /// What the commit `sha` changes from the head of `repo`'s default
-    /// branch, by path: added, modified, removed, and a removed file whose
-    /// contents an added one has, renamed (`previous_filename`).
+    /// What the commit `sha` changes from where it forked from `repo`'s
+    /// default branch (GitHub's merge base; the branch's head now when
+    /// unknown), by path: added, modified, removed, and a removed file
+    /// whose contents an added one has, renamed (`previous_filename`).
     fn changes(&self, repo: &str, sha: &str) -> Vec<PullFile> {
         let default = self.default_of(repo);
         let branches = self.branches.lock().unwrap();
-        let base = branches.get(repo).and_then(|b| b.get(&default)).cloned();
+        let tip = branches.get(repo).and_then(|b| b.get(&default)).cloned();
         drop(branches);
-        let base = base.unwrap_or_default();
+        let forked = self.forked.lock().unwrap().get(sha).cloned();
+        let base = forked.or(tip).unwrap_or_default();
         let trees = self.trees.lock().unwrap();
         let empty = Tree::new();
         let (base, head) = (
