@@ -61,6 +61,12 @@ stagings.
   that holds the config file.
 - **delivery**: one POST of a GitHub event to `serve`'s webhook, recorded in
   the App's delivery log; a **redelivery** posts it again.
+- **drift issue**: the issue Sandcastle opens and pins in a repository holding
+  roots, one per repository, edited in place: the PRs merged by hand before
+  their roots were applied, and what the daily drift plan found (PRD §14).
+- **drift plan** (daily): a plan of every root of the config on the tip of its
+  repository's default branch, once a day, saving no set and taking no root
+  lock; it reports into the drift issue (PRD §14).
 - **execution**: one run of `sandcastle converge` for a staging, the holder of
   its lease ([architecture](../architecture.md#the-path-of-a-request)), or a
   **root run**.
@@ -125,6 +131,9 @@ stagings.
   code and the roots it follows (`depends_on`) (PRD §14).
 - **root run**: an execution that plans or applies a PR's roots on its merge
   commit (PRD §14).
+- **root lock** (a root's hold): the one PR that holds a root, from the
+  admission of an apply of a set holding it until that PR's merge is recorded;
+  never released but by `unlock` (PRD §14).
 - **root approval**: an approver's approval of a PR's selected roots, its id
   bound to the PR's head and base (PRD §14).
 - **seq**: the number of an admitted command of a staging; the latest admitted
@@ -149,7 +158,8 @@ stagings.
 - **trust record**: `trust/<digest>` in the Store: the component, its role, the
   approval and its approver ([trust](../trust.md#trust-records)).
 - **`unlock`**: an approver's release of a lock on a staging's IaC state
-  ([rest](../rest.md)).
+  ([rest](../rest.md)), or of a root lock, naming the root's repository and
+  name.
 - **write token**: the installation token with contents write on the roots'
   repositories (PRD §14).
 - **watermark**: the journal's mark of its newest admitted command.
