@@ -32,7 +32,8 @@
 //!   an untrusted component's `diff_url`) → an HTML page of each file that
 //!   differs between the two refs' commits with a line diff, or "There isn't
 //!   anything to compare" when `head` is `base`'s commit; 404 when a ref
-//!   does not resolve
+//!   does not resolve; `GET /repos/{owner}/{repo}/compare/{base}...{head}`
+//!   its REST compare (`status`, `ahead_by`, `behind_by`; `compare`)
 //! - `GET /{owner}/{repo}/blob/{ref}/{path}` (GitHub's web page of a file at
 //!   a commit, the pending config's link) → an HTML page of that file's
 //!   contents; 404 when there is none
@@ -44,7 +45,8 @@
 //!   `additions`, `deletions`, `changed_files`) for the PRs of [`PULLS`],
 //!   numbered per repository (those of `demo/web` too), and those created
 //!   (below); 404 for any other number, an issue's too. A same-repository
-//!   PR's head is its head branch as it is now (pushes included), or, for a
+//!   PR's head is its head branch as it is now (pushes included), a PR a
+//!   move of its base merged its head at that move (`refs`), or, for a
 //!   PR whose head branch was deleted, its last head, a commit served by its
 //!   SHA alone (as GitHub keeps `refs/pull/N/head`); its base is its base
 //!   branch now (a fixture's: the repository's default branch); `state` and

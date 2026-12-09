@@ -13,6 +13,23 @@ const UPDATE_REFS: &str =
     "mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }";
 
 impl HttpGitHub {
+    /// Whether the commit `tip` of `repo` contains `sha`: GitHub's compare
+    /// of `sha...tip` reads `ahead` or `identical`.
+    pub(crate) async fn compare_contains(
+        &self,
+        repo: &str,
+        tip: &str,
+        sha: &str,
+    ) -> anyhow::Result<bool> {
+        let spec = format!("{sha}...{tip}");
+        let found = self.found(repo, &["compare", &spec]).await?;
+        let found = found.with_context(|| format!("GET {repo} compare/{spec}: no such commit"))?;
+        Ok(matches!(
+            found["status"].as_str(),
+            Some("ahead" | "identical")
+        ))
+    }
+
     /// Moves `branch` of `repo` from `from` to `to`, fast-forward only, with
     /// `token` alone ([`sandcastle_core::providers::GitHub::advance_branch`]).
     /// A token GitHub refuses (401) is dropped, so the next pass mints anew;

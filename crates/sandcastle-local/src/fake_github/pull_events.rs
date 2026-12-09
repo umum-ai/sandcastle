@@ -154,8 +154,11 @@ pub(super) async fn push(
         )
             .into_response();
     }
+    let moving = repos.moving.lock().unwrap();
     let before = repos.pull_head(pull).map(|b| b.sha);
-    match before.zip(repos.push(pull)) {
+    let pushed = before.zip(repos.push(pull));
+    drop(moving);
+    match pushed {
         Some((before, (sha, greeting))) => {
             let moved = Some((before.as_str(), sha.as_str()));
             comments.deliver_pull(&base(&headers), "synchronize", pull, USERS[0].0, moved);

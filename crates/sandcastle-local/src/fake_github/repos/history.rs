@@ -114,6 +114,25 @@ impl Repos {
         first.map(|b| b.sha).into_iter().collect()
     }
 
+    /// `sha` of `full_name` and every commit it contains.
+    pub(in crate::fake_github) fn ancestors(
+        &self,
+        full_name: &str,
+        sha: &str,
+    ) -> std::collections::BTreeSet<String> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut next = vec![sha.to_owned()];
+        while let Some(at) = next.pop() {
+            if seen.insert(at.clone()) {
+                next.extend(
+                    (self.git_parents(full_name, &at))
+                        .unwrap_or_else(|| self.parents(full_name, &at)),
+                );
+            }
+        }
+        seen
+    }
+
     /// Whether the commit `tip` of `full_name` contains `sha`: it is `sha`,
     /// or `sha` is among its ancestors, by the parents a commit of the Git
     /// database names (a test merge, a commit created) and else

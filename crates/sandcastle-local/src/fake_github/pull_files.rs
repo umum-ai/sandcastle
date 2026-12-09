@@ -45,9 +45,14 @@ impl Repos {
             .map_or_else(|| self.default_branch(pull.repo), str::to_owned)
     }
 
-    /// The head commit of the same-repository PR `pull` now: its head
-    /// branch, or the last head of a branch deleted.
+    /// The head commit of the same-repository PR `pull` now: its head at
+    /// the move that merged it, else its head branch, or the last head of a
+    /// branch deleted.
     pub(super) fn pull_head(&self, pull: &Pull) -> Option<Branch> {
+        let key = (pull.repo.to_owned(), pull.number);
+        if let Some(head) = self.refs.lock().unwrap().merged.get(&key) {
+            return Some(head.clone());
+        }
         if pull.head_deleted {
             return self.by_name.get(pull.repo)?.get(pull.head).cloned();
         }

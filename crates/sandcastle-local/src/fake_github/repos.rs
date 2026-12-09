@@ -60,6 +60,9 @@ pub struct Repos {
     pub(super) git: Mutex<super::git::Git>,
     /// The ref updates received, and the moves armed for the next one.
     pub(super) refs: Mutex<super::refs::Refs>,
+    /// Held by each move of a branch from its read to its write, so that a
+    /// move judged on a tip is made on that tip (`refs`).
+    pub(super) moving: Mutex<()>,
 }
 
 impl std::fmt::Debug for Repos {
@@ -165,6 +168,7 @@ impl Repos {
             state: None,
             git: Mutex::default(),
             refs: Mutex::default(),
+            moving: Mutex::default(),
         })
     }
 

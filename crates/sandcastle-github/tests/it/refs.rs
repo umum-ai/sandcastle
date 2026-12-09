@@ -217,3 +217,86 @@ async fn update_refs_answer_dropped_after_it_took_effect() {
     assert_eq!(again, Advance::Moved);
     assert_eq!(fake.calls().await, 2);
 }
+
+/// Two updates from the same tip, sent together: one moves the branch, the
+/// other is refused as stale, and the branch stays at the winner's commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn update_refs_from_one_tip_move_the_branch_once() {
+    let fake = Arc::new(Fake::new().await);
+    let (main, token) = (fake.main().await, fake.write_token().await);
+    // a line of commits after main, each a fast-forward of it
+    let mut commits = vec![main.clone()];
+    for _ in 0..8 {
+        let parent = commits.last().unwrap().clone();
+        commits.push(fake.commit(&[parent], &token).await);
+    }
+    commits.remove(0);
+    let sent: Vec<_> = commits
+        .iter()
+        .map(|to| {
+            let (fake, main, to, token) = (fake.clone(), main.clone(), to.clone(), token.clone());
+            tokio::spawn(async move { (fake.advance(&main, &to, &token).await.unwrap(), to) })
+        })
+        .collect();
+    let mut advanced = Vec::new();
+    for done in sent {
+        let (done, to) = done.await.unwrap();
+        match done {
+            Advance::Advanced => advanced.push(to),
+            refused => assert_eq!(refused, Advance::Moved),
+        }
+    }
+    assert_eq!(advanced.len(), 1, "{advanced:?}");
+    assert_eq!(fake.main().await, advanced[0]);
+}
+
+/// A PR merged by a move while its test merge is frozen shows no test
+/// merge, and a push to its old head branch after changes neither its head
+/// nor its files.
+#[tokio::test]
+async fn a_merged_pr_keeps_its_head_and_files_after_a_push() {
+    let fake = Fake::new().await;
+    let client = reqwest::Client::new();
+    let url = |path: &str| format!("{}/_stand/repos/{REPO}/pulls/3/{path}", fake.base);
+    let frozen = client.post(url("test-merge")).form(&[("hold", "frozen")]);
+    assert!(frozen.send().await.unwrap().status().is_success());
+    let files = fake.github.pull_files(REPO, 3).await.unwrap();
+    let before = fake.get(&format!("/repos/{REPO}/pulls/3")).await;
+    let path = format!("/_stand/repos/{REPO}/branches/main/push");
+    fake.post(&path, &json!({"head_of": 3})).await;
+    let pushed = client.post(url("push")).send().await.unwrap();
+    assert!(pushed.status().is_success(), "{}", pushed.status());
+    let pull = fake.get(&format!("/repos/{REPO}/pulls/3")).await;
+    assert_eq!(
+        (
+            &pull["merged"],
+            &pull["mergeable"],
+            &pull["merge_commit_sha"]
+        ),
+        (&json!(true), &Value::Null, &Value::Null),
+        "{pull}"
+    );
+    assert_eq!(pull["head"]["sha"], before["head"]["sha"]);
+    assert_eq!(pull["changed_files"], before["changed_files"]);
+    assert_eq!(fake.github.pull_files(REPO, 3).await.unwrap(), files);
+}
+
+/// GitHub's compare tells whether a commit contains another: the base
+/// moved to a PR's head holds it, and a commit after it too; one of
+/// another line does not.
+#[tokio::test]
+async fn compare_tells_whether_a_commit_contains_another() {
+    let fake = Fake::new().await;
+    let token = fake.write_token().await;
+    let main = fake.main().await;
+    let head = fake.get(&format!("/repos/{REPO}/pulls/3")).await["head"]["sha"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!fake.github.contains(REPO, &main, &head).await.unwrap());
+    let later = fake.commit(std::slice::from_ref(&head), &token).await;
+    assert!(fake.github.contains(REPO, &later, &head).await.unwrap());
+    assert!(fake.github.contains(REPO, &head, &head).await.unwrap());
+    let other = fake.commit(&[], &token).await;
+    assert!(!fake.github.contains(REPO, &other, &head).await.unwrap());
+}

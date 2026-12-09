@@ -45,8 +45,9 @@
 //! Each move of a branch, by any of these, marks every open PR onto it
 //! whose head the branch now contains closed and merged, as GitHub does: its
 //! REST answer, its issue, its page show it so (`merged`, `merged_at`,
-//! `state` `closed`), its `mergeable` reads `null` and its files are those
-//! it changed at the merge (from their merge base, which the move keeps).
+//! `state` `closed`), its `mergeable` and `merge_commit_sha` read `null`
+//! (no test merge, a hold's neither), and its head and files are those it
+//! had at the merge, whatever its head branch does after.
 //!
 //! What these change lives in memory only: the kept state (`persist`) keeps
 //! none of it (but the PRs' states), and a push is refused 501 by a fake
@@ -87,6 +88,9 @@ pub(super) struct Refs {
     calls: u64,
     drop_next: bool,
     armed: BTreeMap<(String, String), Move>,
+    /// The head of each PR a move merged, as it was then: what the PR
+    /// shows from then on, whatever its head branch does after.
+    pub(super) merged: BTreeMap<(String, u64), Branch>,
 }
 
 /// The global id of the repository `full_name`.
@@ -167,8 +171,10 @@ impl Repos {
                 continue;
             }
             let open = (self.states.current(full_name, pull.number)).is_some_and(|s| s.open);
-            let head = self.pull_head(pull).map(|h| h.sha);
-            if open && head.is_some_and(|h| self.contains(full_name, &tip.sha, &h)) {
+            let head = self.pull_head(pull).filter(|_| open);
+            if let Some(head) = head.filter(|h| self.contains(full_name, &tip.sha, &h.sha)) {
+                let key = (full_name.to_owned(), pull.number);
+                self.refs.lock().unwrap().merged.insert(key, head);
                 self.states.merged(full_name, pull.number);
             }
         }
@@ -200,8 +206,11 @@ pub(super) async fn push_files(
             .into_response();
     }
     let full_name = format!("{owner}/{repo}");
+    let moving = repos.moving.lock().unwrap();
     if let Some(to) = body["to"].as_str() {
-        return match repos.fast_forward(&full_name, &branch, to) {
+        let forwarded = repos.fast_forward(&full_name, &branch, to);
+        drop(moving);
+        return match forwarded {
             Ok(sha) => {
                 repos.merge_contained(&full_name, &branch);
                 Json(json!({"ref": branch, "sha": sha})).into_response()
@@ -223,7 +232,9 @@ pub(super) async fn push_files(
         repos.refs.lock().unwrap().armed.insert(key, mv);
         return Json(json!({"ref": branch, "armed": true})).into_response();
     }
-    match repos.make(&full_name, &branch, &mv) {
+    let made = repos.make(&full_name, &branch, &mv);
+    drop(moving);
+    match made {
         Ok(sha) => Json(json!({"ref": branch, "sha": sha})).into_response(),
         Err(refusal) => refusal,
     }
@@ -328,6 +339,9 @@ pub(super) async fn graphql(
     if tokens.may_write(token, full_name) != Some(true) {
         return refused("FORBIDDEN", "Resource not accessible by integration");
     }
+    // judged and made with no other move between: one from the same tip
+    // that lands first holds the ref
+    let _moving = repos.moving.lock().unwrap();
     // someone else's move armed for this update lands first
     for update in &updates {
         repos.armed_move(full_name, &update.branch);

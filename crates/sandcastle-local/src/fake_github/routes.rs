@@ -10,7 +10,7 @@ use axum::{
 use super::app::{installation_token, repo_installation};
 use super::comments::{Comments, create_comment, edit_comment, list_comments};
 use super::commits::{branch, commit, download, move_default, repository, tarball};
-use super::compare::compare;
+use super::compare::{compare, compare_commits};
 use super::contents::{blob, contents, tree, tree_root};
 use super::deliveries::delivery;
 use super::documents::client_document;
@@ -150,6 +150,7 @@ fn repositories(repos: Arc<Repos>, comments: &Arc<Comments>) -> Router {
         .route("/repos/{owner}/{repo}/contents/{*path}", get(contents))
         .route("/{owner}/{repo}/blob/{reference}/{*path}", get(blob))
         .route("/{owner}/{repo}/compare/{*spec}", get(compare))
+        .route("/repos/{owner}/{repo}/compare/{spec}", get(compare_commits))
         .route("/{owner}/{repo}/tree/{reference}", get(tree_root))
         .route("/{owner}/{repo}/tree/{reference}/", get(tree_root))
         .route("/{owner}/{repo}/tree/{reference}/{*path}", get(tree))

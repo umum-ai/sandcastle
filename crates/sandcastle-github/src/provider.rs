@@ -330,6 +330,10 @@ impl GitHub for HttpGitHub {
         self.update_ref(repo, branch, (from, to), token).await
     }
 
+    async fn contains(&self, repo: &str, tip: &str, sha: &str) -> anyhow::Result<bool> {
+        self.compare_contains(repo, tip, sha).await
+    }
+
     fn covers(&self, repos: &[String]) -> bool {
         self.scope
             .as_ref()

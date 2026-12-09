@@ -228,6 +228,11 @@ pub trait GitHub: Send + Sync {
     ) -> Result<Advance> {
         anyhow::bail!("this GitHub moves no branch")
     }
+    /// Whether the commit `tip` of `repo` contains the commit `sha` (GitHub's
+    /// `GET /repos/{repo}/compare/{sha}...{tip}`: `ahead` or `identical`).
+    async fn contains(&self, _repo: &str, _tip: &str, _sha: &str) -> Result<bool> {
+        anyhow::bail!("this GitHub compares no commits")
+    }
     /// Whether this client may read every one of `repos`. A client acting as
     /// the App may; one holding a token minted for some repositories, only
     /// those.

@@ -1,13 +1,19 @@
 //! GitHub's web page comparing two refs (`/{owner}/{repo}/compare/{base}...{head}`),
-//! an untrusted component's link.
+//! an untrusted component's link, and its REST compare of two commits
+//! (`GET /repos/{owner}/{repo}/compare/{base}...{head}`): `status`
+//! (`identical`, `ahead` when `head` contains `base`, `behind` when `base`
+//! contains `head`, else `diverged`), `ahead_by` and `behind_by`; 404 for
+//! an unknown repository or a ref that does not resolve.
 
 use std::{collections::BTreeSet, fmt::Write as _, sync::Arc};
 
 use axum::{
+    Json,
     extract::{Path as UrlPath, State},
     http::StatusCode,
-    response::Response,
+    response::{IntoResponse, Response},
 };
+use serde_json::json;
 
 use super::{Repos, escape, page::page, request::not_found};
 
@@ -103,6 +109,37 @@ pub(super) fn diff(old: &str, new: &str) -> String {
         }
     }
     out
+}
+
+/// `GET /repos/{owner}/{repo}/compare/{base}...{head}`.
+pub(super) async fn compare_commits(
+    State(repos): State<Arc<Repos>>,
+    UrlPath((owner, repo, spec)): UrlPath<(String, String, String)>,
+) -> Response {
+    let full_name = format!("{owner}/{repo}");
+    let found = |r: &str| {
+        (repos.by_name.contains_key(&full_name))
+            .then(|| repos.find(&full_name, r))
+            .flatten()
+    };
+    let Some((base, head)) = spec.split_once("...") else {
+        return not_found("Not Found");
+    };
+    let (Some(base), Some(head)) = (found(base), found(head)) else {
+        return not_found("Not Found");
+    };
+    let (from, to) = (
+        repos.ancestors(&full_name, &base.sha),
+        repos.ancestors(&full_name, &head.sha),
+    );
+    let (ahead, behind) = (to.difference(&from).count(), from.difference(&to).count());
+    let status = match (ahead, behind) {
+        (0, 0) => "identical",
+        (_, 0) => "ahead",
+        (0, _) => "behind",
+        _ => "diverged",
+    };
+    Json(json!({"status": status, "ahead_by": ahead, "behind_by": behind})).into_response()
 }
 
 #[cfg(test)]

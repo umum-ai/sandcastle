@@ -183,15 +183,16 @@ impl Repos {
     }
 
     /// `mergeable`, `mergeable_state` and `merge_commit_sha` of `pull` as
-    /// GitHub shows them now: its hold's, else its test merge's (an open
-    /// PR's only).
+    /// GitHub shows them now: an open PR's hold's, else its test merge's;
+    /// none of a closed or merged PR's.
     pub(super) fn mergeability(&self, pull: &Pull, open: bool) -> (Value, &'static str, Value) {
         let key = (pull.repo.to_owned(), pull.number);
         let held = self.git.lock().unwrap().holds.get(&key).cloned();
         let shown = match held {
+            _ if !open => None,
             Some(Hold::Frozen(merge)) => Some(merge),
-            None if open => self.test_merge(pull),
-            Some(Hold::Pending) | None => None,
+            None => self.test_merge(pull),
+            Some(Hold::Pending) => None,
         };
         match shown {
             None => (Value::Null, "unknown", Value::Null),
