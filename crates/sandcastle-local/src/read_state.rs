@@ -13,7 +13,7 @@
 
 use std::{
     os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use async_trait::async_trait;
@@ -28,24 +28,40 @@ pub struct LocalStates {
     pub state_dir: PathBuf,
 }
 
-/// `path` with every symbolic link and `..` resolved: its longest existing
-/// ancestor canonicalized, the rest appended as it is.
+/// `path` with every symbolic link and `..` resolved, component by
+/// component: an existing prefix canonicalized (a dangling link judged on
+/// where it points), the rest, past the first that does not exist, as it
+/// is with its `..` taken lexically.
 fn resolved(path: &Path) -> std::io::Result<PathBuf> {
-    let mut rest = Vec::new();
-    let mut at = path;
-    loop {
-        match std::fs::canonicalize(at) {
-            Ok(base) => return Ok(rest.iter().rev().fold(base, |p, c| p.join(c))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let (Some(parent), Some(name)) = (at.parent(), at.file_name()) else {
-                    return Err(e);
-                };
-                rest.push(name.to_owned());
-                at = parent;
+    let mut at = PathBuf::from("/");
+    let mut exists = true;
+    for part in std::path::absolute(path)?.components() {
+        match part {
+            Component::ParentDir => {
+                at.pop();
             }
-            Err(e) => return Err(e),
+            Component::Normal(name) => {
+                at.push(name);
+                if !exists {
+                    continue;
+                }
+                match std::fs::canonicalize(&at) {
+                    Ok(real) => at = real,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        if let Ok(target) = std::fs::read_link(&at) {
+                            at.pop();
+                            at = resolved(&at.join(target))?;
+                        } else {
+                            exists = false;
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
         }
     }
+    Ok(at)
 }
 
 /// Whether the mode bits of `meta` let this process's account write: the

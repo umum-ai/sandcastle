@@ -162,7 +162,7 @@ impl Harness {
             .with_comments(self.comments.clone())
             .with_approvers(vec![APPROVER.into()])
             .with_secrets(env_secrets(self.data.path()))
-            .with_states(shared_states(&self.settings, self.data.path()))
+            .with_states(shared_states(settings, self.data.path()))
             .saying(saying(&self.said));
         sandcastle_server::router(Arc::new(ops), key, None, Some(WEBHOOK_SECRET))
     }

@@ -47,6 +47,13 @@ pub struct Applied {
         reason = "only the server's tests read it; the CLI's, which include this file, do not"
     )]
     pub assets: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
+    /// Each file of the request's `read_state`, as the run found it (or
+    /// why not), in order: what `terraform_remote_state` reads.
+    #[allow(
+        dead_code,
+        reason = "only the server's tests read it; the CLI's, which include this file, do not"
+    )]
+    pub read_state: Vec<Result<Vec<u8>, String>>,
 }
 
 /// The `IaC` runner on the local backend, running the demo stack against the

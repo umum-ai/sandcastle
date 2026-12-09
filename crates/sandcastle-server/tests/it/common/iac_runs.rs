@@ -191,6 +191,9 @@ impl FakeIac {
             files,
             modules,
             assets,
+            read_state: (request.read_state.iter())
+                .map(|p| std::fs::read(p).map_err(|e| e.to_string()))
+                .collect(),
         })
     }
 

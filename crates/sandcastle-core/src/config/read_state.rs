@@ -9,7 +9,7 @@ use super::Config;
 /// (a bucket's name as Cloud Storage takes one: 3 to 63 lowercase letters,
 /// digits, `-`, `_` and `.`, beginning and ending with a letter or digit;
 /// a prefix of `/`-separated segments, none empty, `.` or `..`), or an
-/// absolute path of the same segments.
+/// absolute path.
 #[must_use]
 pub fn state_source(source: &str) -> bool {
     let segments = |rest: &str| {
@@ -32,7 +32,9 @@ pub fn state_source(source: &str) -> bool {
             && edge(bucket.chars().last())
             && segments(prefix);
     }
-    source.strip_prefix('/').is_some_and(segments)
+    // a path is judged on what it resolves to (`..` and links followed):
+    // its form only needs to be absolute
+    source.len() > 1 && source.starts_with('/') && !source.contains('\0')
 }
 
 /// The problems of `config`'s `read_state`, in the words `sandcastle
@@ -42,7 +44,7 @@ pub(super) fn problems(config: &Config) -> Vec<String> {
     for (i, source) in config.read_state.iter().enumerate() {
         if !state_source(source) {
             problems.push(format!(
-                "read_state: {source:?} is no state's source: gs://<bucket>/<prefix> or an absolute path, with no empty, . or .. segment"
+                "read_state: {source:?} is no state's source: gs://<bucket>/<prefix> (no empty, . or .. segment) or an absolute path"
             ));
         } else if config.read_state[..i].contains(source) {
             problems.push(format!("read_state: {source} is listed twice"));
