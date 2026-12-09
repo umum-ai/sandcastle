@@ -114,7 +114,16 @@ its state, and its `env-` is in no name of the instance's own secrets,
 `<prefix>-settings` and the rest of `secrets.tf`'s `secret_files`); places
 the stand's private package (random, made once in the stand's directory)
 as the object `stand/package.txt` of the source bucket the module made,
-which the builder reads; copies the image into the instance's
+which the builder reads; before the module's first step, writes the
+stand's shared state, the one the config's `read_state` lists, in a bucket
+of its own, `<prefix>-shared-state-<number>` (labelled
+`sandcastle-stand=<key>` from its creation, as the fake GitHub's state's
+bucket), as the `gcs` backend's object `shared/default.tfstate`: a state
+of format version 4 whose one output, `greeting`, is `hello from the
+shared state of <key>`; the source `gs://<prefix>-shared-state-<number>/shared`
+is the module's variable `read_state` (`cloud.gcp.read_state` of the
+settings) and the config's `read_state`, and the example stack shows the
+greeting on the site's page `shared.html`; copies the image into the instance's
 repository by its digest from ghcr (skipped when the repository
 holds the image of the same inputs); deploys the fake
 GitHub on Cloud Run (`<prefix>-github`, its own account and secrets, the
@@ -131,7 +140,13 @@ reconciler on `gcp`, and that pass finds the seeded config rather than the
 first tick); approves the seeded config as
 the approver; grants the host's `gcloud` account Token Creator on the
 converge identity (the stand's grant, outside the module) and waits until
-it can act as it; and prints `gcp.env`. Everything it makes carries the
+it can act as it; and prints `gcp.env`, `SANDCASTLE_GCP_APPROVE` among it:
+the approver's step on a staging that waits for approval, the first
+staging of the example among them, REST's equivalent of the local
+stand's, `curl -sS -X POST --data-binary '' "<serve>/v1/approvals/<id>" -H
+"Authorization: Bearer $SANDCASTLE_GCP_APPROVER_TOKEN"` (demo-approver's
+token, `<id>` the result block's `approval.id`), which its last line on
+stderr says too. Everything it makes carries the
 label `sandcastle-stand=<key>` (a service account: its description).
 
 The control repository's config (`main`, `gcp_control`) stages two
@@ -230,7 +245,9 @@ not list again, fails it (exit 1) and keeps its directory. It
 prints, `eval`-able, `SANDCASTLE_GCP_INVENTORY` (`<kind>=<count>` of what
 the key still owns: `schedules`, the Scheduler job, `jobs`, the converge
 and reconcile jobs, `tags`, the instance's tag key, and `views`, its log view, among them; each
-one left is named on stderr),
+one left is named on stderr; then `shared-state=<count>`, the stand's
+shared state's bucket among the `buckets`: the only shared state it
+removes, never another bucket such as the owner's `fixmate-r0-tfstate`),
 `SANDCASTLE_GCP_LEFT` (their sum, 0 only when every kind was listed and
 nothing of the stand remains; `unknown`, and that kind `<kind>=unknown`, when
 a kind could not be listed) and

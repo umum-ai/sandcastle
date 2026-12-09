@@ -4,7 +4,8 @@
 # as converge, tofu and buildx), the containers, images, volumes and networks
 # labelled sandcastle-instance=$EPIC_ID (the stand's registry container and
 # its volume, the package server (stack-lib/package.sh), a reclamation's collector and the registry gate among them), on the daemon the stand saved (stand_docker), not the
-# caller's, and its data directory. Nothing of
+# caller's, its shared state (stack-lib/shared-state.sh, read-only by mode:
+# its write bit given back first) and its data directory. Nothing of
 # another EPIC_ID is touched. Exits nonzero, keeping the data directory so that
 # it can run again, when a process does not end or Docker cannot be cleaned.
 set -euo pipefail
@@ -65,5 +66,6 @@ for name in $STAND_SCRIPTS; do
   link="$(script_path "$name")"
   [[ "$link" == "$STACK_DIR/$name" ]] || rm -f "$link"
 done
+shared_state_down # read-only by mode: its write bit back first
 rm -rf "$STACK_DIR"
 echo "stack-down: $EPIC_ID removed" >&2

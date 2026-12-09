@@ -179,9 +179,20 @@
 #   SANDCASTLE_POST_COMMENT (that script's first example, its path written
 #   out, to copy as it is: posts 'sandcastle list' as demo-agent on
 #   demo/hello#1),
+#   SANDCASTLE_APPROVE (the approver's step, the exact command to copy, its
+#   <id> the result block's approval.id: SANDCASTLE_APPROVER_CLI's path,
+#   then approve <id>; every start says it on stderr too, after the CLIs).
 #   On a fresh stand the first create waits on one approval id listing two
 #   components: the stack (demo/infra, stack) then web's module (demo/web,
 #   deploy); a pending approval waits within the stand's TTL.
+# The stand's shared state (the config's read_state): every fresh start
+# writes $SANDCASTLE_DATA_DIR/shared-state/terraform.tfstate, outside the
+# data directory serve's settings name (data/), a state of format version 4
+# whose one output, greeting, is "hello from the shared state of
+# <EPIC_ID>"; the file (0444) and its directory (0555) are read-only by
+# mode. settings.yaml lists it as cloud.local.read_state, the stand's config
+# as read_state, and the demo stack shows its greeting on the site's page
+# shared.html. stack-down removes it, and no other shared state.
 # A component's diff_url, <SANDCASTLE_GITHUB_URL>/<owner>/<repo>/compare/<default>...<sha>,
 # answers with GitHub's compare page: each file the commit changes against
 # the repository's default branch with its diff, or "There isn't anything
@@ -377,6 +388,7 @@ TEARDOWN=1 # a failed start removes what it started
 app_secret || fail "could not make the GitHub App's client secret"
 app_key || fail "could not make the GitHub App's key"
 demo_secret || fail "could not make the stand's env secret"
+shared_state_up || fail "could not make the stand's shared state"
 PACKAGE_URL="$(package_up "$PUBLISH_HOST")" || fail "the package server of $EPIC_ID did not start"
 control_repo "$PUBLISH_HOST" "$PACKAGE_URL" || fail "could not write the control repository of $EPIC_ID"
 # serve's port first: the fake GitHub delivers webhooks to it

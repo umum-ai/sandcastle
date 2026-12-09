@@ -8,12 +8,15 @@
 # Scheduler's jobs), tag key and Cloud Logging view (by their description), and what the stagings made (their
 # Cloud Run services by the key's label, their states, locks, build sources
 # (the stand's package, GCP_PACKAGE of the source bucket, among them)
-# and images with the key's buckets and repositories). Then it lists each
+# and images with the key's buckets (the stand's shared state's among them:
+# the only shared state it removes, never another bucket such as the
+# owner's) and repositories). Then it lists each
 # kind again and prints (stdout, shell-quoted KEY=value lines, `eval`-able)
 # the inventory of what the key still owns (SANDCASTLE_GCP_INVENTORY:
 # `<kind>=<count>` of each of GCP_KINDS, the Cloud Scheduler job and the
 # Cloud Run jobs, converge and reconcile, among them, `<kind>=unknown` for a
-# kind it could not list; SANDCASTLE_GCP_LEFT the count of them all, 0 only
+# kind it could not list, then `shared-state=<count>`, the stand's shared
+# state's bucket among the buckets counted (unknown with them); SANDCASTLE_GCP_LEFT the count of them all, 0 only
 # when every kind was listed and nothing of the stand remains, else a count
 # or `unknown`) and the project's spend after the teardown (gcp_spend_env of
 # stack-lib/gcp-spend.sh); a spend it cannot measure fails it. Only with
@@ -87,14 +90,23 @@ done
 # every kind was listed again and the key owns nothing of any; another key's
 # resources are not counted (gcp_owned). Then the spend, also after a
 # failed teardown.
-inventory="" left=0
+inventory="" left=0 shared=0
 for kind in "${GCP_KINDS[@]}"; do
-  listed="$(gcp_list "$kind")" || { say "could not list the $kind again"; failed=1 inventory+=" $kind=unknown" left=unknown; continue; }
+  listed="$(gcp_list "$kind")" || {
+    say "could not list the $kind again"; failed=1 inventory+=" $kind=unknown" left=unknown
+    [[ "$kind" != buckets ]] || shared=unknown
+    continue
+  }
   mapfile -t owned < <(gcp_owned "$kind" <<<"$listed")
   inventory+=" $kind=${#owned[@]}"
   [[ "$left" == unknown ]] || left=$((left + ${#owned[@]}))
-  for name in "${owned[@]}"; do say "still there: $kind $name"; failed=1; done
+  for name in "${owned[@]}"; do
+    say "still there: $kind $name"; failed=1
+    [[ "$kind" != buckets || "$name" != "$(gcp_shared_bucket "")"* ]] || shared=$((shared + 1))
+  done
 done
+# the stand's shared state among the buckets, named (gcp.sh: gcp_shared_bucket)
+inventory+=" shared-state=$shared"
 if ((failed)); then
   say "$EPIC_ID ($GCP_PREFIX): not everything was removed from $GCP_PROJECT; $GCP_DIR kept, run gcp-down again"
 else

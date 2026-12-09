@@ -185,7 +185,7 @@ fn the_t3_entry_starts_both_stands_with_the_products_timers() {
         )),
         (product.ttl, product.expiry_interval, 3)
     );
-    let gcp = "source scripts/stack-lib/gcp.sh; gcp_control r";
+    let gcp = "source scripts/stack-lib/gcp.sh; gcp_control r s gs://shared/stand";
     assert_eq!(
         limits(&in_env(&up, gcp)),
         (product.ttl, product.expiry_interval, 10)

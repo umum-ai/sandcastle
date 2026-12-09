@@ -134,6 +134,7 @@ fn it_prints_the_stand_and_the_attempts_as_the_converge_identity() {
             "SANDCASTLE_GCP_ATTEMPT_CONFIG",
             "SANDCASTLE_GCP_ATTEMPT_APP_KEY",
             "SANDCASTLE_GCP_ATTEMPT_STORE",
+            "SANDCASTLE_GCP_APPROVE",
         ]
     );
     // eval-able, and each attempt runs gcloud as the converge identity

@@ -149,10 +149,17 @@ fresh_env() { # serve-port github-url registry
 # Names each CLI of the stand and how it logs in, on stderr, at every start
 # of stack-up (fresh or reused): a CLI is logged in when its token
 # directory holds a login. demo-agent's stays logged out at a fresh start.
+# Then the approver's step once the first staging waits for approval.
 cli_lines() {
   cli_line "$APPROVER" SANDCASTLE_APPROVER_CLI SANDCASTLE_APPROVER_LOGIN "$STACK_DIR/approver-cli-tokens" ""
   cli_line demo-agent SANDCASTLE_CLI SANDCASTLE_LOGIN "$STACK_DIR/cli-tokens" " (or export SANDCASTLE_TOKEN)"
+  echo "stack-up: once the example's first staging waits for approval (awaiting_approval), $APPROVER approves it, <id> its approval.id: $(approve_step)" >&2
 }
+
+# The approver's step on a staging that waits for approval: the exact
+# command, its <id> the result block's approval.id (stack_env prints it as
+# SANDCASTLE_APPROVE).
+approve_step() { echo "$(script_path approver-cli) approve <id>"; }
 
 cli_line() { # account cli-var login-var token-dir alternative
   local cli="\"\$$2\"" login="\"\$$3\""

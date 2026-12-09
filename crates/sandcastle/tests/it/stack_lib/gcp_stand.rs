@@ -15,6 +15,9 @@ pub(super) const P: &str = "--project=fixmate-r0";
 const GITHUB_URL: &str = "https://sc-e4edd498-github-123456789012.europe-west1.run.app";
 /// The bucket of the fake GitHub's state.
 pub(super) const GITHUB_STATE: &str = "sc-e4edd498-github-state-123456789012";
+/// The bucket of the stand's shared state, and the source naming it.
+pub(super) const SHARED_BUCKET: &str = "sc-e4edd498-shared-state-123456789012";
+pub(super) const SHARED: &str = "gs://sc-e4edd498-shared-state-123456789012/shared";
 
 pub(super) fn output(name: &str) -> &'static str {
     OUTPUTS.iter().find(|(n, _)| *n == name).unwrap().1
@@ -78,7 +81,7 @@ fn gcp_up_brings_the_stand_up_and_prints_it() {
     // again: the same image, not built twice
     let (code, again, err) = gcp_up(&shims, A);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(again.lines().count(), 44);
+    assert_eq!(again.lines().count(), 45);
     assert_eq!(shims.log("git").matches("push ").count(), 1);
     // its first step keeps the image serve runs
     let tofu = shims.log("tofu");
@@ -149,7 +152,7 @@ fn printed(dir: &std::path::Path, out: &str) -> (String, String) {
         assert_eq!(env[key], value, "{key}");
     }
     assert!(env["SANDCASTLE_GCP_ATTEMPT_TRUST"].contains(output("deployer_account")));
-    assert_eq!(env.len(), 44);
+    assert_eq!(env.len(), 45);
     (agent.clone(), approver.clone())
 }
 
@@ -264,7 +267,7 @@ fn built_and_granted(shims: &Shims, dir: &std::path::Path) {
         ("control-two-installations", "gcp_control_two_installations"),
     ] {
         let (runtime, source) = (output("runtime_account"), output("source_bucket"));
-        let expected = shims.lib(A, &format!("{config} {runtime} {source}"));
+        let expected = shims.lib(A, &format!("{config} {runtime} {source} {SHARED}"));
         let uploaded = read(dir.join("secrets").join(secret));
         assert_eq!(uploaded.trim(), expected, "{secret}");
     }

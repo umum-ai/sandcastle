@@ -257,7 +257,7 @@ fn gcp_down_prints_the_inventory_and_the_spend_after_its_teardown() {
     let printed = env(&shims, &out);
     assert_eq!(
         printed["SANDCASTLE_GCP_INVENTORY"],
-        "schedules=0 jobs=0 services=0 tags=0 buckets=0 repositories=0 secrets=0 views=0 accounts=0"
+        "schedules=0 jobs=0 services=0 tags=0 buckets=0 repositories=0 secrets=0 views=0 accounts=0 shared-state=0"
     );
     assert_eq!(printed["SANDCASTLE_GCP_LEFT"], "0");
     assert_spend(&printed, "10.00");

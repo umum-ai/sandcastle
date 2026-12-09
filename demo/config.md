@@ -10,7 +10,11 @@ The config is the control repository's file, in effect only once approved
 <config>` switches the head; the next reconciler pass (`serve`'s, every `limits.expiry_interval`,
 or `"$SANDCASTLE_RECONCILE"` at once, which the walk uses) shows it as pending, with
 its id, commit, link and problems; the approver approves it, and it applies
-from the next call, `serve` not restarted. Run on a fresh stand (`stack-up`
+from the next call, `serve` not restarted. The stand's config lists the
+stand's shared state in `read_state` (the demo stack's variable
+`read_state`; [the stand](README.md#the-stand-stack-up-and-stack-down) says what the start writes
+and the teardown removes), and its settings list the same file as
+`cloud.local.read_state`, so that `main` has no problem. Run on a fresh stand (`stack-up`
 approved `main`; the first create waits for the approver, as in [the walk of
 each case](stacks.md#each-case-on-mcp-rest-and-the-cli)):
 

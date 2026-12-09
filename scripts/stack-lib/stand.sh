@@ -225,4 +225,5 @@ stack_env() { # serve-port github-url token registry [approver-token]
   printf "SANDCASTLE_DOCUMENT_AUTHORIZE_URL='%s'\n" "$(authorize_url "$1" "$2" "$verifier" "$(document_client "$2")")"
   # a command to copy; script_path's paths need no quoting
   printf "SANDCASTLE_POST_COMMENT='%s demo-agent 1 \"sandcastle list\"'\n" "$(script_path comment)"
+  printf "SANDCASTLE_APPROVE='%s'\n" "$(approve_step)"
 }

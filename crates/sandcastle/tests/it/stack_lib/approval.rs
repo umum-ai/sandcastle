@@ -5,7 +5,7 @@ use super::*;
 
 /// The id of the config the [`approving_bin`] shows as pending: YAML
 /// quotes an id of digits alone, as `config` prints it.
-const PENDING: &str = "1234567890123456";
+pub(super) const PENDING: &str = "1234567890123456";
 
 /// The stand's binary as a double of the CLI against the stand: each call
 /// is a line of `<bin>.calls` (its arguments, then `SANDCASTLE_URL`,
@@ -15,7 +15,7 @@ const PENDING: &str = "1234567890123456";
 /// `nulls` times, then [`PENDING`]; `approve-config` of that id writes the
 /// file `approved` and prints `{id, commit}`, of any other id refuses it
 /// (`unknown_config`, exit 1); `serve` listens.
-fn approving_bin(s: &Stand, approved: &Path, nulls: usize) {
+pub(super) fn approving_bin(s: &Stand, approved: &Path, nulls: usize) {
     s.bin(&format!(
         r#"printf '%s|%s|%s|%s\n' "$*" "${{SANDCASTLE_URL-}}" "${{SANDCASTLE_TOKEN_DIR-}}" "${{SANDCASTLE_TOKEN-unset}}" >>"$0.calls"
 case $1 in

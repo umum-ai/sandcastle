@@ -18,7 +18,11 @@
 # this start (or that it was reused), the deployed sizes. The seeded config
 # (gcp_control, the fake GitHub's control repository) stages demo/hello with
 # Google Cloud's example stack, hello's build fetching the package it places
-# in the source bucket (GCP_PACKAGE). Everything it creates is named from
+# in the source bucket (GCP_PACKAGE), the stack reading the stand's shared
+# state, which it writes in a bucket of its own (gcp_shared_source) and the
+# bootstrap lists as read_state. It prints SANDCASTLE_GCP_APPROVE, the
+# approver's step once the example's first staging waits for approval
+# (gcp_approve_step). Everything it creates is named from
 # GCP_PREFIX, carries GCP_LABEL from its creation (stack-lib/gcp.sh:
 # ownership, the stagings, buckets, how Cloud Run starts the containers) and
 # is removed by gcp-down.sh, also after a partial start. It refuses to start while gcp_foreign names a resource
@@ -190,6 +194,17 @@ fi
   die "the secret $GCP_ENV_SECRET of $GCP_PROJECT is not $EPIC_ID's (its $KEY label: ${owner:-none}); nothing written to it"
 gcloud secrets versions add "$GCP_ENV_SECRET" "${P[@]}" --data-file="$S/demo-secret" >&2 ||
   die "could not write the secret $GCP_ENV_SECRET"
+# The stand's shared state (gcp.sh: gcp_shared_source), which the
+# bootstrap grants serve and the deployer read on (read_state), so it
+# exists before it applies: a bucket of its own, labelled with the key from
+# its creation as the fake GitHub's state's is, and its object written anew.
+shared_bucket="$(gcp_shared_bucket "$number")"
+shared="$(gcp_shared_source "$number")"
+gcloud storage buckets describe "gs://$shared_bucket" "${P[@]}" >/dev/null 2>&1 ||
+  gcloud storage buckets create "gs://$shared_bucket" "${P[@]}" --location="$GCP_REGION" --uniform-bucket-level-access \
+    --public-access-prevention --soft-delete-duration=0 --labels="$KEY=$EPIC_ID" >&2 || die "could not create the bucket $shared_bucket"
+shared_state_json >"$S/shared-state" && gcloud storage cp "$S/shared-state" "$shared/default.tfstate" "${P[@]}" >&2 ||
+  die "could not write the shared state $shared"
 cat >"$GCP_DIR/stand.tfvars.json" <<JSON
 {"project": $(j "$GCP_PROJECT"), "region": $(j "$GCP_REGION"), "prefix": $(j "$GCP_PREFIX"),
  "labels": {$(j "$KEY"): $(j "$EPIC_ID")},
@@ -200,7 +215,7 @@ cat >"$GCP_DIR/stand.tfvars.json" <<JSON
  "github_app_id": $(j "$APP_ID"), "github_app_key": $(j "$(cat "$S/github-app-key")"),
  "github_app_client_secret": $(j "$(cat "$S/github-app-client-secret")"),
  "github_webhook_secret": $(j "$(cat "$S/github-webhook-secret")"),
- "env_secrets": [$(j "$GCP_ENV_SECRET")]$(gcp_size_vars)}
+ "env_secrets": [$(j "$GCP_ENV_SECRET")], "read_state": [$(j "$shared")]$(gcp_size_vars)}
 JSON
 tf() { tofu -chdir="$M" "$@"; }
 # A new API answers only after a while: a failed apply is tried again, each
@@ -256,8 +271,8 @@ gcloud iam service-accounts describe "$account" "${P[@]}" >/dev/null 2>&1 ||
 # The control repository's configs, each stand's own, are its secrets
 # control (branch main) and control-two-installations (the image links the
 # fake's /stand/control to them).
-gcp_control "$runtime" "$source_bucket" >"$S/control" &&
-  gcp_control_two_installations "$runtime" "$source_bucket" >"$S/control-two-installations" ||
+gcp_control "$runtime" "$source_bucket" "$shared" >"$S/control" &&
+  gcp_control_two_installations "$runtime" "$source_bucket" "$shared" >"$S/control-two-installations" ||
   die "could not write the control repository's configs"
 SECRETS=(stand-credential github-tokens github-app-public-key control control-two-installations github-app-client-secret github-webhook-secret)
 for f in "${SECRETS[@]:0:5}"; do
@@ -375,3 +390,4 @@ gcp_env "$serve_url" "$github_url" "$(cat "$S/stand-credential")" "$(token_of de
 cat "$GCP_DIR/gcp.env"
 say "sizes: serve $GCP_SERVE_CPU vCPU / $GCP_SERVE_MEMORY, the reconcile job $GCP_RECONCILE_CPU / $GCP_RECONCILE_MEMORY, the converge job $GCP_CONVERGE_CPU / $GCP_CONVERGE_MEMORY, the fake GitHub $GCP_GITHUB_CPU / $GCP_GITHUB_MEMORY"
 say "the Google Cloud stand of $EPIC_ID is up at $serve_url; $scheduler_job runs $reconcile_job every 5 minutes"
+say "once the example's first staging waits for approval (awaiting_approval), $APPROVER approves it, <id> its approval.id: $(gcp_approve_step "$serve_url")"

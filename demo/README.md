@@ -70,7 +70,18 @@ in the instance's env file, `$SANDCASTLE_DATA_DIR/data/env-secrets` (mode
 variable `demo_secret`; the stack shows the first 12 hex of its SHA-256 on
 the site's page `proof.html` (and probes it), never the secret; nothing
 prints it either, and `stack-down` removes it with the stand's data
-directory. Beside it, `pkg-token=<value>` is the build secret's source
+directory. Every fresh start writes the stand's shared state, the one the
+config's `read_state` lists: `$SANDCASTLE_DATA_DIR/shared-state/terraform.tfstate`,
+outside `serve`'s data directory (`data/`), a state of format version 4
+whose one output, `greeting`, is `hello from the shared state of <EPIC_ID>`,
+the file (mode 444) and its directory (mode 555) read-only by mode, so that
+no run could write it. `settings.yaml` lists it as
+`cloud.local.read_state`, the config as `read_state`; the demo stack takes
+the run-local copy of its outputs in its variable `read_state`, reads it
+with `terraform_remote_state` (backend `local`) and shows its `greeting`
+on the site's page `shared.html` (and probes it). `stack-down` gives its
+directory its write bit back and removes it, and no other shared state.
+Beside the env secret, `pkg-token=<value>` is the build secret's source
 (`build_secrets: {pkg_token: pkg-token}`): the password of the stand's
 private package, which a container labelled with the instance
 (`sandcastle-package-$EPIC_ID`, busybox's `httpd` from `mirror.gcr.io`)
@@ -173,6 +184,16 @@ it lists:
 | `/_stand/api-reads` | `{refused}`; `-d refused=true` makes the fake refuse (503) every API read (the repositories', `/user`, a login's code exchange) while its pages, the comment writes, the deliveries and the App's routes still work |
 
 They are walked in [app.md](app.md).
+
+Every start prints the approver's step on a staging that waits for
+approval, the first staging of the example among them:
+`SANDCASTLE_APPROVE`, `"$SANDCASTLE_APPROVER_CLI" approve <id>` with the
+CLI's path written out (demo-approver's login, `<id>` the result block's
+`approval.id`), and says it on stderr after the CLIs:
+
+```text
+stack-up: once the example's first staging waits for approval (awaiting_approval), demo-approver approves it, <id> its approval.id: <SANDCASTLE_APPROVER_CLI> approve <id>
+```
 
 Whether the stand is alive or `serve` is back up is judged without the printed
 token (it expires, and its account may be out of `allow`): a refused token

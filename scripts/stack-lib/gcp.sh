@@ -167,14 +167,28 @@ GCP_ENV_SECRET="$GCP_PREFIX-env-demo-secret"
 GCP_PACKAGE=stand/package.txt
 gcp_package_url() { echo "https://storage.googleapis.com/storage/v1/b/$1/o/${GCP_PACKAGE//\//%2F}?alt=media"; } # source-bucket
 
+# The stand's shared state (the config's read_state, PRD §12): the gcs
+# backend's state under the prefix GCP_SHARED_PREFIX of a bucket of its
+# own, gcp_shared_bucket of the project's number (Cloud Storage's names are
+# global), which gcp-up.sh creates labelled GCP_LABEL from its creation,
+# writes the object <prefix>/default.tfstate of (shared_state_json) and
+# passes to the bootstrap as read_state before it applies; gcp-down.sh
+# removes it with the key's other buckets and counts it in its inventory
+# (shared-state=<count>). gcp_shared_source is the source the config and
+# the bootstrap name.
+GCP_SHARED_PREFIX=shared
+gcp_shared_bucket() { echo "$GCP_PREFIX-shared-state-$1"; }                    # project-number
+gcp_shared_source() { echo "gs://$(gcp_shared_bucket "$1")/$GCP_SHARED_PREFIX"; } # project-number
+
 # The stand's config (stdout), the control repository's branch main:
 # the service hello of demo/hello built and the asset service site of
 # demo/site (its asset bundle, templated with the staging's name), deployed by
 # Google Cloud's example stack (demo/infra-gcp's stack/) as the runtime
 # identity, with the stand's accounts and limits; hello built with the build
 # secret pkg_token, the builder's access token, and the stand's package's
-# URL (gcp_package_url) as PKG_URL.
-gcp_control() { # runtime-account source-bucket
+# URL (gcp_package_url) as PKG_URL; the stack given the stand's shared
+# state (read_state: the source gcp_shared_source).
+gcp_control() { # runtime-account source-bucket read-state-source
   cat <<YAML
 version: 1
 iac: {binary: tofu, version: 1.13.11}
@@ -188,6 +202,7 @@ env:
   TF_VAR_labels: $(q "{\"${GCP_LABEL%%=*}\" = \"$EPIC_ID\"}")
 env_secrets: {TF_VAR_demo_secret: $GCP_ENV_SECRET}
 build_secrets: {pkg_token: builder-access-token}
+read_state: [$(q "$3")]
 stack: {repo: demo/infra-gcp, path: stack}
 services:
   hello: {repo: demo/hello, build: {dockerfile: Dockerfile, args: {PKG_URL: $(q "$(gcp_package_url "$2")")}, secrets: [pkg_token]}}
@@ -200,8 +215,8 @@ YAML
 # App's second installation (stdout): the control repository's branch
 # two-installations, which approve-config refuses (its repositories span two
 # installations) once a walk made it the default branch.
-gcp_control_two_installations() { # runtime-account source-bucket
-  gcp_control "$1" "$2" | sed 's|^repos: \[demo/infra-gcp, demo/hello, demo/site\]$|repos: [demo/infra-gcp, demo/hello, demo/site, demo-second/hello]|'
+gcp_control_two_installations() { # runtime-account source-bucket read-state-source
+  gcp_control "$1" "$2" "$3" | sed 's|^repos: \[demo/infra-gcp, demo/hello, demo/site\]$|repos: [demo/infra-gcp, demo/hello, demo/site, demo-second/hello]|'
 }
 
 # Of `<name>\t<owner>` lines of one kind of GCP_KINDS (gcp_list: gcloud's
@@ -258,7 +273,9 @@ gcp_read_as() { # converge-identity secret
 # values are commands, run as `eval "$SANDCASTLE_GCP_ATTEMPT_TRUST"`: TRUST,
 # CONFIG (a write under trust/ and config/ of the Store's bucket) and APP_KEY
 # (a read of the App key's secret) are refused (nonzero), STORE (a write
-# under attempts/ of the same bucket) succeeds.
+# under attempts/ of the same bucket) succeeds. APPROVE is the approver's
+# step once the example's first staging waits for approval
+# (gcp_approve_step), to copy, its <id> replaced.
 gcp_env() { # url github-url github-credential agent-github-token agent-token approver-github-token approver-token converge-identity store-bucket app-key-secret state-bucket images-repository converge-job
   printf '%s=%q\n' \
     SANDCASTLE_GCP_EPIC_ID "$EPIC_ID" \
@@ -285,7 +302,17 @@ gcp_env() { # url github-url github-credential agent-github-token agent-token ap
     SANDCASTLE_GCP_ATTEMPT_TRUST "$(gcp_write_as "$8" "$9" trust/attempt)" \
     SANDCASTLE_GCP_ATTEMPT_CONFIG "$(gcp_write_as "$8" "$9" config/attempt)" \
     SANDCASTLE_GCP_ATTEMPT_APP_KEY "$(gcp_read_as "$8" "${10}")" \
-    SANDCASTLE_GCP_ATTEMPT_STORE "$(gcp_write_as "$8" "$9" attempts/converge)"
+    SANDCASTLE_GCP_ATTEMPT_STORE "$(gcp_write_as "$8" "$9" attempts/converge)" \
+    SANDCASTLE_GCP_APPROVE "$(gcp_approve_step "$1")"
+}
+
+# The approver's step on a staging that waits for approval, REST's
+# equivalent of the local stand's SANDCASTLE_APPROVE: the exact command, as
+# the approver (its token SANDCASTLE_GCP_APPROVER_TOKEN), its <id> the
+# result block's approval.id; the empty body's length, or Cloud Run's front
+# end answers 411.
+gcp_approve_step() { # url
+  printf '%s' "curl -sS -X POST --data-binary '' \"$1/v1/approvals/<id>\" -H \"Authorization: Bearer \$SANDCASTLE_GCP_APPROVER_TOKEN\""
 }
 
 # The rest of what gcp-up.sh prints (stdout, after gcp_env's and the spend's
@@ -334,6 +361,7 @@ gcp_block() { # stack.env gcp.env
       SANDCASTLE_GITHUB_URL "$SANDCASTLE_GITHUB_URL" \
       SANDCASTLE_GITHUB_TOKEN "$SANDCASTLE_GITHUB_TOKEN" \
       SANDCASTLE_APPROVER_GITHUB_TOKEN "$SANDCASTLE_APPROVER_GITHUB_TOKEN" \
+      SANDCASTLE_APPROVE "$SANDCASTLE_APPROVE" \
       SANDCASTLE_STACK_ENV "$1" \
       SANDCASTLE_GCP_ENV "$2"
   )

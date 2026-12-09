@@ -26,6 +26,9 @@ mod package;
 mod registry;
 mod restart;
 mod stack;
+mod stand_configs_reach;
+mod stand_prints_approval;
+mod stand_shared_state;
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
