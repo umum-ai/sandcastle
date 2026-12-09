@@ -23,6 +23,7 @@ use crate::gcp_world::{
 
 mod env_secret;
 mod example;
+mod read_state;
 
 const REPO: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

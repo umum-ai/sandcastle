@@ -19,14 +19,23 @@ use sandcastle_local::fake_github::Repos;
 
 pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
+/// The state directory (`XDG_STATE_HOME`) of the stand's config and settings.
+pub const STATE: &str = "/state";
+
 /// The output of `stack-lib.sh`'s `script` for the instance `epic-a`, with
 /// the default limits.
 fn lib(script: &str) -> String {
-    lib_in(Path::new("/state"), script)
+    lib_in(Path::new(STATE), script)
+}
+
+/// The stand's shared state file (`SHARED_STATE_FILE`) under the state
+/// directory `state`.
+pub fn shared_state(state: &Path) -> PathBuf {
+    state.join("sandcastle/stacks/epic-a/shared-state/terraform.tfstate")
 }
 
 /// The same with the state directory `state` (`XDG_STATE_HOME`).
-fn lib_in(state: &Path, script: &str) -> String {
+pub fn lib_in(state: &Path, script: &str) -> String {
     let out = Command::new("bash")
         .arg("-c")
         .arg(format!(
@@ -78,14 +87,18 @@ pub fn yaml() -> String {
 }
 
 /// The config `variant` of the stand's control repository: the file of
-/// that branch in the control repository `control_repo` writes for a stand.
+/// that branch in the control repository `control_repo` writes for a stand,
+/// its shared state at [`STATE`]'s path as [`yaml`]'s.
 pub fn variant(variant: &str) -> String {
     let state = tempfile::tempdir().unwrap();
     lib_in(state.path(), &format!("control_repo host {PACKAGE_URL}"));
     let branch = state
         .path()
         .join("sandcastle/stacks/epic-a/control/demo/control");
-    std::fs::read_to_string(branch.join(variant).join("sandcastle.yaml")).unwrap()
+    let text = std::fs::read_to_string(branch.join(variant).join("sandcastle.yaml")).unwrap();
+    // its shared state at the stand's path, as in [`yaml`]
+    let at = |state: &Path| shared_state(state).display().to_string();
+    text.replace(&at(state.path()), &at(Path::new(STATE)))
 }
 
 /// The stand's instance settings as `stack_settings` writes them.

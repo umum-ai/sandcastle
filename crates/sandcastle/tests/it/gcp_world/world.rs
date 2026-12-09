@@ -15,7 +15,7 @@ use sandcastle_core::{
 use sandcastle_gcp::{Endpoints, credentials::Credentials};
 
 use super::{
-    IMAGES, INSTANCE, PROJECT, REGION, SOURCE, STATE,
+    IMAGES, INSTANCE, PROJECT, REGION, SHARED_STATE, SOURCE, STATE,
     secrets::{BUILD_GRANTED, GRANTED, TOKEN_SECRET},
 };
 
@@ -95,7 +95,7 @@ cloud:
         service_account: s@p.iam.gserviceaccount.com, deployer_account: d@p.iam.gserviceaccount.com,
         builder_account: b@p.iam.gserviceaccount.com, runtime_account: r@p.iam.gserviceaccount.com,
         env_secrets: [{granted}], build_secrets: [{build_granted}],
-        build_token_secret: {TOKEN_SECRET}, read_state: [{listed}]}}
+        build_token_secret: {TOKEN_SECRET}, read_state: [{listed}, {SHARED_STATE}]}}
 public_url: https://serve.test
 github: {{url: {github:?}, client_id: Iv23.test, bot: 'sandcastle-stand[bot]'}}
 control: {{repo: demo/control, path: sandcastle.yaml}}

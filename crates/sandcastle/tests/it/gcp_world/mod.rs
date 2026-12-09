@@ -59,6 +59,9 @@ pub const STATE: &str = "state";
 pub const SOURCE: &str = "source";
 pub const IMAGES: &str = "europe-west1-docker.pkg.dev/p/sc-images";
 pub const JOB: &str = "projects/p/locations/europe-west1/jobs/converge";
+/// The shared state the instance settings list (`cloud.gcp.read_state`):
+/// the object `stand/default.tfstate` of the bucket `shared`.
+pub const SHARED_STATE: &str = "gs://shared/stand";
 /// The access token every client of the instance presents.
 pub const TOKEN: &str = "ya29.stand";
 /// The access token of the converge job's executions, the deployer's.

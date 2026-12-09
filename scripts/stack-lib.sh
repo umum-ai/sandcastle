@@ -192,6 +192,7 @@ authorize_url() { # serve-port github-url verifier [client-id]
 }
 
 # The parts, in this order: each may use what an earlier one defines.
+source "$ROOT/scripts/stack-lib/shared-state.sh"
 source "$ROOT/scripts/stack-lib/settings.sh"
 source "$ROOT/scripts/stack-lib/tools.sh"
 source "$ROOT/scripts/stack-lib/stand.sh"

@@ -4,7 +4,8 @@
 # The instance settings of this instance (stdout, settings.yaml): keyed by
 # EPIC_ID, its data directory, the address of the stand's registry
 # (registry_up), serve's URL, the fake GitHub with the stand's App, the demo
-# clients, the control repository with the path of its config file, and the
+# clients, the control repository with the path of its config file, the
+# shared state a config may read (read_state: SHARED_STATE_FILE), and the
 # release sources of IaC binaries (iac_releases, OpenTofu's, default
 # IAC_OFFICIAL; terraform_releases, Terraform's, default TERRAFORM_OFFICIAL;
 # iac_source changes both).
@@ -13,7 +14,7 @@ stack_settings() { # serve-port github-url registry [iac-releases]
 version: 1
 cloud:
   adapter: local
-  local: {instance: $(q "$EPIC_ID"), data: $(q "$STACK_DIR/data"), registry: $(q "$3"), registry_container: $(q "$REGISTRY_NAME"), env_file: $(q "$ENV_SECRETS_FILE")}
+  local: {instance: $(q "$EPIC_ID"), data: $(q "$STACK_DIR/data"), registry: $(q "$3"), registry_container: $(q "$REGISTRY_NAME"), env_file: $(q "$ENV_SECRETS_FILE"), read_state: [$(q "$SHARED_STATE_FILE")]}
 public_url: $(q "$(instance_url "$1")")
 github: {url: $(q "$2"), web: $(q "$2"), client_id: $(q "$APP_CLIENT_ID"), bot: $(q "$BOT_LOGIN")}
 allow_http_client_ids: true
@@ -98,7 +99,8 @@ IAC_TERRAFORM_TAMPERED=1.17.2
 # site's asset bundle, templated with the staging's name) served by the
 # fake GitHub, the instance and the host its stagings publish on, with the
 # limits above; web built with the build secret pkg_token (the env file's
-# PKG_TOKEN) and the stand's package's URL (package_up) as PKG_URL.
+# PKG_TOKEN) and the stand's package's URL (package_up) as PKG_URL; the
+# stack given the stand's shared state (read_state: SHARED_STATE_FILE).
 stack_control() { # publish-host package-url [variant]
   local allow="demo-agent, $APPROVER, $READER" repos="demo/infra, demo/hello, demo/web, demo/site, demo/modules" stagings="$STAGINGS"
   local iac="{binary: tofu, version: 1.13.11}"
@@ -126,6 +128,7 @@ repos: [$repos]
 env: {TF_VAR_instance: $(q "$EPIC_ID"), TF_VAR_host: $(q "$1")}
 env_secrets: {TF_VAR_demo_secret: $DEMO_SECRET}
 build_secrets: {pkg_token: $PKG_TOKEN}
+read_state: [$(q "$SHARED_STATE_FILE")]
 stack: {repo: demo/infra, path: stack}
 services:
   hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}

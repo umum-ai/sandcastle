@@ -87,10 +87,9 @@ fn local_page(blocks: &[Block]) -> String {
     let site = resource(blocks, "docker_container", "site");
     let uploads = site.blocks().filter(|b| b.identifier.as_str() == "upload");
     let proof = uploads
-        .filter(|b| b.body.attributes().any(|a| a.key.as_str() == "content"))
+        .filter(|b| attr_of(&b.body, "file").as_deref() == Some("\"/www/proof.html\""))
         .collect::<Vec<_>>();
     assert_eq!(proof.len(), 1);
-    assert_eq!(attr(&proof[0].body, "file"), "\"/www/proof.html\"");
     attr(&proof[0].body, "content")
 }
 
@@ -100,17 +99,21 @@ fn local_page(blocks: &[Block]) -> String {
 fn gcp_page(blocks: &[Block]) -> String {
     let site = resource(blocks, "google_cloud_run_v2_service", "site");
     let container = nested(site, &["template", "containers"]);
+    let name = "\"SANDCASTLE_ASSET_${length(local.site_files)}\"";
     let envs: Vec<&Body> = container
         .blocks()
         .filter(|b| b.identifier.as_str() == "env")
         .map(|b| &b.body)
+        .filter(|b| attr_of(b, "name").as_deref() == Some(name))
         .collect();
     assert_eq!(envs.len(), 1);
-    assert_eq!(
-        attr(envs[0], "name"),
-        "\"SANDCASTLE_ASSET_${length(local.site_files)}\""
-    );
     attr(envs[0], "value")
+}
+
+/// The attribute `key` of `body` as written, if it has one.
+fn attr_of(body: &Body, key: &str) -> Option<String> {
+    let found = body.attributes().find(|a| a.key.as_str() == key);
+    found.map(|a| a.expr.to_string())
 }
 
 fn read(dir: &str, file: &str) -> String {
@@ -225,7 +228,7 @@ async fn validated() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     let gcp = std::process::Command::new("bash")
         .arg("-c")
-        .arg("source scripts/stack-lib.sh; source scripts/stack-lib/gcp.sh; check_limits && gcp_control runtime@p.iam.gserviceaccount.com sc-source-1")
+        .arg("source scripts/stack-lib.sh; source scripts/stack-lib/gcp.sh; check_limits && gcp_control runtime@p.iam.gserviceaccount.com sc-source-1 gs://sc-shared-state-1/shared")
         .current_dir(root)
         .env("XDG_STATE_HOME", "/state")
         .env("EPIC_ID", "epic-a")

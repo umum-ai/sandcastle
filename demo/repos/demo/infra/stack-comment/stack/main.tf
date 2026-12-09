@@ -63,6 +63,27 @@ locals {
   demo_proof = nonsensitive(substr(sha256(var.demo_secret), 0, 12))
 }
 
+# The config's shared states (read_state: [<the stand's shared state>]):
+# Sandcastle reads each before the run and gives the stack, in the config's
+# order, the paths of run-local files of their outputs only. The first one's
+# output greeting reaches a page (the site's shared.html).
+variable "read_state" {
+  type    = list(string)
+  default = []
+}
+
+data "terraform_remote_state" "shared" {
+  count   = length(var.read_state) > 0 ? 1 : 0
+  backend = "local"
+  config = {
+    path = var.read_state[0]
+  }
+}
+
+locals {
+  shared_greeting = length(var.read_state) > 0 ? data.terraform_remote_state.shared[0].outputs.greeting : "no shared state"
+}
+
 # `_` is in neither an instance key nor a staging name, so no two pairs meet.
 resource "docker_container" "hello" {
   name  = "sandcastle_${var.instance}_${var.name}_hello"
@@ -163,6 +184,11 @@ resource "docker_container" "site" {
     content = "<p>proof: ${local.demo_proof}</p>\n"
   }
 
+  upload {
+    file    = "/www/shared.html"
+    content = "<p>shared: ${local.shared_greeting}</p>\n"
+  }
+
   ports {
     internal = 8080
   }
@@ -200,7 +226,8 @@ module "web_module" {
 
 # One probe per service, each requiring that service's own pinned SHA; the
 # site's page, built for this staging, its name; the notice page, its module's
-# text; the web module's page, its module's text. hello gets 60s: its
+# text; the web module's page, its module's text; the site's shared.html,
+# the shared state's greeting. hello gets 60s: its
 # slow-probe ref listens only after about 30s.
 output "sandcastle" {
   value = {
@@ -229,6 +256,12 @@ output "sandcastle" {
         url      = "${local.site_url}/proof.html"
         status   = [200]
         contains = local.demo_proof
+        timeout  = "30s"
+      },
+      {
+        url      = "${local.site_url}/shared.html"
+        status   = [200]
+        contains = local.shared_greeting
         timeout  = "30s"
       },
       {

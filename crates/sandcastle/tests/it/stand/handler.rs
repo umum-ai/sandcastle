@@ -5,7 +5,8 @@
 
 use std::{
     fmt::Write as _,
-    path::Path,
+    ops::Deref,
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock},
 };
 
@@ -60,17 +61,94 @@ pub fn harness_config(yaml: &str) -> String {
     config.replace(&instance, &["TF_VAR_instance: {", "instance}"].concat())
 }
 
+/// The stand's shared state as `shared_state_up` (`stack-lib/shared-state.sh`)
+/// writes it, read-only by mode, under a state directory of its own;
+/// dropped, it is removed as `stack-down` removes it.
+pub struct SharedState {
+    state: tempfile::TempDir,
+}
+
+impl SharedState {
+    pub fn new() -> Self {
+        let shared = Self {
+            state: tempfile::tempdir().unwrap(),
+        };
+        stand::lib_in(shared.state(), "shared_state_up");
+        shared
+    }
+
+    /// The state directory (`XDG_STATE_HOME`) of the stand `epic-a` it is
+    /// the shared state of.
+    pub fn state(&self) -> &Path {
+        self.state.path()
+    }
+
+    /// Its file.
+    pub fn file(&self) -> PathBuf {
+        stand::shared_state(self.state.path())
+    }
+
+    /// Writes it anew, its output `greeting` `value` (no quote or
+    /// backslash).
+    pub fn greet(&self, value: &str) {
+        let script = format!("SHARED_GREETING='{value}' shared_state_up");
+        stand::lib_in(self.state.path(), &script);
+    }
+}
+
+impl Drop for SharedState {
+    fn drop(&mut self) {
+        stand::lib_in(self.state.path(), "shared_state_down");
+    }
+}
+
+/// The harness of [`stand_harness`], with the stand's shared state its
+/// settings and config list.
+pub struct StandHarness {
+    harness: Harness,
+    pub shared: SharedState,
+}
+
+impl StandHarness {
+    /// The stand's config `yaml` (or a copy of it changed) as this harness
+    /// takes it: in its names ([`harness_config`]), its instance's, its
+    /// shared state this harness's.
+    pub fn config(&self, yaml: &str) -> String {
+        let stands = stand::shared_state(Path::new(stand::STATE));
+        let text = harness_config(yaml).replace("{instance}", &self.instance);
+        text.replace(
+            &stands.display().to_string(),
+            &self.shared.file().display().to_string(),
+        )
+    }
+}
+
+impl Deref for StandHarness {
+    type Target = Harness;
+
+    fn deref(&self) -> &Harness {
+        &self.harness
+    }
+}
+
 /// The harness on the instance settings `stack_settings` writes (its
-/// address the harness's) and the config `yaml` in the harness's names
-/// ([`harness_config`]), approved, its
+/// address the harness's, its shared state the harness's [`SharedState`])
+/// and the config `yaml` in the harness's names
+/// ([`harness_config`], the same shared state), approved, its
 /// GitHub double serving every ref of `demo/repos` at the fake's own SHA,
 /// and `web`'s module at `main` trusted. `yaml` is the stand's config, or a
 /// copy of it changed.
-pub fn stand_harness(yaml: &str) -> Harness {
+pub fn stand_harness(yaml: &str) -> StandHarness {
+    let shared = SharedState::new();
+    let stands = stand::shared_state(Path::new(stand::STATE))
+        .display()
+        .to_string();
+    let file = shared.file().display().to_string();
     let settings = edit_line(&stand::settings(), "public_url:", |_| {
         format!("public_url: \"{}/\"", common::BASE)
-    });
-    let config = harness_config(yaml);
+    })
+    .replace(&stands, &file);
+    let config = harness_config(yaml).replace(&stands, &file);
     let h = Harness::with_sources("test", Arc::default(), &settings, &config);
     let owners = Path::new(stand::ROOT).join("demo/repos/demo");
     for entry in std::fs::read_dir(owners).unwrap() {
@@ -82,7 +160,7 @@ pub fn stand_harness(yaml: &str) -> Harness {
     }
     h.trust_service("web", &FAKE.sha("demo/web", "main"));
     h.write_env_file(&env_file(yaml));
-    h
+    StandHarness { harness: h, shared }
 }
 
 /// The value of the stand's env secret in the harness's env file.
@@ -149,8 +227,8 @@ pub async fn as_approver(h: &Harness, method: &str, path: &str) -> (u16, Value) 
 /// it): a reconciler pass shows it pending with no problems, and the
 /// approver approves it through `POST /v1/config/{id}`, as `approve-config`
 /// does. It is in effect from the next call, without a restart.
-pub async fn approve_variant(h: &Harness, variant: &str) {
-    let text = harness_config(&stand::variant(variant)).replace("{instance}", &h.instance);
+pub async fn approve_variant(h: &StandHarness, variant: &str) {
+    let text = h.config(&stand::variant(variant));
     let commit = common::push_config(&h.github, &h.settings, &text);
     h.ops.reconcile("sandcastle reconcile").await;
     let id = sandcastle_core::config::config_id(text.as_bytes());

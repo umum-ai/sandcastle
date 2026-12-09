@@ -69,6 +69,23 @@ variable "demo_secret" {
   sensitive = true
 }
 
+# The config's shared states (read_state: [<the stand's shared state>]):
+# Sandcastle reads each before the run and gives the stack, in the config's
+# order, the paths of run-local files of their outputs only. The first one's
+# output greeting reaches a page (the site's shared.html).
+variable "read_state" {
+  type    = list(string)
+  default = []
+}
+
+data "terraform_remote_state" "shared" {
+  count   = length(var.read_state) > 0 ? 1 : 0
+  backend = "local"
+  config = {
+    path = var.read_state[0]
+  }
+}
+
 provider "google" {
   project = var.project
   region  = var.region
@@ -98,6 +115,8 @@ locals {
   site_files = tolist(fileset(var.assets.site, "**"))
   # the first 12 hex of the secret's SHA-256: derived, so no longer sensitive
   demo_proof = nonsensitive(substr(sha256(var.demo_secret), 0, 12))
+  # the first shared state's greeting (read_state, above)
+  shared_greeting = length(var.read_state) > 0 ? data.terraform_remote_state.shared[0].outputs.greeting : "no shared state"
 }
 
 resource "google_cloud_run_v2_service" "site" {
@@ -146,6 +165,12 @@ resource "google_cloud_run_v2_service" "site" {
         name  = "SANDCASTLE_ASSET_${length(local.site_files)}"
         value = "${base64encode("proof.html")} ${base64encode("<p>proof: ${local.demo_proof}</p>\n")}"
       }
+
+      # and shared.html, the shared state's greeting
+      env {
+        name  = "SANDCASTLE_ASSET_${length(local.site_files) + 1}"
+        value = "${base64encode("shared.html")} ${base64encode("<p>shared: ${local.shared_greeting}</p>\n")}"
+      }
     }
   }
 }
@@ -183,7 +208,7 @@ resource "google_cloud_run_v2_job" "hello_migrate" {
 }
 
 # hello's probe requires its pinned SHA; site's, its page built for this
-# staging (its name).
+# staging (its name), its proof.html and its shared.html.
 output "sandcastle" {
   value = {
     urls    = { hello = module.hello.uri, site = google_cloud_run_v2_service.site.uri }
@@ -205,6 +230,12 @@ output "sandcastle" {
         url      = "${google_cloud_run_v2_service.site.uri}/proof.html"
         status   = [200]
         contains = local.demo_proof
+        timeout  = "60s"
+      },
+      {
+        url      = "${google_cloud_run_v2_service.site.uri}/shared.html"
+        status   = [200]
+        contains = local.shared_greeting
         timeout  = "60s"
       },
     ]
