@@ -77,7 +77,7 @@
 //!   missing, when they are the same, or when an open PR from that head into
 //!   that base exists; 404 for an unknown repository. A PR created is a PR as
 //!   the fixtures are to every route: read, listed, an issue to the issues
-//!   API, commented on and paged where [`ISSUE_REPO`]'s are, pushed to,
+//!   API, commented on and paged as [`ISSUE_REPO`]'s are, pushed to,
 //!   closed and merged; it lives in memory (and in the kept state)
 //! - `GET /repos/{owner}/{repo}/pulls?state=open|closed|all` (default `open`;
 //!   `per_page`, default 30, at most 100; `page` from 1) → an array of the
@@ -153,7 +153,10 @@
 //!   the issue `{number, title, state, html_url, user}`, or a PR the same
 //!   with `pull_request` (`url`, `html_url`, `merged_at`, set once merged),
 //!   as GitHub's issues API answers both (also for the PRs of `demo/web`);
-//!   404 for any other number; only [`ISSUE_REPO`]'s have comments and pages;
+//!   404 for any other number; the pages, forms, comments, titles and
+//!   deliveries of every repository served work as [`ISSUE_REPO`]'s, a
+//!   comment found by its repository and number, and a `[text](url)` of an
+//!   `http(s)` URL in a body is a link on the page;
 //!   `POST /repos/{owner}/{repo}/issues/{number}/comments` (`{"body"}`) →
 //!   201 and the comment `{id, node_id, url, html_url, issue_url, body,
 //!   user: {login, id, type}, created_at, updated_at}`, authored by the

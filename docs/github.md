@@ -18,6 +18,13 @@ its own on the basis ([below](#a-basis-on-the-other-surfaces)). The
 approver's commands run the core's operations as REST and the CLI do
 ([below](#approvals-and-unlock-by-comment)). On the stand, GitHub is the fake GitHub
 ([demo/comments.md](../demo/comments.md#commands-by-comment)).
+The fake serves the comment page and its form, the comments API, the
+issues' and pull requests' titles and the webhook deliveries for every
+repository it serves, not `demo/hello` alone: a comment is kept and found by
+its repository and its number, and a delivery names that repository. A
+`[text](url)` of an `http://` or `https://` URL in a comment's body, such as
+a reply's link to full output, is a link on the page; any other URL stays
+escaped text.
 The App's side of it, the webhook that delivers the comments and the
 replies it publishes: [the App](app.md).
 

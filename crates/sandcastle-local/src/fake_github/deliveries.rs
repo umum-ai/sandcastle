@@ -14,10 +14,12 @@ use serde_json::json;
 
 use super::{
     ISSUE_REPO, ISSUES,
+    app::installation_of,
     comments::{Comment, Comments, comment_json},
     hook_log::{Sent, delivery_headers},
     issues::{ISSUE_AUTHOR, MERGED_AT, account, page_path},
     oauth::random_hex,
+    pulls::repo_id,
 };
 
 /// A repository as a delivery's `repository` shows it.
@@ -33,6 +35,14 @@ pub(super) fn repository(base: &str, full_name: &str, id: u64) -> serde_json::Va
         "html_url": format!("{base}/{full_name}"),
         "url": format!("{base}/repos/{full_name}"),
     })
+}
+
+/// The `installation` of a delivery about `repo`.
+pub(super) fn installation_json(repo: &str) -> serde_json::Value {
+    let id = installation_of(repo);
+    let node_id = format!("023:IntegrationInstallation{id}");
+    let node_id = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, node_id);
+    json!({"id": id, "node_id": node_id})
 }
 
 impl Comments {
@@ -93,12 +103,16 @@ impl Comments {
             .lock()
             .unwrap()
             .iter()
-            .filter(|c| c.number == comment.number)
+            .filter(|c| c.repo == comment.repo && c.number == comment.number)
             .count();
-        let pull = self.states.pull(ISSUE_REPO, comment.number);
-        let status = self.states.current(ISSUE_REPO, comment.number);
-        let title = ISSUES.iter().find(|(n, _)| *n == comment.number);
+        let repo = comment.repo.as_str();
+        let pull = self.states.pull(repo, comment.number);
+        let status = self.states.current(repo, comment.number);
+        let title = ISSUES
+            .iter()
+            .find(|(n, _)| *n == comment.number && repo == ISSUE_REPO);
         let title = pull.map(|p| p.title).or_else(|| title.map(|(_, t)| *t));
+        let installation = installation_json(repo);
         let mut payload = json!({
             "action": action,
             "issue": {
@@ -107,23 +121,23 @@ impl Comments {
                 "number": comment.number,
                 "title": title.unwrap_or_default(),
                 "state": status.map_or("open", |s| s.state()),
-                "url": format!("{base}/repos/{ISSUE_REPO}/issues/{}", comment.number),
-                "html_url": format!("{base}{}", page_path(&self.states, comment.number)),
+                "url": format!("{base}/repos/{repo}/issues/{}", comment.number),
+                "html_url": format!("{base}{}", page_path(&self.states, repo, comment.number)),
                 "user": account(ISSUE_AUTHOR),
                 "comments": count,
             },
             "comment": comment_json(&self.states, base, comment),
-            "repository": repository(base, ISSUE_REPO, 1),
+            "repository": repository(base, repo, repo_id(repo).into()),
             "sender": account(sender),
-            "installation": {"id": 1, "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uMQ=="},
+            "installation": installation,
         });
         if let Some(pull) = pull {
             let n = pull.number;
             payload["issue"]["pull_request"] = json!({
-                "url": format!("{base}/repos/{ISSUE_REPO}/pulls/{n}"),
-                "html_url": format!("{base}/{ISSUE_REPO}/pull/{n}"),
-                "diff_url": format!("{base}/{ISSUE_REPO}/pull/{n}.diff"),
-                "patch_url": format!("{base}/{ISSUE_REPO}/pull/{n}.patch"),
+                "url": format!("{base}/repos/{repo}/pulls/{n}"),
+                "html_url": format!("{base}/{repo}/pull/{n}"),
+                "diff_url": format!("{base}/{repo}/pull/{n}.diff"),
+                "patch_url": format!("{base}/{repo}/pull/{n}.patch"),
                 "merged_at": status.is_some_and(|s| s.merged).then_some(MERGED_AT),
             });
         }

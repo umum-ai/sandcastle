@@ -22,6 +22,7 @@ mod oauth;
 mod pull_events;
 mod pull_files;
 mod pulls;
+mod repositories;
 mod revoke;
 mod scopes;
 mod stand;

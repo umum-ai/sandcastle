@@ -1,5 +1,7 @@
 //! The HTML pages the fake serves, and the escaping of their text.
 
+use std::fmt::Write as _;
+
 use axum::{
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
@@ -19,6 +21,33 @@ pub fn escape(text: &str) -> String {
             c => out.push(c),
         }
     }
+    out
+}
+
+/// `[text](url)` of `url` an `http://` or `https://` one, as a link; the
+/// rest of `text`, and any other `[…](…)`, escaped text. shortcut: no other
+/// Markdown, no `)` in a URL.
+pub(super) fn with_links(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&escape(&rest[..open]));
+        let tail = &rest[open + 1..];
+        let link = tail.split_once("](").and_then(|(label, after)| {
+            let (url, after) = after.split_once(')')?;
+            let safe = url.starts_with("http://") || url.starts_with("https://");
+            (safe && !label.contains('[') && !url.contains(char::is_whitespace))
+                .then_some((label, url, after))
+        });
+        if let Some((label, url, after)) = link {
+            let _ = write!(out, "<a href=\"{}\">{}</a>", escape(url), escape(label));
+            rest = after;
+        } else {
+            out.push('[');
+            rest = tail;
+        }
+    }
+    out.push_str(&escape(rest));
     out
 }
 

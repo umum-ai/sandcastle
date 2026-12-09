@@ -10,11 +10,11 @@ use axum::{
 };
 
 use super::{
-    BOTS, ISSUE_REPO, MAX_COMMENT_CHARS, USERS,
+    BOTS, MAX_COMMENT_CHARS, USERS,
     comments::{Comments, too_long},
     escape,
     issues::{issue_title, page_path},
-    page::page,
+    page::{page, with_links},
     request::{Params, RepoRef, base},
 };
 
@@ -27,16 +27,17 @@ pub(super) async fn issue_page(
     let Some((number, title)) = issue_title(&comments.states, &owner, &repo, &number) else {
         return page(StatusCode::NOT_FOUND, "Not Found", "<p>No such issue.</p>");
     };
+    let repo = format!("{owner}/{repo}");
     let all = comments.posted.lock().unwrap();
     let shown = all
         .iter()
-        .filter(|c| c.number == number)
+        .filter(|c| c.repo == repo && c.number == number)
         .fold(String::new(), |mut out, c| {
             let _ = write!(
                 out,
                 "<li id=\"issuecomment-{id}\"><b class=\"author\">{}</b> <code class=\"id\">{id}</code><pre class=\"body\">{}</pre></li>",
                 escape(&c.login),
-                escape(&c.body),
+                with_links(&c.body),
                 id = c.id
             );
             out
@@ -57,7 +58,7 @@ pub(super) async fn issue_page(
         };
         format!(
             "<p id=\"{id}\">{what}: {state}</p><form method=\"post\" action=\"/_stand/{id}\"><input type=\"hidden\" name=\"refused\" value=\"{flipped}\"><input type=\"hidden\" name=\"back\" value=\"{}\"><button>{button}</button></form>",
-            page_path(&comments.states, number),
+            page_path(&comments.states, &repo, number),
         )
     };
     let switch = [
@@ -75,17 +76,17 @@ pub(super) async fn issue_page(
     .concat();
     let state = comments
         .states
-        .current(ISSUE_REPO, number)
+        .current(&repo, number)
         .map_or("open", |s| s.state());
     let head = comments
         .states
-        .pull(ISSUE_REPO, number)
+        .pull(&repo, number)
         .map_or(String::new(), |p| {
             let gone = if p.head_deleted { " (deleted)" } else { "" };
             format!("<p id=\"pull\">head {}{gone}, {state}</p>", escape(p.head))
         });
     let body = format!(
-        "{switch}<p>{ISSUE_REPO}#{number}</p>{head}<ol id=\"comments\">{shown}</ol><form method=\"post\"><label>As <select name=\"login\">{accounts}</select></label><br><textarea name=\"body\" rows=\"4\" cols=\"60\"></textarea><br><label>Created at <input name=\"created_at\" placeholder=\"now, or 2026-12-07T10:00:00Z\"></label><br><button>Comment</button></form>"
+        "{switch}<p>{repo}#{number}</p>{head}<ol id=\"comments\">{shown}</ol><form method=\"post\"><label>As <select name=\"login\">{accounts}</select></label><br><textarea name=\"body\" rows=\"4\" cols=\"60\"></textarea><br><label>Created at <input name=\"created_at\" placeholder=\"now, or 2026-12-07T10:00:00Z\"></label><br><button>Comment</button></form>"
     );
     page(StatusCode::OK, &escape(title), &body)
 }
@@ -131,10 +132,11 @@ pub(super) async fn issue_post(
             &format!("<p>A comment is at most {MAX_COMMENT_CHARS} characters.</p>"),
         );
     }
-    comments.create(&base(&headers), number, login, body, created_at);
+    let repo = format!("{owner}/{repo}");
+    comments.create(&base(&headers), (&repo, number), login, body, created_at);
     (
         StatusCode::SEE_OTHER,
-        [(header::LOCATION, page_path(&comments.states, number))],
+        [(header::LOCATION, page_path(&comments.states, &repo, number))],
     )
         .into_response()
 }

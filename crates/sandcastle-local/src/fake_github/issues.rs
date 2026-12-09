@@ -77,18 +77,18 @@ pub(super) fn account(login: &str) -> serde_json::Value {
     json!({"login": login, "id": id, "type": kind})
 }
 
-/// The path of the page of the issue or PR `number` of [`ISSUE_REPO`].
-pub(super) fn page_path(states: &States, number: u64) -> String {
-    let kind = if states.pull(ISSUE_REPO, number).is_some() {
+/// The path of the page of the issue or PR `number` of `repo`.
+pub(super) fn page_path(states: &States, repo: &str, number: u64) -> String {
+    let kind = if states.pull(repo, number).is_some() {
         "pull"
     } else {
         "issues"
     };
-    format!("/{ISSUE_REPO}/{kind}/{number}")
+    format!("/{repo}/{kind}/{number}")
 }
 
 /// The title of a known issue or PR of `owner/repo` that takes comments
-/// (those of [`ISSUE_REPO`], the PRs created too).
+/// (the PRs of any repository, the issues of [`ISSUE_REPO`]).
 pub(super) fn issue_title(
     states: &States,
     owner: &str,
@@ -96,16 +96,13 @@ pub(super) fn issue_title(
     number: &str,
 ) -> Option<(u64, &'static str)> {
     let number: u64 = number.parse().ok()?;
-    if format!("{owner}/{repo}") != ISSUE_REPO {
-        return None;
-    }
-    let issues = ISSUES.iter().copied();
-    let pulls = states.pulls().into_iter();
-    let pulls = pulls
-        .filter(|p| p.repo == ISSUE_REPO)
-        .map(|p| (p.number, p.title));
-    let (_, title) = issues.chain(pulls).find(|(n, _)| *n == number)?;
-    Some((number, title))
+    let full_name = format!("{owner}/{repo}");
+    states.current(&full_name, number)?;
+    let issue = ISSUES
+        .iter()
+        .find(|(n, _)| *n == number && full_name == ISSUE_REPO);
+    let title = states.pull(&full_name, number).map(|p| p.title);
+    Some((number, title.or_else(|| issue.map(|(_, t)| *t))?))
 }
 
 /// `GET /repos/{owner}/{repo}/issues/{number}`: an issue of [`ISSUE_REPO`]

@@ -14,9 +14,8 @@ use serde_json::{Value, json};
 
 use super::{
     Pull, USERS,
-    app::installation_of,
     comments::{Comments, bad_credentials},
-    deliveries::repository,
+    deliveries::{installation_json, repository},
     issues::account,
     pulls::{pull_json, pull_of, repo_id},
     request::{Repo, RepoRef, base, not_found},
@@ -40,16 +39,13 @@ impl Comments {
         let Some(shown) = pull_json(&self.tokens.repos, base, pull) else {
             return;
         };
-        let installation = installation_of(pull.repo);
-        let node_id = format!("023:IntegrationInstallation{installation}");
-        let node_id = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, node_id);
         let mut payload = json!({
             "action": action,
             "number": pull.number,
             "pull_request": shown,
             "repository": repository(base, pull.repo, repo_id(pull.repo).into()),
             "sender": account(sender),
-            "installation": {"id": installation, "node_id": node_id},
+            "installation": installation_json(pull.repo),
         });
         if let Some((before, after)) = moved {
             payload["before"] = before.into();

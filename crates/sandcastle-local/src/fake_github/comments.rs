@@ -12,7 +12,7 @@ use axum::{
 use serde_json::json;
 
 use super::{
-    BOT_LOGIN, ISSUE_REPO, Installation,
+    BOT_LOGIN, Installation,
     issues::{account, issue_title, page_path},
     request::{Params, RepoRef, base, not_found, presented},
     states::States,
@@ -43,6 +43,9 @@ pub(super) struct Comments {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Comment {
     pub(super) id: u64,
+    /// The repository (`owner/name`) of the issue or PR it is on.
+    pub(super) repo: String,
+    /// Its number in that repository: a comment is found by both.
     pub(super) number: u64,
     pub(super) login: String,
     pub(super) body: String,
@@ -54,9 +57,9 @@ pub(super) fn comment_json(states: &States, base: &str, c: &Comment) -> serde_js
     json!({
         "id": c.id,
         "node_id": format!("IC_{}", c.id),
-        "url": format!("{base}/repos/{ISSUE_REPO}/issues/comments/{}", c.id),
-        "html_url": format!("{base}{}#issuecomment-{}", page_path(states, c.number), c.id),
-        "issue_url": format!("{base}/repos/{ISSUE_REPO}/issues/{}", c.number),
+        "url": format!("{base}/repos/{}/issues/comments/{}", c.repo, c.id),
+        "html_url": format!("{base}{}#issuecomment-{}", page_path(states, &c.repo, c.number), c.id),
+        "issue_url": format!("{base}/repos/{}/issues/{}", c.repo, c.number),
         "body": c.body,
         "user": account(&c.login),
         "created_at": c.created_at,
@@ -98,7 +101,7 @@ impl Comments {
     pub(super) fn create(
         &self,
         base: &str,
-        number: u64,
+        (repo, number): (&str, u64),
         login: &str,
         body: &str,
         created_at: Option<u64>,
@@ -111,6 +114,7 @@ impl Comments {
             id: self
                 .next_id
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+            repo: repo.into(),
             number,
             login: login.into(),
             body: body.into(),
@@ -196,7 +200,13 @@ pub(super) async fn create_comment(
         Err(refusal) => return refusal,
     };
     let base = base(&headers);
-    let comment = comments.create(&base, number, &login, &body, None);
+    let comment = comments.create(
+        &base,
+        (&format!("{owner}/{repo}"), number),
+        &login,
+        &body,
+        None,
+    );
     (
         StatusCode::CREATED,
         Json(comment_json(&comments.states, &base, &comment)),
@@ -224,7 +234,7 @@ pub(super) async fn list_comments(
     let all = comments.posted.lock().unwrap();
     let listed: Vec<_> = all
         .iter()
-        .filter(|c| c.number == number)
+        .filter(|c| c.repo == format!("{owner}/{repo}") && c.number == number)
         .skip((page - 1).saturating_mul(per_page))
         .take(per_page)
         .map(|c| comment_json(&comments.states, &base, c))
@@ -256,7 +266,7 @@ pub(super) async fn edit_comment(
         let mut all = comments.posted.lock().unwrap();
         let found = all
             .iter_mut()
-            .find(|c| format!("{owner}/{repo}") == ISSUE_REPO && Some(c.id) == id.parse().ok());
+            .find(|c| c.repo == format!("{owner}/{repo}") && Some(c.id) == id.parse().ok());
         let Some(comment) = found else {
             return not_found("Not Found");
         };
