@@ -8,7 +8,8 @@
 //! branch's commit SHA is a SHA-1 of its repository, name and files, so it is
 //! stable across restarts and differs between branches.
 //!
-//! - `GET /repos/{owner}/{repo}` → `{full_name, name, default_branch}`
+//! - `GET /repos/{owner}/{repo}` → `{full_name, name, default_branch,
+//!   node_id}`
 //! - `GET /repos/{owner}/{repo}/branches/{branch}` → `{name, commit: {sha}}`
 //! - `GET /repos/{owner}/{repo}/commits/{ref}` → `{sha}`; a ref is a branch, a
 //!   full SHA or a unique prefix of 7+ characters; else 422
@@ -283,6 +284,8 @@
 //!   `/_stand/tokens` shows each token's `installation` and `revoked`, and
 //!   whether it is armed (`revoke_next`)
 //! - a PR's test merge and the Git database's commits: see `git`
+//! - branches moved (GraphQL `updateRefs`, someone else's push) and the PRs
+//!   a move merges: see `refs`
 //!
 //! - with a [`Stand`] (the Google Cloud stand's mode, [`router_with_stand`]):
 //!   the demo accounts' and bots' tokens are the stand's in place of the
@@ -349,6 +352,7 @@ mod persist;
 mod pull_events;
 mod pull_files;
 mod pulls;
+mod refs;
 mod repos;
 mod request;
 mod revoke;

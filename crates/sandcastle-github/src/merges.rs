@@ -12,7 +12,7 @@ use crate::{API_VERSION, HttpGitHub, installations::Grant};
 impl HttpGitHub {
     /// GETs `/repos/{repo}/{rest...}` as JSON with the read token: `None`
     /// for 404.
-    async fn found(&self, repo: &str, rest: &[&str]) -> anyhow::Result<Option<Value>> {
+    pub(crate) async fn found(&self, repo: &str, rest: &[&str]) -> anyhow::Result<Option<Value>> {
         let response = self.get(repo, rest).await?;
         match response.status() {
             StatusCode::NOT_FOUND => Ok(None),

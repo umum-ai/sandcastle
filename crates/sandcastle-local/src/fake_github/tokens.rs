@@ -249,6 +249,18 @@ impl Tokens {
         (covered, refusal)
     }
 
+    /// Whether `token`, a live installation token, may write `repo`'s
+    /// contents (as a commit's creation); `None` for any other token.
+    pub(super) fn may_write(&self, token: &str, repo: &str) -> Option<bool> {
+        let presented = self.presented(Some(token));
+        let Presented::Valid(_) = presented else {
+            return None;
+        };
+        let path = format!("/repos/{repo}/git/commits");
+        let (covered, refusal) = self.judge(&presented, repo, &Method::POST, &path);
+        Some(covered && refusal.is_none())
+    }
+
     /// The index of the installation token `token` among those issued
     /// (`/_stand/tokens` numbers it one more), whether it lives or not.
     pub(super) fn index_of(&self, token: &str) -> Option<usize> {

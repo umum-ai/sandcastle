@@ -37,6 +37,7 @@ pub(super) async fn repository(
         "full_name": format!("{owner}/{repo}"),
         "name": repo,
         "default_branch": repos.default_branch(&format!("{owner}/{repo}")),
+        "node_id": super::refs::node_id(&format!("{owner}/{repo}")),
     }))
     .into_response()
 }

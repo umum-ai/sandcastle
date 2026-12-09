@@ -178,6 +178,21 @@ impl States {
         )
     }
 
+    /// Marks the open PR `number` of `repo` closed and merged, as GitHub
+    /// does once its base branch contains its head.
+    pub(super) fn merged(&self, repo: &str, number: u64) {
+        self.change(repo, number, |s| {
+            Ok(if s.open {
+                Status {
+                    open: false,
+                    merged: true,
+                }
+            } else {
+                s
+            })
+        });
+    }
+
     /// Changes the status with `f`, atomically: the new status, `f`'s refusal,
     /// or none if there is no such issue or PR.
     fn change(

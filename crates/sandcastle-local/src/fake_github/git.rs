@@ -32,15 +32,7 @@
 //! - `GET /_stand/git-commits` → `{created: [{repo, sha, tree, parents,
 //!   message, token}]}`, the commits created, oldest first, `token` the
 //!   number `/_stand/tokens` gives the token that created it
-//! - `POST /_stand/repos/{owner}/{repo}/branches/{branch}/push` (JSON
-//!   `{files: {path: text | null}}`) pushes a commit to the branch: its tree
-//!   with each path given written, or removed for `null`, under a SHA of
-//!   its own → `{ref, sha}`; JSON `{to: <branch>}` in its place
-//!   fast-forwards it to that branch's commit as loaded, when that branch
-//!   derives from its head (`.base`), as a push of that commit, and from
-//!   then on it shares that branch's history (a PR onto it compares from
-//!   their merge base there); nothing is delivered; 404 for no such
-//!   branch, 422 for another body or no fast-forward
+//! - a push of files to any branch, and a branch moved: see `refs`
 //!
 //! What these change lives in memory only: the kept state (`persist`) keeps
 //! none of it, and a push of files is refused 501 by a fake that keeps one.
@@ -61,7 +53,7 @@ use super::{
     comments::bad_credentials,
     pull_files::served_head,
     pulls::pull_of,
-    repos::{Branch, File, commit_sha},
+    repos::{Branch, File},
     request::{Params, RepoRef, base, not_found, presented},
     tokens::Tokens,
 };
@@ -225,6 +217,18 @@ impl Repos {
             .collect()
     }
 
+    /// The parents of the commit `sha` of `repo` when it is one of [`Git`]'s
+    /// (a test merge, or one created): their history, not a branch's.
+    pub(super) fn git_parents(&self, repo: &str, sha: &str) -> Option<Vec<String>> {
+        let git = self.git.lock().unwrap();
+        let parents = (git.commits.get(sha))
+            .filter(|c| c.repo == repo)?
+            .parents
+            .clone();
+        drop(git);
+        Some(parents)
+    }
+
     /// A commit of `repo` the Git database shows: one of [`Git`]'s, or a
     /// branch's by its full SHA, whose tree is shown from then on.
     fn git_commit(&self, repo: &str, sha: &str) -> Option<Commit> {
@@ -263,7 +267,7 @@ fn commit_json(base: &str, sha: &str, commit: &Commit) -> Value {
     })
 }
 
-fn unprocessable(message: &str) -> Response {
+pub(super) fn unprocessable(message: &str) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
         Json(json!({"message": message})),
@@ -386,65 +390,4 @@ pub(super) async fn hold(
     };
     drop(git);
     Json(json!({"number": pull.number, "hold": params["hold"]})).into_response()
-}
-
-/// `POST /_stand/repos/{owner}/{repo}/branches/{branch}/push`.
-pub(super) async fn push_files(
-    State(repos): State<Arc<Repos>>,
-    UrlPath((owner, repo, branch)): RepoRef,
-    Json(body): Json<Value>,
-) -> Response {
-    if repos.state.is_some() {
-        let message = "a push of files is not kept: only a fake without a kept state takes one";
-        return (
-            StatusCode::NOT_IMPLEMENTED,
-            Json(json!({"message": message})),
-        )
-            .into_response();
-    }
-    let full_name = format!("{owner}/{repo}");
-    if let Some(to) = body["to"].as_str() {
-        return match repos.fast_forward(&full_name, &branch, to) {
-            Ok(sha) => Json(json!({"ref": branch, "sha": sha})).into_response(),
-            Err(e) if e.starts_with("Branch") => not_found(e),
-            Err(e) => unprocessable(e),
-        };
-    }
-    let Some(head) = repos.branch(&full_name, &branch) else {
-        return not_found("Branch not found");
-    };
-    let Some(edits) = body["files"].as_object() else {
-        return unprocessable("files must be an object of paths");
-    };
-    let mut files = head.files;
-    for (path, text) in edits {
-        match text {
-            Value::String(text) => {
-                let contents = text.clone().into_bytes();
-                files.insert(
-                    path.clone(),
-                    File {
-                        contents,
-                        exec: false,
-                    },
-                );
-            }
-            Value::Null => {
-                files.remove(path);
-            }
-            _ => return unprocessable("each file is a text or null"),
-        }
-    }
-    let mut pushes = repos.pushes.lock().unwrap();
-    let commits = pushes
-        .entry((full_name.clone(), branch.clone()))
-        .or_default();
-    let label = format!("{branch} files {} after {}", commits.len() + 1, head.sha);
-    let sha = commit_sha(&full_name, &label, &files);
-    commits.push(Branch {
-        sha: sha.clone(),
-        files,
-    });
-    drop(pushes);
-    Json(json!({"ref": branch, "sha": sha})).into_response()
 }

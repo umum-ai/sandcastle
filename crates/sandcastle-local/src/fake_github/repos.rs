@@ -58,6 +58,8 @@ pub struct Repos {
     pub(super) state: Option<std::sync::Arc<dyn sandcastle_core::store::Store>>,
     /// The test merges, the commits created and the holds (`git`).
     pub(super) git: Mutex<super::git::Git>,
+    /// The ref updates received, and the moves armed for the next one.
+    pub(super) refs: Mutex<super::refs::Refs>,
 }
 
 impl std::fmt::Debug for Repos {
@@ -162,6 +164,7 @@ impl Repos {
             states: std::sync::Arc::default(),
             state: None,
             git: Mutex::default(),
+            refs: Mutex::default(),
         })
     }
 

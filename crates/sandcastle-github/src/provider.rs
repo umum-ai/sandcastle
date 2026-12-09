@@ -319,6 +319,17 @@ impl GitHub for HttpGitHub {
         self.post_commit(repo, commit, token).await
     }
 
+    async fn advance_branch(
+        &self,
+        repo: &str,
+        branch: &str,
+        from: &str,
+        to: &str,
+        token: &str,
+    ) -> anyhow::Result<sandcastle_core::providers::Advance> {
+        self.update_ref(repo, branch, (from, to), token).await
+    }
+
     fn covers(&self, repos: &[String]) -> bool {
         self.scope
             .as_ref()

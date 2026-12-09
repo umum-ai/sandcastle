@@ -26,6 +26,7 @@ mod hooks;
 pub mod installations;
 mod merges;
 mod provider;
+mod refs;
 
 use std::{
     path::{Component, Path},
