@@ -111,11 +111,10 @@ async fn serve(project: Shared) -> String {
     base
 }
 
-#[tokio::test]
-async fn the_sweep_removes_what_carries_the_prefix_and_nothing_else() {
+/// Google with what is the suite's and, beside each, what is not.
+fn google() -> Arc<Google> {
     let google = Arc::new(Google::default());
     google.accept("ya29.contract");
-    let base = google.clone().serve().await;
     google.run.job(&format!("{PARENT}/jobs/sc-contract-job"));
     google
         .run
@@ -126,6 +125,29 @@ async fn the_sweep_removes_what_carries_the_prefix_and_nothing_else() {
             .services
             .service(&name, &[], "someone@p", Duration::ZERO);
     }
+    google
+        .artifacts
+        .repository(&format!("{PARENT}/repositories/sc-contract-images"));
+    google.artifacts.push(
+        "europe-west1-docker.pkg.dev/p/sc-contract-images/build:t",
+        "sha256:1",
+    );
+    google.artifacts.push(
+        "europe-west1-docker.pkg.dev/p/sandcastle-images/build:t",
+        "sha256:2",
+    );
+    google.bucket("sc-contract-p");
+    google.put("sc-contract-p", "contract/default.tfstate", b"{}", None);
+    google.put("sc-contract-p", "contract/with space", b"{}", None);
+    google.put("sandcastle-store", "config/current", b"{}", None);
+    google.page(1);
+    google
+}
+
+#[tokio::test]
+async fn the_sweep_removes_what_carries_the_prefix_and_nothing_else() {
+    let google = google();
+    let base = google.clone().serve().await;
     let kept = json!({"role": "roles/run.admin", "members": ["serviceAccount:sandcastle-deployer@p"],
         "condition": {"title": "not-the-instance", "expression": "!resource.matchTagId('a', 'b')"}});
     let project: Shared = Arc::new(Mutex::new(Project {
@@ -143,22 +165,6 @@ async fn the_sweep_removes_what_carries_the_prefix_and_nothing_else() {
         ]}),
     }));
     let resources = serve(project.clone()).await;
-    google
-        .artifacts
-        .repository(&format!("{PARENT}/repositories/sc-contract-images"));
-    google.artifacts.push(
-        "europe-west1-docker.pkg.dev/p/sc-contract-images/build:t",
-        "sha256:1",
-    );
-    google.artifacts.push(
-        "europe-west1-docker.pkg.dev/p/sandcastle-images/build:t",
-        "sha256:2",
-    );
-    google.bucket("sc-contract-p");
-    google.put("sc-contract-p", "contract/default.tfstate", b"{}", None);
-    google.put("sc-contract-p", "contract/with space", b"{}", None);
-    google.put("sandcastle-store", "config/current", b"{}", None);
-    google.page(1);
 
     let clock = Arc::new(ManualClock::new(Duration::ZERO));
     let api = Api {

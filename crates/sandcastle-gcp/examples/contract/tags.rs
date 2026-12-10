@@ -138,13 +138,13 @@ async fn excluded(
 
     let url = format!("https://iamcredentials.googleapis.com/v1/{account}:generateAccessToken");
     let body = json!({"scope": ["https://www.googleapis.com/auth/cloud-platform"]});
-    let (status, minted) =
+    let (status, answer) =
         answered(scope.api, Method::POST, &url, Some(&body), StatusCode::OK).await?;
     ensure!(
         status.is_success(),
-        "no token of the account: {status} {minted}"
+        "no token of the account: {status} {answer}"
     );
-    let token = (minted["accessToken"].as_str()).context("a mint with no token")?;
+    let token = (answer["accessToken"].as_str()).context("a mint with no token")?;
     Ok(Api {
         credentials: Arc::new(Credentials::fixed(token, Arc::new(SystemClock))),
     })
