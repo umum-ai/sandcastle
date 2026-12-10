@@ -123,9 +123,9 @@ pub trait Registry {
 /// where `git_ref` is its tag, and says what it did. A rehearsal checks `dist` and publishes nothing.
 ///
 /// The release stays a draft until its assets and the image's names (`version` and `commit`) are
-/// there, so a run that failed anywhere leaves a draft, which the next run completes: it uploads
+/// there, so a run that failed before that leaves a draft, which the next run completes: it uploads
 /// what the draft lacks or holds with other bytes, and puts both names on its own images. A release
-/// already published is only checked.
+/// already published, also by a run that failed after it or lost GitHub's answer, is only checked.
 ///
 /// # Errors
 ///
