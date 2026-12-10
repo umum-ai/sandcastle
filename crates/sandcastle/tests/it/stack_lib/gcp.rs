@@ -136,6 +136,7 @@ fn it_prints_the_stand_and_the_attempts_as_the_converge_identity() {
             "SANDCASTLE_GCP_ATTEMPT_STORE",
             "SANDCASTLE_GCP_APPROVE",
             "SANDCASTLE_GCP_GITHUB_PAGE",
+            "SANDCASTLE_GCP_CREATE_APP",
         ]
     );
     // eval-able, and each attempt runs gcloud as the converge identity
@@ -237,6 +238,7 @@ fn the_block_of_both_stands_is_bounded() {
         assert!(keys.contains(&key), "{key} in {block}");
     }
     assert!(block.contains(&format!("SANDCASTLE_TOKEN={jwt}\n")));
-    // the attempt commands stay in the file alone
+    // the attempt commands and the App's creation stay in the file alone
     assert!(!block.contains("SANDCASTLE_GCP_ATTEMPT_"), "{block}");
+    assert!(!block.contains("CREATE_APP"), "{block}");
 }

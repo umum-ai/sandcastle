@@ -250,4 +250,15 @@ stack_env() { # serve-port github-url token registry [approver-token]
   # a command to copy; script_path's paths need no quoting
   printf "SANDCASTLE_POST_COMMENT='%s demo-agent 1 \"sandcastle list\"'\n" "$(script_path comment)"
   printf "SANDCASTLE_APPROVE='%s'\n" "$(approve_step)"
+  create_app_line SANDCASTLE_CREATE_APP "$(script_path cli)" "$(instance_url "$1")" "$2" --data "$STACK_DIR/created-app"
+}
+
+# The line <key> of the command, ready to copy or `eval`, that creates a GitHub
+# App of the instance at <url> on the fake GitHub at <github-url>, beside the
+# stand's own, its values going to the directory <dir> that --data or
+# --bootstrap (<option>) names.
+create_app_line() { # key cli url github-url option dir
+  local command
+  command="$(printf '%s create-app --url %q --name sandcastle-demo %s %q --github-api %q --github-web %q' "$2" "$3" "$5" "$6" "$4" "$4")"
+  printf '%s=%s\n' "$1" "${command@Q}"
 }

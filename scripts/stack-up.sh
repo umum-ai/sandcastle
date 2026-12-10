@@ -185,6 +185,9 @@
 #   On a fresh stand the first create waits on one approval id listing two
 #   components: the stack (demo/infra, stack) then web's module (demo/web,
 #   deploy); a pending approval waits within the stand's TTL.
+#   SANDCASTLE_CREATE_APP (the command, to copy or eval, that creates a GitHub
+#   App of this instance on the fake GitHub, beside the stand's own: the CLI's
+#   create-app, its files going to created-app of the stand's directory),
 #   SANDCASTLE_ROOTS_NETWORK_PAGE, SANDCASTLE_ROOTS_BOTH_PAGE (the pages on
 #   the fake GitHub of the roots example's pull requests, which every start
 #   opens once the config is approved, as demo-agent, and finds by their head

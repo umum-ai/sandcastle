@@ -283,7 +283,9 @@ gcp_read_as() { # converge-identity secret
 # (a read of the App key's secret) are refused (nonzero), STORE (a write
 # under attempts/ of the same bucket) succeeds. APPROVE is the approver's
 # step once the example's first staging waits for approval
-# (gcp_approve_step), to copy, its <id> replaced.
+# (gcp_approve_step), to copy, its <id> replaced. CREATE_APP is the local
+# stand's SANDCASTLE_CREATE_APP for this stand, its browser let into the fake
+# GitHub by GITHUB_PAGE first.
 gcp_env() { # url github-url github-credential agent-github-token agent-token approver-github-token approver-token converge-identity store-bucket app-key-secret state-bucket images-repository converge-job
   printf '%s=%q\n' \
     SANDCASTLE_GCP_EPIC_ID "$EPIC_ID" \
@@ -315,6 +317,7 @@ gcp_env() { # url github-url github-credential agent-github-token agent-token ap
   # the link that lets a browser into the fake GitHub's pages (stand.rs's
   # ENTRY), quoted, not escaped as %q would: a person copies it
   printf "SANDCASTLE_GCP_GITHUB_PAGE='%s/demo/hello/issues?stand=%s'\n" "$2" "$3"
+  create_app_line SANDCASTLE_GCP_CREATE_APP "$(script_path approver-cli)" "$1" "$2" --bootstrap "$GCP_DIR/created-app"
 }
 
 # The approver's step on a staging that waits for approval, REST's
@@ -355,8 +358,8 @@ gcp_run_env() { # reconcile-job scheduler-job image built|reused build-url waite
 # stack-up's stdout with both stands: what QA needs of the local one (its
 # URLs, the tokens of the allowed account and the approver, the fake
 # GitHub's URL and tokens, a reconciler pass, the roots example's lines) and gcp.env but its attempt commands
-# (SANDCASTLE_GCP_ATTEMPT_*, 47's walk) and the identity and the key they
-# try, all but the roots examples' lines
+# (SANDCASTLE_GCP_ATTEMPT_*, 47's walk), the identity and the key they
+# try and the long SANDCASTLE_GCP_CREATE_APP, all but the roots examples' lines
 # (stack-lib/roots.sh) small enough for the tail a runner
 # keeps; SANDCASTLE_STACK_ENV and SANDCASTLE_GCP_ENV name the files of all
 # the lines.
@@ -383,7 +386,7 @@ gcp_block() { # stack.env gcp.env
       SANDCASTLE_STACK_ENV "$1" \
       SANDCASTLE_GCP_ENV "$2"
   )
-  grep -Ev '^(# )?SANDCASTLE_GCP_(ATTEMPT_|ROOTS_|CONVERGE_IDENTITY=|APP_KEY_SECRET=)' "$2"
+  grep -Ev '^(# )?SANDCASTLE_GCP_(ATTEMPT_|ROOTS_|CONVERGE_IDENTITY=|APP_KEY_SECRET=|CREATE_APP=)' "$2"
 }
 
 # stack-up.sh's start of both stands: one measure of the spend decides for

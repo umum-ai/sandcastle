@@ -103,7 +103,7 @@ fn gcp_up_brings_the_stand_up_and_prints_it() {
     let (code, again, err) = gcp_up(&shims, A);
     assert_eq!(code, 0, "{err}");
     // beside the values, 5 notes of the roots example
-    assert_eq!(again.lines().count(), 87);
+    assert_eq!(again.lines().count(), 88);
     assert_eq!(shims.log("git").matches("push ").count(), 1);
     // its first step keeps the image serve runs
     let tofu = shims.log("tofu");
@@ -179,7 +179,7 @@ fn printed(dir: &std::path::Path, out: &str) -> (String, String) {
     }
     assert!(env["SANDCASTLE_GCP_ATTEMPT_TRUST"].contains(output("deployer_account")));
     // 28 of them the roots example's
-    assert_eq!(env.len(), 82);
+    assert_eq!(env.len(), 83);
     (agent.clone(), approver.clone())
 }
 
