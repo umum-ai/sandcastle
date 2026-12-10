@@ -28,9 +28,9 @@ fn of<'a>(all: &'a [Ran], verb: &str, root: &str) -> &'a Ran {
 async fn opened(roots: &Roots, body: &str, root: &str, what: &str) -> String {
     let start = format!("`{root}` (");
     let line = body.lines().find(|l| l.starts_with(&start)).expect(body);
-    let (_, link) = line.split_once(&format!("[{what}](")).expect(line);
-    let link = link.split(')').next().unwrap();
-    let path = link.strip_prefix("https://serve.test").expect(link);
+    let (_, rest) = line.split_once(&format!("[{what}](")).expect(line);
+    let url = rest.split(')').next().unwrap();
+    let path = url.strip_prefix("https://serve.test").expect(url);
     let request = Request::get(path).body(Body::empty()).unwrap();
     let (status, text) = send(roots.serve.router.clone(), request).await;
     assert_eq!(status, 200, "{text}");

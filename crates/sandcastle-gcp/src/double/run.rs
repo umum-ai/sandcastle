@@ -84,8 +84,10 @@ pub enum End {
     Cancelled,
 }
 
-/// Where a run request is held: before its execution is created, or after
-/// (the execution runs, its answer never comes); or its connection breaks
+/// Where a run request is held, or how its answer is lost.
+///
+/// Before its execution is created, or after (the execution runs, its
+/// answer never comes); or its connection breaks
 /// with no answer, its execution `created` or not, and the next `then`
 /// requests of this API are answered 503.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

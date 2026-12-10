@@ -210,13 +210,11 @@ fn holds(condition: &str, name: &str) -> bool {
             let literal = term.strip_prefix(open)?.strip_suffix(close)?;
             (!literal.contains('"')).then_some(literal)
         };
-        let held = if let Some(start) = quoted("resource.name.startsWith(\"", "\")") {
-            name.starts_with(start)
-        } else if let Some(whole) = quoted("resource.name == \"", "\"") {
-            name == whole
-        } else {
-            panic!("a term this test does not know: {term}")
-        };
+        let start = quoted("resource.name.startsWith(\"", "\")").map(|s| name.starts_with(s));
+        let whole = || quoted("resource.name == \"", "\"").map(|whole| name == whole);
+        let held = start
+            .or_else(whole)
+            .unwrap_or_else(|| panic!("a term this test does not know: {term}"));
         held != negated
     })
 }

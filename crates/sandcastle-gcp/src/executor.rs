@@ -1,5 +1,6 @@
-//! The `Executor` on Cloud Run jobs (PRD §8): each `converge` is an
-//! execution of the one converge job, each run of the long-lived roots
+//! The `Executor` on Cloud Run jobs (PRD §8).
+//!
+//! Each `converge` is an execution of the one converge job, each run of the long-lived roots
 //! (`root-run`, `root-apply`, `drift-run`) one of the roots job, its
 //! arguments and GitHub access given as the run's container overrides.
 //!

@@ -19,10 +19,10 @@ pub const ROOTS: &str = "roots.";
 /// The record's key: a roots' output is among its run's records
 /// ([`crate::roots::keys`]), never among a staging's.
 fn key(name: &str, seq: u64, id: &str) -> String {
-    match name.strip_prefix(ROOTS) {
-        Some(run) => format!("{}{run}/{seq}/{id}", crate::roots::keys::OUTPUTS),
-        None => format!("{LOGS}{name}/{seq}/{id}"),
-    }
+    name.strip_prefix(ROOTS).map_or_else(
+        || format!("{LOGS}{name}/{seq}/{id}"),
+        |run| format!("{}{run}/{seq}/{id}", crate::roots::keys::OUTPUTS),
+    )
 }
 
 /// The link `serve` answers for a record, before its base URL; the path

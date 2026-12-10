@@ -87,8 +87,9 @@ fn exit(code: i32, stdout: String, stderr: &str) -> Output {
 
 /// 100 lines, the first naming `what`.
 fn lines(what: &str) -> String {
-    let rest: String = (2..=100).map(|i| format!("{what}: line {i}\n")).collect();
-    format!("{what}: first line\n{rest}")
+    (2..=100).fold(format!("{what}: first line\n"), |text, i| {
+        text + &format!("{what}: line {i}\n")
+    })
 }
 
 /// The bucket and prefix of the `gcs` backend `code` declares.
@@ -239,10 +240,10 @@ impl Launcher for RootsTofu {
             let _ = released.await;
         }
         let state = self.state(&at);
-        let mut done = match plan {
-            Some(plan) => self.apply(&plan, &at, &state),
-            None => self.plan(&args, &code, &state),
-        };
+        let mut done = plan.map_or_else(
+            || self.plan(&args, &code, &state),
+            |plan| self.apply(&plan, &at, &state),
+        );
         if locks {
             self.google.remove(&at.0, &lock);
         }
