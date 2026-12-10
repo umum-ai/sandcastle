@@ -15,6 +15,7 @@ pub mod images;
 pub mod jobs;
 pub mod process;
 pub mod read_state;
+pub mod records;
 pub mod remnants;
 pub mod root_locks;
 pub mod secrets;

@@ -23,10 +23,10 @@ use super::{journal::put, read};
 /// that seq or later; while its journal is absent or still destroyed at an
 /// earlier seq, only as long as one of its receipts can be resumed (see
 /// [`Ops::held`](super::Ops::held)).
-pub(super) const LIVE: &str = "live";
+pub const LIVE: &str = "live";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Slot {
+pub struct Slot {
     pub(super) seq: u64,
     /// Every receipt whose admission may still write the journal: two
     /// requests for one name share its slot, and neither frees it while

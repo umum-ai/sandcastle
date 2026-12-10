@@ -80,6 +80,8 @@ impl Default for Google {
 struct Inner {
     /// The buckets made, beside those holding an object.
     buckets: BTreeSet<String>,
+    /// The bucket that is an instance's Store ([`Google::store`]).
+    store: Option<String>,
     /// Each object by bucket and name: its generation and bytes.
     objects: BTreeMap<(String, String), (u64, Vec<u8>)>,
     /// Counts the generations handed out, scrambled into each.

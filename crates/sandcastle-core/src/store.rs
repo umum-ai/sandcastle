@@ -89,8 +89,15 @@ pub trait Store: Send + Sync {
 }
 
 /// The in-memory Store of the acceptance tests.
+///
+/// It takes no record of a kind [`crate::kinds`] lacks, unless it is no
+/// Store of an instance ([`MemStore::bucket`]).
 #[derive(Default)]
-pub struct MemStore(Mutex<Records>, watch::Sender<()>);
+pub struct MemStore {
+    records: Mutex<Records>,
+    written: watch::Sender<()>,
+    any: bool,
+}
 
 #[derive(Default)]
 struct Records {
@@ -100,25 +107,38 @@ struct Records {
 }
 
 impl MemStore {
+    /// One that takes any key: a bucket of states, or the fake GitHub's.
+    #[must_use]
+    pub fn bucket() -> Self {
+        Self {
+            any: true,
+            ..Self::default()
+        }
+    }
+
     /// Every key with its record, for tests to see what was written.
     ///
     /// # Panics
     ///
     /// When the lock on the records is poisoned.
     pub fn dump(&self) -> BTreeMap<String, Versioned> {
-        self.0.lock().unwrap().live.clone()
+        self.records.lock().unwrap().live.clone()
     }
 }
 
 impl Store for MemStore {
     fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError> {
         check_key(key)?;
-        Ok(self.0.lock().unwrap().live.get(key).cloned())
+        Ok(self.records.lock().unwrap().live.get(key).cloned())
     }
 
     fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError> {
         check_key(key)?;
-        let mut records = self.0.lock().unwrap();
+        assert!(
+            self.any || crate::kinds::of(key).is_some(),
+            "sandcastle-core/src/kinds.rs names no kind of the record {key}"
+        );
+        let mut records = self.records.lock().unwrap();
         let current = records.live.get(key).map_or(0, |r| r.generation);
         if current != if_generation {
             return Err(StoreError::Conflict(key.into()));
@@ -129,19 +149,19 @@ impl Store for MemStore {
             .live
             .insert(key.into(), Versioned { generation, value });
         drop(records);
-        self.1.send_replace(());
+        self.written.send_replace(());
         Ok(generation)
     }
 
     fn delete(&self, key: &str, if_generation: u64) -> Result<(), StoreError> {
         check_key(key)?;
-        let mut records = self.0.lock().unwrap();
+        let mut records = self.records.lock().unwrap();
         match records.live.get(key) {
             Some(r) if r.generation == if_generation => {
                 records.live.remove(key);
                 records.gone.insert(key.into(), if_generation);
                 drop(records);
-                self.1.send_replace(());
+                self.written.send_replace(());
                 Ok(())
             }
             _ => Err(StoreError::Conflict(key.into())),
@@ -149,7 +169,7 @@ impl Store for MemStore {
     }
 
     fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
-        let records = self.0.lock().unwrap();
+        let records = self.records.lock().unwrap();
         Ok(records
             .live
             .keys()
@@ -159,7 +179,7 @@ impl Store for MemStore {
     }
 
     fn changes(&self) -> Option<watch::Receiver<()>> {
-        Some(self.1.subscribe())
+        Some(self.written.subscribe())
     }
 }
 
@@ -195,12 +215,12 @@ pub fn contract(store: &dyn Store) {
     assert_eq!(store.get("journal/ab").unwrap().unwrap().generation, ab);
     assert_eq!(store.get("journal/a").unwrap().unwrap().generation, two);
     // Listing enumerates the keys under a prefix, sorted.
-    store.put("other/b", b"", 0).unwrap();
+    store.put("receipts/b", b"", 0).unwrap();
     assert_eq!(store.list("journal/").unwrap(), ["journal/a", "journal/ab"]);
     assert_eq!(store.list("journal/ab").unwrap(), ["journal/ab"]);
     assert_eq!(
         store.list("").unwrap(),
-        ["journal/a", "journal/ab", "other/b"]
+        ["journal/a", "journal/ab", "receipts/b"]
     );
     assert_eq!(store.list("none/").unwrap(), Vec::<String>::new());
     // A delete is conditional on the generation, as a write is.

@@ -162,15 +162,27 @@ impl RootsWorld {
     /// [`RootsWorld::new`], `roots` (entries of the config's `roots`, one
     /// per line) listed after the world's own.
     pub async fn new_with(branches: &[Branch<'_>], roots: &str) -> Self {
-        let h = Harness::new();
-        let roots = roots.to_owned();
         let dir = tempfile::tempdir().unwrap();
-        layout(dir.path(), PLATFORM, "main", &MAIN);
-        let edge = [("roots/edge/main.tf", "# edge\n")];
-        layout(dir.path(), "demo-second/hello", "main", &edge);
         for repo in ["demo/infra", "demo/web", "demo/site"] {
             layout(dir.path(), repo, "main", &[("README.md", "no root\n")]);
         }
+        let roots = roots.to_owned();
+        let edit = Box::new(move |text: String| format!("{text}{roots}"));
+        Self::over(Harness::new(), dir, branches, edit).await
+    }
+
+    /// The world on the harness `h`: the config's other repositories, and
+    /// what `main` of [`PLATFORM`] holds beside the roots, as `dir` has
+    /// them, the config as `edit` changes it.
+    pub async fn over(
+        h: Harness,
+        dir: tempfile::TempDir,
+        branches: &[Branch<'_>],
+        edit: Box<dyn FnOnce(String) -> String + Send>,
+    ) -> Self {
+        layout(dir.path(), PLATFORM, "main", &MAIN);
+        let edge = [("roots/edge/main.tf", "# edge\n")];
+        layout(dir.path(), "demo-second/hello", "main", &edge);
         for branch in branches {
             let base = format!("{}\n", branch.base);
             layout(dir.path(), PLATFORM, branch.name, &[(".base", &base)]);
@@ -190,7 +202,7 @@ impl RootsWorld {
                         "repos: [demo/infra,",
                         "repos: [demo-second/hello, demo/infra,",
                     );
-                format!("{text}{ROOTS}{roots}")
+                edit(format!("{text}{ROOTS}"))
             })),
             repos: Some(dir),
             gateway: Some(Box::new({

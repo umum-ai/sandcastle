@@ -211,7 +211,7 @@ impl Store for Late {
 /// delivered once, and a third fake edits each on its own.
 #[tokio::test]
 async fn overlapping_comments_get_their_own_ids() {
-    let store = Arc::new(MemStore::default());
+    let store = Arc::new(MemStore::bucket());
     let retiring = kept(demo().with_state(store.clone()));
     let late = Arc::new(Late::over(store.clone()));
     let replacement = kept(demo().with_state(late.clone()));
@@ -273,7 +273,7 @@ impl Store for Failing {
 /// a Store that keeps refusing past the last try is a 503, and nothing kept.
 #[tokio::test]
 async fn a_failed_write_is_tried_again() {
-    let store = Arc::new(MemStore::default());
+    let store = Arc::new(MemStore::bucket());
     let failing = Arc::new(Failing {
         store: store.clone(),
         failures: 2.into(),

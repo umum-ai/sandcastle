@@ -13,6 +13,7 @@ pub mod config;
 pub mod control;
 pub mod events;
 pub mod faults;
+pub mod kinds;
 pub mod logs;
 pub mod ops;
 pub mod pkce;

@@ -65,6 +65,7 @@ mod gcp_world;
 mod handler;
 mod local_import;
 mod local_import_read_state;
+mod recorded;
 mod stack_lib;
 mod stand;
 mod stand_build;

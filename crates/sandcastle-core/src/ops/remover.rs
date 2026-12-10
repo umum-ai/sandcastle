@@ -17,7 +17,7 @@ pub const REMOVER: &str = "remover";
 /// Who launched the remover, and its launch key: the executor keeps the
 /// execution's id by the key.
 #[derive(Serialize, Deserialize)]
-struct Launched {
+pub struct Launched {
     launcher: String,
     key: String,
 }

@@ -245,7 +245,7 @@ async fn flow(next: &(dyn Fn() -> Router + Sync)) -> Vec<(String, String)> {
 async fn kept_merges_read_the_same_from_a_new_instance() {
     let one = app_router();
     let without = flow(&|| one.clone()).await;
-    let store = Arc::new(MemStore::default());
+    let store = Arc::new(MemStore::bucket());
     let with = flow(&|| app_of(demo().with_state(store.clone()))).await;
     for (without, with) in without.iter().zip(&with) {
         assert_eq!(with, without);
@@ -267,7 +267,7 @@ async fn kept_merges_read_the_same_from_a_new_instance() {
 /// by either.
 #[tokio::test]
 async fn kept_merges_of_two_instances_lose_no_commit_and_no_ref() {
-    let store = Arc::new(MemStore::default());
+    let store = Arc::new(MemStore::bucket());
     let late = Arc::new(Late::over(store.clone()));
     let first = app_of(demo().with_state(store.clone()));
     let second = app_of(demo().with_state(late.clone()));

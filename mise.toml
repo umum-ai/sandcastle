@@ -23,6 +23,11 @@ run = "./scripts/ci.sh test unit"
 [tasks."test:acceptance"]
 run = "./scripts/ci.sh test acceptance"
 
+# Makes the recorded data of the version in the code again, `recorded/<version>/` (docs/upgrades.md).
+[tasks.record]
+env = { SANDCASTLE_RECORD = "1" }
+run = "./scripts/ci.sh test acceptance the_code_writes_what_its_recording_holds"
+
 # The gcp adapter's contract tests against SANDCASTLE_GCP_TEST_PROJECT, never run by the gate, only on the owner's request:
 # `mise run contract -- [point…]` (docs/gcp.md, "The contract tests").
 [tasks.contract]

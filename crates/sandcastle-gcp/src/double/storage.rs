@@ -110,6 +110,30 @@ impl Google {
         Some(generation)
     }
 
+    /// Makes `bucket` an instance's Store: an upload of a record of a kind
+    /// [`sandcastle_core::kinds`] lacks is refused there.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn store(&self, bucket: &str) {
+        self.state.lock().unwrap().store = Some(bucket.into());
+    }
+
+    /// Puts back the object `name` of `bucket` as it was recorded, at its
+    /// generation; no later write gets that of an object put back.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn restore(&self, bucket: &str, name: &str, generation: u64, bytes: &[u8]) {
+        let mut state = self.state.lock().unwrap();
+        // more writes than any recording's double counted
+        state.written |= 1 << 40;
+        let key = (bucket.to_owned(), name.to_owned());
+        state.objects.insert(key, (generation, bytes.to_vec()));
+    }
+
     /// Replaces the object `name` of `bucket` with `bytes`, a new
     /// generation, right after the next read of its bytes.
     ///
@@ -254,6 +278,11 @@ async fn upload(
         return error(StatusCode::BAD_REQUEST, "Required parameter: name");
     };
     google.record("POST", &bucket, &name, &headers);
+    let store = google.state.lock().unwrap().store.clone();
+    if store.as_ref() == Some(&bucket) && sandcastle_core::kinds::of(&name).is_none() {
+        let refused = format!("sandcastle-core/src/kinds.rs names no kind of the record {name}");
+        return error(StatusCode::BAD_REQUEST, &refused);
+    }
     let Some(generation) = google.put(&bucket, &name, &body, q.if_generation_match) else {
         return error(
             StatusCode::PRECONDITION_FAILED,

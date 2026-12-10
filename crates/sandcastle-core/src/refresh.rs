@@ -20,7 +20,7 @@ pub const REFRESH: &str = "refresh/";
 pub const LIFETIME: u64 = 30 * 24 * 3600;
 
 #[derive(Serialize, Deserialize)]
-struct Record {
+pub(crate) struct Record {
     client: String,
     account: String,
     expires: u64,

@@ -27,15 +27,15 @@ impl Gates {
     }
 }
 
-/// The in-memory Store with one gate: a put that matches the gate's
+/// A Store with one gate: a put that matches the gate's
 /// predicate signals `entered` and blocks its thread (as a slow write
 /// would) until the test releases it, then writes as asked. Dropping the
 /// sender instead discards the write: it fails and never lands, as the
 /// write of a `serve` killed meanwhile. Tests that use it run on a
 /// multi-thread runtime.
-#[derive(Default)]
 pub struct GatedStore {
-    pub inner: MemStore,
+    /// The in-memory Store, or the one a test gave ([`GatedStore::over`]).
+    pub inner: Box<dyn Store>,
     pub gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
     pub delete_gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
     pub list_gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
@@ -49,9 +49,28 @@ pub type KeyFilter = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
 type PutFilter = Box<dyn Fn(&str, &[u8]) -> bool + Send + Sync>;
 
+impl Default for GatedStore {
+    fn default() -> Self {
+        Self::over(Box::new(MemStore::default()))
+    }
+}
+
 impl GatedStore {
+    pub fn over(inner: Box<dyn Store>) -> Self {
+        Self {
+            inner,
+            gate: Mutex::default(),
+            delete_gate: Mutex::default(),
+            list_gate: Mutex::default(),
+            entered: Notify::default(),
+            failing: Mutex::default(),
+        }
+    }
+
     pub fn dump(&self) -> BTreeMap<String, Versioned> {
-        self.inner.dump()
+        let keys = self.inner.list("").unwrap().into_iter();
+        keys.filter_map(|key| self.inner.get(&key).unwrap().map(|record| (key, record)))
+            .collect()
     }
 
     /// The failure of a call on `key` while it fails.

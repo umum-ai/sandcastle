@@ -59,7 +59,7 @@ impl Current {
 
 /// The record `config/current`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Record {
+pub(crate) struct Record {
     /// `None` while nothing is approved.
     current: Option<Current>,
     pending: Option<Pending>,

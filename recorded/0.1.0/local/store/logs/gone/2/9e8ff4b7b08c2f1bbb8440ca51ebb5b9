@@ -1,0 +1,6 @@
+1
+docker_container.hello: Destruction complete
+docker_container.site: Destruction complete
+docker_container.web: Destruction complete
+docker_container.hello_migrate: Destruction complete
+Destroy complete!

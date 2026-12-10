@@ -65,7 +65,7 @@ struct World {
 
 fn world() -> World {
     let data = tempfile::tempdir().unwrap();
-    let (launcher, objects) = (Arc::new(Recorder::default()), Arc::new(MemStore::default()));
+    let (launcher, objects) = (Arc::new(Recorder::default()), Arc::new(MemStore::bucket()));
     let runner = GcsTofu {
         tofu: Tofu {
             launcher: launcher.clone(),

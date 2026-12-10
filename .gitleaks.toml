@@ -1,0 +1,14 @@
+# gitleaks' own rules, with one finding allowed: the `key` of a run's record in
+# the recorded data (docs/upgrades.md) is its launch key, an id given as
+# `--launch`, no credential. Every other rule, and any other value, still counts there.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''^recorded/''']
+regexTarget = "match"
+regexes = ['''^key":"(remove\.)?[0-9a-f]{32}"''']

@@ -1,0 +1,12 @@
+1
+2027-01-15T08:00:24Z GET http://localhost:49154/: status 200
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>@STAGING@: assets</title><link rel="stylesheet" href="site.css"></head>
+<body>
+<h1>Assets of @STAGING@</h1>
+<p>site from main</p>
+</body>
+</html>
+sha: 46d2108ab446a448c9d351db0883dcff832eb63d
+

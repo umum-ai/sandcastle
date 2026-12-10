@@ -1,0 +1,4 @@
+1
+Initializing provider plugins...
+docker_container.hello: Creation complete
+Error: no quota

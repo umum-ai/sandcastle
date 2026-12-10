@@ -189,7 +189,7 @@ impl GatedStore {
     /// `config/current` by its value alone, since every pass that reads the
     /// control repository writes it (its generation fences older reads).
     pub fn records(&self) -> BTreeMap<String, Versioned> {
-        let mut records = self.inner.dump();
+        let mut records = self.dump();
         records.retain(|key, _| !key.starts_with("receipts/"));
         if let Some(current) = records.get_mut(sandcastle_core::control::CURRENT) {
             current.generation = 0;
@@ -388,32 +388,6 @@ impl FakeDocker {
 }
 
 impl FakeReleases {
-    /// Publishes `tofu` `version` for `linux_amd64` under `source`: an
-    /// archive holding `exe`, and the release's SHA256SUMS listing `listed`
-    /// for it (`None`: the archive's own SHA-256). The archive's URL.
-    pub fn publish(&self, source: &str, version: &str, exe: &[u8], listed: Option<&str>) -> String {
-        self.publish_of("tofu", source, version, exe, listed)
-    }
-
-    /// The same for `binary`, laid out as its publisher lays it out
-    /// ([`binaries::urls`]), the archive holding `exe` as `binary`.
-    pub fn publish_of(
-        &self,
-        binary: &str,
-        source: &str,
-        version: &str,
-        exe: &[u8],
-        listed: Option<&str>,
-    ) -> String {
-        let (url, sums, file) = binaries::urls(binary, source, version, "linux_amd64");
-        let archive = binaries::zip(&[("LICENSE", b"MPL-2.0"), (binary, exe)]);
-        let sum = listed.map_or_else(|| binaries::sha256(&archive), str::to_owned);
-        let mut files = self.files.lock().unwrap();
-        files.insert(sums, format!("{sum}  {file}\n").into_bytes());
-        files.insert(url.clone(), archive);
-        url
-    }
-
     /// The SHA-256 of the archive at `url`.
     pub fn sha256(&self, url: &str) -> String {
         binaries::sha256(&self.files.lock().unwrap()[url])

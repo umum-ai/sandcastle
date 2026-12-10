@@ -50,7 +50,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use tower::ServiceExt;
 
-use crate::common::APP_KEY;
+use crate::common::{APP_KEY, FakeReleases};
 pub use executions::{Ended, Migrations, Removed, Runs};
 use github::github;
 pub use github::{exchange, rest};
@@ -124,6 +124,8 @@ pub struct Stand {
     pub fetch_forbidden: Arc<AtomicBool>,
     pub clock: Arc<ManualClock>,
     pub tofu: Arc<TofuDouble>,
+    /// The release source the executions download `IaC` binaries from.
+    pub releases: Arc<FakeReleases>,
     /// The `tofu` of the roots job's executions.
     pub roots_tofu: Arc<RootsTofu>,
     /// The instance settings of `serve` and `reconcile`.
@@ -202,6 +204,7 @@ impl Stand {
         google
             .logging
             .view(&sandcastle_gcp::jobs::view(PROJECT, INSTANCE));
+        google.store("store");
         let base = google.clone().serve().await;
         let parent = format!("projects/{PROJECT}/locations/{REGION}");
         let clock = Arc::new(ManualClock::new(Duration::from_hours(500_000)));
@@ -226,6 +229,7 @@ impl Stand {
             fetch_forbidden,
             clock,
             tofu,
+            releases: Arc::default(),
             faults: Faults::new(),
             runs: Mutex::new(Runs::Converge),
             migrations: Mutex::new(Migrations::Succeed),
@@ -280,6 +284,7 @@ impl Stand {
         let dir = self.dir.path().join("world");
         World {
             faults: self.faults.clone(),
+            fetch: self.releases.clone(),
             ..world(
                 &self.base,
                 self.credentials(),

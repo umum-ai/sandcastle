@@ -32,10 +32,10 @@ pub const RENEW: Duration = Duration::from_secs(30);
 /// How long a record keeps its process alive after its last renewal.
 pub const TTL: Duration = Duration::from_secs(90);
 /// Where the records are, by the identity's hex.
-const RECORDS: &str = "processes/";
+pub(crate) const RECORDS: &str = "processes/";
 
 #[derive(Deserialize)]
-struct Record {
+pub(crate) struct Record {
     /// Seconds since the Unix epoch.
     expires: u64,
 }

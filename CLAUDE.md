@@ -21,6 +21,7 @@ an adopter to the documents written for adopters.
 | `docs/trust.md` | a change touches the stack's or a module's code, trust or approvals |
 | `docs/builds.md` | a change touches builds or assets |
 | `docs/bundles.md` | a change touches applies, destroy or replay |
+| `docs/upgrades.md` | a change touches a record of the Store or the form of one, `mise run record`, or the version is raised |
 | `docs/removal.md` | a change touches what a reconciler pass removes |
 | `docs/reclaim.md` | a change touches the registry or its storage |
 | `docs/auth.md` | a change touches authentication or the links to full output |

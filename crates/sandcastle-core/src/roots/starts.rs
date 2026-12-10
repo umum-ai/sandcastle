@@ -35,7 +35,7 @@ pub fn user(launch: &str) -> String {
 
 /// The record a start keeps of itself.
 #[derive(Serialize, Deserialize)]
-pub(super) struct Started {
+pub struct Started {
     pub execution: String,
     /// Its last renewal, in seconds on the clock; none once its work failed.
     pub renewed: Option<u64>,

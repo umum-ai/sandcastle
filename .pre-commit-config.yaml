@@ -11,10 +11,14 @@ repos:
       - id: check-xml
       - id: mixed-line-ending
         stage_fixed: true
+        # the recorded data is kept as the adapters stored it, byte for byte (docs/upgrades.md)
+        exclude: ^recorded/
       - id: end-of-file-fixer
         stage_fixed: true
+        exclude: ^recorded/
       - id: trailing-whitespace
         stage_fixed: true
+        exclude: ^recorded/
       - id: check-merge-conflict
       - id: check-shebang-scripts-are-executable
       - id: debug-statements

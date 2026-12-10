@@ -112,9 +112,12 @@ struct Page {
     next_page_token: Option<String>,
 }
 
+/// The marks of the converge job's launches, by launch key.
+pub(crate) const LAUNCHED: &str = "launches/";
+
 /// What the Store holds of a launch once the execution is known.
 #[derive(Deserialize)]
-struct Record {
+pub(crate) struct Record {
     execution: Option<String>,
 }
 
@@ -247,7 +250,7 @@ impl CloudRun {
         args: &[&str],
         env: Option<Value>,
     ) -> anyhow::Result<String> {
-        let record = format!("launches/{key}");
+        let record = format!("{LAUNCHED}{key}");
         self.run((&self.job, &record, key), json!({}), args, env)
             .await
     }
@@ -382,7 +385,7 @@ impl Executor for CloudRun {
     async fn launched(&self, key: &str) -> anyhow::Result<Launch> {
         let (record, job) = match self.store.get(&format!("{LAUNCHES}{key}"))? {
             Some(record) => (Some(record), &self.roots_job),
-            None => (self.store.get(&format!("launches/{key}"))?, &self.job),
+            None => (self.store.get(&format!("{LAUNCHED}{key}"))?, &self.job),
         };
         let Some(record) = record else {
             return Ok(Launch::NotBegun);

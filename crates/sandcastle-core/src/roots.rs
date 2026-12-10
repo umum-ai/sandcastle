@@ -92,6 +92,7 @@ pub use merge::{LAG, LAGS};
 pub use plan::RootRun;
 pub use reply::{COMMENT_LIMIT, body};
 pub use run::{PlanSet, RootPlan, RunRecord, STARTS, lock_key, plan_key, run_read, set_id};
+pub(crate) use starts::Started;
 pub use starts::{LockOwner, lock_owner, user};
 pub use status::{GitHubView, RootState, RootsStatus, SetState};
 

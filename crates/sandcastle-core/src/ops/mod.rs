@@ -29,6 +29,10 @@ pub(crate) use journal::{read, release};
 pub use passes::{LAUNCH_ANSWER, PASSES, launch_pass};
 pub use reconcile::Pass;
 pub use remover::REMOVER;
+pub(crate) use {
+    admission::{LIVE, Slot},
+    remover::Launched,
+};
 
 mod admission;
 mod admit;

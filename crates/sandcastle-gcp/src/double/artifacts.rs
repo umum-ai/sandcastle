@@ -116,6 +116,17 @@ impl Artifacts {
         digest
     }
 
+    /// The artifacts published and there: the manifest of each by
+    /// `<image>@<digest>`, and every blob by digest.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn published(&self) -> [BTreeMap<String, Vec<u8>>; 2] {
+        let state = self.state.lock().unwrap();
+        [state.manifests.clone(), state.blobs.clone()]
+    }
+
     /// Makes the empty repository `name`
     /// (`projects/{p}/locations/{l}/repositories/{r}`).
     ///
