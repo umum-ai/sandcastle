@@ -286,7 +286,7 @@ done
 #   use-sandcastle: 1. Request a staging, 2. Wait, 3. Read the result block, 4. React to each status
 #     (failure steps, approvals never yours, needs_attention), 5. Refusals, 6. Clean up
 #   adopt-sandcastle: 1. What you do, 2. What only a human can do, 3. Ask the human, in this order
-#     (PRD §15's order: the cloud account and billing, the bootstrap, the GitHub App, the approvers,
+#     (PRD §15's order: the cloud account and billing, the GitHub App, the approvers, the bootstrap,
 #     the first config, the first IaC), what it does apart from what only a human can do
 ```
 

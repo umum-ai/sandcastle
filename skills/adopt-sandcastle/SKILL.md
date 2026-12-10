@@ -11,8 +11,8 @@ credential or an approval right: the six steps of section 3, and nothing else.
 Ask the human for exactly those, in that order, one at a time and each with
 what it needs from them. The two go side by side: start the repository work at
 once (steps 1-3 of section 1 need nothing from the human), and fill in what
-depends on a human's answer (the config's `cloud` keys, the instance URL, the
-accounts of `allow`) when that answer comes. Never do a human step yourself,
+depends on a human's answer (the cloud's names in the config, the instance URL,
+the accounts of `allow`) when that answer comes. Never do a human step yourself,
 never approve anything yourself, and never ask for more than is listed.
 
 ## 1. What you do
@@ -93,10 +93,12 @@ never approve anything yourself, and never ask for more than is listed.
    `repos` must list the stack's repository and each service's (and each remote
    module's); a config with problems is not approved. Put in `allow` the account
    you run as (yours to know; the accounts of people who should run stagings
-   come with the human's answer to step 4 of section 3). Approvers are not in the
-   config: they are set at install. Fill the cloud-specific keys (`cloud`,
-   `build_secrets`, `read_state`) from the human's answers to steps 1 and 2;
-   until then write the rest and leave them out.
+   come with the human's answer to step 3 of section 3). Approvers are not in the
+   config: they are set at install. Every key with its default:
+   [configuration](https://github.com/umum-ai/sandcastle/blob/main/docs/guide/configuration.md). Fill what depends on the
+   cloud (the project and the accounts in `env`, `env_secrets`, `build_secrets`,
+   `read_state`) from the human's answers to steps 1 and 4; until then write the
+   rest and leave it out.
 
    A secret a stack needs goes in `env_secrets`, by name: the variable is
    `TF_VAR_<name>` (`<name>` the stack's variable: letters, digits, `_`
@@ -225,15 +227,15 @@ new approval.
   instance's own, with uniform access), and the module refuses a `read_state`
   source under any of them. Outside the module they grant what the roots
   manage to the account its output `roots_account` names.
-- Applying the bootstrap module of the adapter (`bootstrap/gcp`): it deploys the
-  Sandcastle instance into their cloud. Sandcastle never manages its own
-  infrastructure.
 - Creating the GitHub App (`sandcastle create-app`, GitHub's manifest flow,
   confirmed in their browser; its output holds no secret, the files it writes
   do: never read them) and installing it on the
   repositories of `repos`.
 - Choosing the approvers: the accounts of the instance's `SANDCASTLE_APPROVERS`,
   set at install, not in the config.
+- Applying the bootstrap module of the adapter (`bootstrap/gcp`): it deploys the
+  Sandcastle instance into their cloud. Sandcastle never manages its own
+  infrastructure.
 - Approving the first config (`sandcastle approve-config <id>`).
 - Approving the first IaC (`sandcastle approve <id>`): code that deploys with
   deployer rights runs only after a human approved that content.
@@ -246,31 +248,35 @@ agent holding a human's token must not approve by any route.
 Ask for the next step only when the one before is done, and say what you need
 back. Each step's answer is the input of the next.
 
-1. **Cloud account and billing**: ask for the project (name, region) and for
-   confirmation that billing is on. You need them for the config's `cloud`.
-2. **Apply the bootstrap**: ask them to apply `bootstrap/gcp` (or the adapter's)
-   with the project, the GitHub App's variables (the file of step 3's
-   `create-app`, run first) (and the ids of the secrets the stacks need, as its
-   variable `env_secrets`, those the builds need, as `build_secrets`, the
-   shared states the stacks read, as `read_state`, and the long-lived roots'
-   states, as `root_states`), to grant its `roots_account` what those roots
-   manage, then to give you the instance URL (`public_url`).
-3. **Create and install the GitHub App**: ask them to run
-   `sandcastle create-app --url <public_url> --name <name>` (with `--org
-   <login>` when an organisation owns the repositories), which hands GitHub
-   the App's manifest, and to install the App on every repository in `repos`
-   and on the control repository. `--bootstrap <dir>` writes the variables
-   `github_*` of `bootstrap/gcp`, so on `gcp` it runs before step 2's apply,
-   in the directory of that apply; the URL is known by then,
-   `https://<prefix>-serve-<project number>.<region>.run.app`. `--data <dir>`
-   writes the local adapter's secret area. The App's repository
+1. **Cloud account and billing**: ask for the project (name, number, region),
+   for confirmation that billing is on, and for the instance's prefix (2 to 21
+   characters of `a-z`, `0-9`, `-`). They give the instance's URL before it
+   exists: `https://<prefix>-serve-<project number>.<region>.run.app`.
+2. **Create and install the GitHub App**: ask them to run, in the directory
+   that holds `bootstrap/gcp`,
+   `sandcastle create-app --url <url> --name <name> --bootstrap bootstrap/gcp`
+   (with `--org <login>` when an organisation owns the repositories), which
+   hands GitHub the App's manifest, and to install the App on every repository
+   in `repos` and on the control repository. It writes the variables `github_*`
+   of `bootstrap/gcp`, which the bootstrap reads by itself; `--data <dir>`
+   writes the local adapter's secret area instead. The App's repository
    permissions: `contents: write` (the merge of a PR whose roots are applied),
    `issues: write` (its replies, and the issue that lists the drift of the
    roots, opened, edited and pinned), `pull_requests: read` and
    `statuses: write` (the drift status on a commit).
-4. **Choose approvers**: ask them to choose the GitHub accounts that approve
-   and to set them in the instance's `SANDCASTLE_APPROVERS`; ask which accounts
-   besides yours belong in `allow`.
+3. **Choose approvers**: ask them to choose the GitHub accounts that approve:
+   the bootstrap's variable `approvers`, the instance's `SANDCASTLE_APPROVERS`;
+   ask which accounts besides yours belong in `allow`.
+4. **Apply the bootstrap**: ask them to apply `bootstrap/gcp` (or the
+   adapter's) in its two steps, with the released image copied between them
+   (the [install guide](https://github.com/umum-ai/sandcastle/blob/main/docs/guide/install.md) has the commands), giving
+   it the project, region and prefix, the control repository and the config's
+   path in it, the approvers, the ids of the secrets the stacks need as
+   `env_secrets`, those the builds need as `build_secrets`, the shared states
+   the stacks read as `read_state` and the long-lived roots' states as
+   `root_states`; to grant its output `roots_account` what those roots manage;
+   then to give you the outputs `public_url`, which must be the URL of step 1,
+   and `runtime_account`.
 5. **Approve the first config**: once the config is on the control
    repository's default branch, a reconciler pass (every 5 minutes, or on
    demand) shows it as pending. Read it with `sandcastle config` (it works while

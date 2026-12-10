@@ -61,6 +61,7 @@ mod gcp_serve;
 mod gcp_staging;
 mod gcp_token;
 mod gcp_world;
+mod guides;
 #[path = "stand/handler.rs"]
 mod handler;
 mod local_import;

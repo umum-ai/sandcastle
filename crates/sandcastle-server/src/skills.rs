@@ -46,8 +46,8 @@ expires by its TTL, and a new create or update starts the TTL again.
 
 adopt-sandcastle. Connecting a project. You do: write the stack and its output contract, add \
 asset stages to the Dockerfiles, label resources, write the config, run `sandcastle validate`, \
-open the pull requests. Only a human can: the cloud account and billing, applying the \
-bootstrap, creating and installing the GitHub App, choosing approvers, approving the first \
+open the pull requests. Only a human can: the cloud account and billing, creating and \
+installing the GitHub App, choosing approvers, applying the bootstrap, approving the first \
 config and the first IaC. Ask the human for exactly those, in that order, and never approve \
 anything yourself.";
 

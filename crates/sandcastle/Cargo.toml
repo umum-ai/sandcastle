@@ -29,6 +29,9 @@ url.workspace = true
 # what it uses, and the fault-injection points it arms.
 sandcastle-core = { workspace = true, features = ["fault-injection"] }
 async-trait.workspace = true
+# the archive of the documents, unpacked
+flate2.workspace = true
+tar.workspace = true
 sandcastle-gcp = { workspace = true, features = ["double"] }
 hcl-rs.workspace = true
 http-body-util.workspace = true
