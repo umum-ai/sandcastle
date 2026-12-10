@@ -9,8 +9,8 @@ source "$ROOT/scripts/stack-lib/gcp-running.sh"
 ROOTS_ENV=SANDCASTLE_GCP_ROOTS
 
 # The scripts (gcp_scripts): each one path that runs as it is copied, from any
-# directory and shell (script_path), with the PATH and the gcloud
-# configuration of the start that wrote it. Each holds the access it needs
+# directory and shell (script_path), with the PATH (scripts_tools) and the
+# gcloud configuration of the start that wrote it. Each holds the access it needs
 # and mints its credentials when it runs:
 # - approver-cli: the CLI (the stand's copy of the binary) as the approver, its
 #   token directory its own;
@@ -29,13 +29,24 @@ GCP_SCRIPTS="approver-cli approver-login reconcile comment github-post roots-slo
 SCRIPTS_DIR="$GCP_DIR/bin"
 SCRIPTS_KEY="$EPIC_ID.$GCP_PROJECT"
 ROOTS_POST="$(script_path github-post) "
+# This PATH, absolute; a tool it finds as mise's shim, which knows a version
+# only inside a checkout, comes first as the one this checkout's shim runs.
+scripts_tools() {
+  local tool found dirs=""
+  for tool in tofu jq gcloud; do
+    found="$(type -P "$tool")" && [[ "$(readlink -f "$found")" == */mise ]] || continue
+    found="$(cd "$ROOT" && "$(readlink -f "$found")" which "$tool")" || return 1
+    dirs+="${found%/*}:"
+  done
+  absolute_path "$dirs$PATH"
+}
 gcp_scripts() { # serve-url
-  local name
-  mkdir -p "$SCRIPTS_DIR"
+  local name path
+  path="$(scripts_tools)" && mkdir -p "$SCRIPTS_DIR" || return 1
   for name in $GCP_SCRIPTS; do
     printf '#!/usr/bin/env bash\nset -euo pipefail\nexport EPIC_ID=%q XDG_STATE_HOME=%q SANDCASTLE_GCP_TEST_PROJECT=%q PATH=%q CLOUDSDK_CONFIG=%q\nfor part in stack-lib stack-lib/gcp stack-lib/gcp-roots; do source %q/"$part.sh"; done\ngcp_stand\n%s "$@"\n' \
-      "$EPIC_ID" "${XDG_STATE_HOME:-$HOME/.local/state}" "$GCP_PROJECT" "$(absolute_path "$PATH")" \
-      "${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}" "$ROOT/scripts" "${name//-/_}" >"$SCRIPTS_DIR/$name"
+      "$EPIC_ID" "${XDG_STATE_HOME:-$HOME/.local/state}" "$GCP_PROJECT" "$path" \
+      "${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}" "$ROOT/scripts" "${name//-/_}" >"$SCRIPTS_DIR/$name" || return 1
   done
   # nothing the caller exports chooses its account or the login its hint names
   printf '#!/usr/bin/env bash\nexec env -u SANDCASTLE_TOKEN SANDCASTLE_URL=%q SANDCASTLE_TOKEN_DIR=%q SANDCASTLE_LOGIN=%q %q "$@"\n' \

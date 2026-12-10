@@ -223,7 +223,7 @@ impl RootsWorld {
                     }))
                 }
             })),
-            also: None,
+            ..Extra::default()
         };
         let f = OnFake::serve_with(&h, settings(&h, &url), listener, extra).await;
         Self {

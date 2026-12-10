@@ -79,6 +79,7 @@ HCL
 root_code() { # name text [plain]
   local wait="" beside=""
   [[ -n "${3-}" ]] || { wait="$(root_wait "$1")" beside="$(root_wait_beside "$1")"; }
+  [[ -z "$beside" ]] || beside=$'\n'"$beside"$'\n' # a here-document expands no $'\n'
   cat <<HCL
 terraform {
 $(root_backend "$1")
@@ -89,7 +90,7 @@ resource "terraform_data" "$1" {
   triggers_replace = "$2"
 $wait
 }
-${beside:+$'\n'$beside$'\n'}
+$beside
 output "$1" {
   value = terraform_data.$1.output
 }

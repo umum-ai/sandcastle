@@ -33,6 +33,7 @@ drop() { # kind n name
 }
 case "$*" in
   'auth print-access-token') cat "$D/token" ;;
+  'auth print-access-token --impersonate-service-account='*) echo "ya29.as-${3#*=}" ;;
   'services list '*) answer apis ;;
   'run services list '*) answer services ;;
   'run jobs list '*) answer jobs ;;
@@ -110,6 +111,8 @@ case "$*" in
   *' apply '*)
     [[ ! -f "$D/tofu-fails" ]] || exit 1
     for a; do [[ "$a" != -var-file=* ]] || cp "${a#-var-file=}" "$applied"; done
+    # the code a root's drift applied
+    [[ "$*" == *-var-file=* ]] || cp "${1#-chdir=}/main.tf" "$D/applied.tf"
     # gcloud refreshes its cached token while the second step's apply runs
     [[ "$*" != *-var=image=* || ! -f "$D/token-after-apply" ]] || mv "$D/token-after-apply" "$D/token" ;;
 esac
@@ -134,11 +137,33 @@ esac
 
 /// The fake GitHub's and serve's answers by the URL's path; logs the URL,
 /// the arguments and what came on stdin (the body or a `-K -` config).
+/// With `github`, the URL of a fake GitHub in the test's process, a request
+/// for the stand's is made of it, and one for a `serve` on loopback is made
+/// too, by the host's curl.
 const CURL: &str = r#"
 body="$(cat)"
-echo "${*: -1} args: $* stdin: $body" >>"$D/curl.log"
+url="${*: -1}"
+echo "$url args: $* stdin: $body" >>"$D/curl.log"
 printf '%q ' "$@" >>"$D/curl.argv" && echo >>"$D/curl.argv"
-case "${*: -1}" in
+while IFS= read -r p; do [[ "$url" == $p ]] && exit 22; done <"$D/fail"
+if [[ -f "$D/github" ]]; then
+  to=""
+  case "$url" in
+    https://sc-*-github-*.run.app/*) to="$(cat "$D/github")/${url#https://*/}" ;;
+    http://127.0.0.1:*) to="$url" ;;
+  esac
+  if [[ -n "$to" ]]; then
+    PATH="${PATH//"$D/bin:"/}"
+    exec curl "${@:1:$#-1}" "$to" < <(printf %s "$body")
+  fi
+fi
+case "$url" in
+  # the roots example's PRs, open since an earlier start, and their replies
+  */repos/demo/platform/pulls'?'*) printf '[{"number":2},{"number":1}]\n200' ;;
+  */repos/demo/platform/pulls/1) printf '{"number":1,"head":{"ref":"network-change"}}\n200' ;;
+  */repos/demo/platform/pulls/2) printf '{"number":2,"head":{"ref":"network-app-change"}}\n200' ;;
+  */repos/demo/platform/issues/*/comments'?'*) n="${url#*/issues/}"
+    printf '[{"body":"approve it under the id `0123456789abcdef`\\n<!-- sandcastle-reply: roots-demo.%s.platform -->"}]\n200' "${n%%/*}" ;;
   https://storage.googleapis.com/storage/v1/b) cat "$D/answers/soft-deleted" 2>/dev/null || echo '{}' ;;
   */oauth/token) echo "{\"access_token\":\"sc-${body##*subject_token=}\",\"token_type\":\"Bearer\"}" ;;
   */v1/config) [[ -f "$D/reconciled-$EPIC_ID" ]] || { touch "$D/config-before-a-pass"; exit 22; }
@@ -213,7 +238,7 @@ printf 'the-shims-public-key\n'
 "#;
 
 /// The bootstrap's outputs for the prefix of A and B.
-pub(super) const OUTPUTS: [(&str, &str); 19] = [
+pub(super) const OUTPUTS: [(&str, &str); 23] = [
     (
         "public_url",
         "https://sc-e4edd498-serve-123456789012.europe-west1.run.app",
@@ -251,6 +276,13 @@ pub(super) const OUTPUTS: [(&str, &str); 19] = [
     ("reconcile_memory", "512Mi"),
     ("converge_cpu", "1"),
     ("converge_memory", "1Gi"),
+    ("roots_job", "sc-e4edd498-roots"),
+    (
+        "roots_account",
+        "sc-e4edd498-roots@fixmate-r0.iam.gserviceaccount.com",
+    ),
+    ("roots_cpu", "1"),
+    ("roots_memory", "1Gi"),
 ];
 
 /// A state directory and a directory of the shims, which log to it.
@@ -360,7 +392,8 @@ impl Shims {
         std::fs::write(self.dir.path().join("dirty"), lines).unwrap();
     }
 
-    /// `gcloud` fails each call whose arguments match the glob `pattern`.
+    /// `gcloud` fails each call whose arguments, and `curl` each whose URL,
+    /// match the glob `pattern`.
     pub(super) fn fail(&self, pattern: &str) {
         let file = self.dir.path().join("fail");
         let text = std::fs::read_to_string(&file).unwrap();

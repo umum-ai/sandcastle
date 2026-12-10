@@ -19,6 +19,19 @@ pub(super) const GITHUB_STATE: &str = "sc-e4edd498-github-state-123456789012";
 pub(super) const SHARED_BUCKET: &str = "sc-e4edd498-shared-state-123456789012";
 pub(super) const SHARED: &str = "gs://sc-e4edd498-shared-state-123456789012/shared";
 
+/// The secrets `gcp-up.sh` makes for its fake GitHub.
+const SECRETS: [&str; 9] = [
+    "stand-credential",
+    "github-tokens",
+    "github-app-public-key",
+    "control",
+    "control-two-installations",
+    "roots-network",
+    "roots-app",
+    "roots-network-change",
+    "roots-app-change",
+];
+
 pub(super) fn output(name: &str) -> &'static str {
     OUTPUTS.iter().find(|(n, _)| *n == name).unwrap().1
 }
@@ -52,6 +65,14 @@ fn gcp_up_brings_the_stand_up_and_prints_it() {
         .lines()
         .map(|l| l.split(' ').next().unwrap().to_owned())
         .collect();
+    // last, the roots example's PRs and their replies
+    let roots = format!("{GITHUB_URL}/repos/demo/platform/");
+    let first = (curl.iter().position(|url| url.starts_with(&roots))).unwrap();
+    let (curl, example) = curl.split_at(first);
+    assert!(
+        example.iter().all(|url| url.starts_with(&roots)),
+        "{example:?}"
+    );
     assert_eq!(
         curl,
         [
@@ -81,7 +102,8 @@ fn gcp_up_brings_the_stand_up_and_prints_it() {
     // again: the same image, not built twice
     let (code, again, err) = gcp_up(&shims, A);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(again.lines().count(), 45);
+    // beside the values, 5 notes of the roots example
+    assert_eq!(again.lines().count(), 86);
     assert_eq!(shims.log("git").matches("push ").count(), 1);
     // its first step keeps the image serve runs
     let tofu = shims.log("tofu");
@@ -152,7 +174,8 @@ fn printed(dir: &std::path::Path, out: &str) -> (String, String) {
         assert_eq!(env[key], value, "{key}");
     }
     assert!(env["SANDCASTLE_GCP_ATTEMPT_TRUST"].contains(output("deployer_account")));
-    assert_eq!(env.len(), 45);
+    // 28 of them the roots example's
+    assert_eq!(env.len(), 81);
     (agent.clone(), approver.clone())
 }
 
@@ -229,13 +252,7 @@ fn built_and_granted(shims: &Shims, dir: &std::path::Path) {
             output("deployer_account")
         ),
     ];
-    for f in [
-        "stand-credential",
-        "github-tokens",
-        "github-app-public-key",
-        "control",
-        "control-two-installations",
-    ] {
+    for f in SECRETS {
         calls.push(format!(
             "secrets create sc-e4edd498-{f} {P} --replication-policy=automatic --labels=sandcastle-stand={A}"
         ));
@@ -244,15 +261,10 @@ fn built_and_granted(shims: &Shims, dir: &std::path::Path) {
             dir.display()
         ));
     }
-    for f in [
-        "stand-credential",
-        "github-tokens",
-        "github-app-public-key",
-        "control",
-        "control-two-installations",
-        "github-app-client-secret",
-        "github-webhook-secret",
-    ] {
+    for f in SECRETS
+        .into_iter()
+        .chain(["github-app-client-secret", "github-webhook-secret"])
+    {
         calls.push(format!(
             "secrets add-iam-policy-binding sc-e4edd498-{f} {P} --member=serviceAccount:{account} \
              --role=roles/secretmanager.secretAccessor --condition=None"
@@ -329,7 +341,7 @@ fn the_fake_github(shims: &Shims, dir: &std::path::Path, image: &str) {
     }
     let volumes = spec["volumes"].as_sequence().unwrap();
     let mounts = container["volumeMounts"].as_sequence().unwrap();
-    assert_eq!((volumes.len(), mounts.len()), (7, 7));
+    assert_eq!((volumes.len(), mounts.len()), (11, 11));
     let flag = args
         .iter()
         .position(|a| *a == "--state-bucket")

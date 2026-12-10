@@ -162,8 +162,10 @@ fn it_prints_the_stand_and_the_attempts_as_the_converge_identity() {
     );
 }
 
-/// With both stands, stack-up's stdout is a block within the tail a runner
-/// keeps (6,000 characters, stderr after it), with tokens of a real length.
+/// With both stands, stack-up's stdout ends in a block within the tail a
+/// runner keeps (6,000 characters, stderr after it), with tokens of a real
+/// length; the roots examples' lines, with their notes, come before it, the
+/// local stand's first.
 #[test]
 fn the_block_of_both_stands_is_bounded() {
     let shims = Shims::new("ya29.t");
@@ -190,9 +192,17 @@ fn the_block_of_both_stands_is_bounded() {
         shims.dir.path().join("stack.env"),
         shims.dir.path().join("gcp.env"),
     );
-    std::fs::write(&stack_env, &local).unwrap();
-    std::fs::write(&gcp_env, &gcp).unwrap();
+    let roots = |stand: &str| {
+        let page = format!("SANDCASTLE_{stand}ROOTS_BOTH_PAGE={url}/demo/platform/pull/2\n");
+        format!("# SANDCASTLE_{stand}ROOTS_BOTH_APPLY: no plan set yet\n{page}").repeat(30)
+    };
+    let (of_local, of_gcp) = (roots(""), roots("GCP_"));
+    std::fs::write(&stack_env, format!("{of_local}{local}")).unwrap();
+    std::fs::write(&gcp_env, format!("{gcp}\n{of_gcp}")).unwrap();
     let block = shims.lib(A, &format!("gcp_block {stack_env:?} {gcp_env:?}"));
+    assert!(block.starts_with(&of_local), "{block}");
+    let (_, block) = block.split_once(&of_gcp).expect("the roots' lines");
+    assert!(!block.contains("ROOTS_BOTH"), "{block}");
     assert!(
         local.len() + gcp.len() > 6000 - 1000,
         "{}",

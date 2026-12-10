@@ -294,6 +294,8 @@
 //! - commit statuses, on a commit's and a PR's pages: see `statuses`
 //! - branches moved (GraphQL `updateRefs`, someone else's push) and the PRs
 //!   a move merges: see `refs`
+//! - the Google Cloud stand's slow apply of the roots example
+//!   (`/roots-wait`, `/_stand/roots-slow`): see `slow`
 //!
 //! - with a [`Stand`] (the Google Cloud stand's mode, [`router_with_stand`]):
 //!   the demo accounts' and bots' tokens are the stand's in place of the
@@ -309,7 +311,7 @@
 //! comments and deliveries, the PRs created, the issues opened and pinned,
 //! the issues' and PRs' states, the commit statuses, the commits pushed,
 //! merged and created, the branches moved, the moved default branches, the
-//! user and installation tokens with their requests and revocations, the
+//! slow apply armed and the resources that asked of it, the user and installation tokens with their requests and revocations, the
 //! armed revocation, the switches, the App's delivery log) is one record of
 //! a Store, and each change a transaction on it (`persist`).
 //!

@@ -86,6 +86,8 @@ fn gcp_up_prints_the_spend_the_jobs_the_build_and_the_sizes() {
         ),
         ("SANDCASTLE_GCP_CONVERGE_CPU", output("converge_cpu")),
         ("SANDCASTLE_GCP_CONVERGE_MEMORY", "2Gi"),
+        ("SANDCASTLE_GCP_ROOTS_CPU", "1"),
+        ("SANDCASTLE_GCP_ROOTS_MEMORY", "512Mi"),
         ("SANDCASTLE_GCP_GITHUB_CPU", "1"),
         ("SANDCASTLE_GCP_GITHUB_MEMORY", "1Gi"),
     ];
@@ -103,6 +105,11 @@ fn gcp_up_prints_the_spend_the_jobs_the_build_and_the_sizes() {
     let vars: serde_json::Value =
         serde_json::from_str(&read(dir.join("stand.tfvars.json"))).unwrap();
     assert_eq!(vars["converge_memory"], "2Gi");
+    // the stand's own for the roots job, whatever the module's default
+    assert_eq!(
+        (&vars["roots_cpu"], &vars["roots_memory"]),
+        (&"1".into(), &"512Mi".into())
+    );
     for unset in [
         "serve_cpu",
         "serve_memory",
@@ -212,10 +219,10 @@ fn the_two_installations_config_reads_the_second_installations_repository_too() 
         out
     };
     let main = config("gcp_control");
-    let repos = "repos: [demo/infra-gcp, demo/hello, demo/site]";
+    let repos = "repos: [demo/infra-gcp, demo/hello, demo/site, demo/platform]";
     let two = main.replace(
         repos,
-        "repos: [demo/infra-gcp, demo/hello, demo/site, demo-second/hello]",
+        "repos: [demo/infra-gcp, demo/hello, demo/site, demo/platform, demo-second/hello]",
     );
     assert_ne!(two, main);
     assert_eq!(config("gcp_control_two_installations"), two);

@@ -1,5 +1,5 @@
 //! The GitHub App on the fake GitHub, in the test's process: the fake's
-//! router (`router_with_app`) on the test's clock, served on a loopback
+//! router (`router_with_stand`) on the test's clock, served on a loopback
 //! listener, with the demo repositories and the harness's config in the
 //! control repository; the product's client authenticating as the App with a
 //! key made once; and a `serve` over the harness's Store and doubles whose
@@ -23,7 +23,9 @@ use sandcastle_core::{
     trust,
 };
 use sandcastle_github::{Bot, HttpGitHub};
-use sandcastle_local::fake_github::{BOT_LOGIN, Installation, Repos, USERS, router_with_app};
+use sandcastle_local::fake_github::{
+    BOT_LOGIN, Installation, Repos, Stand, USERS, router_with_stand,
+};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::mpsc::UnboundedReceiver};
 use tower::ServiceExt;
@@ -102,6 +104,8 @@ pub struct Extra {
     pub gateway: Option<Box<dyn FnOnce(Router) -> Router + Send>>,
     /// A directory of repositories served beside the others.
     pub also: Option<std::path::PathBuf>,
+    /// The fake in the Google Cloud stand's mode.
+    pub stand: Option<Stand>,
 }
 
 /// The fake GitHub served with the App installed, delivering to a `serve`
@@ -166,15 +170,18 @@ impl OnFake {
         let config = Config::from_yaml(&text).unwrap();
         if !own {
             trust(h, &settings, &config, &repos, None).await;
-            trust(h, &settings, &config, &repos, Some("web")).await;
+            if config.services.contains_key("web") {
+                trust(h, &settings, &config, &repos, Some("web")).await;
+            }
         }
 
         let webhook_url = format!("http://{}/github/webhook", listener.local_addr().unwrap());
-        let fake = router_with_app(
+        let fake = router_with_stand(
             repos,
             None,
             Some(installation(webhook_url)),
             h.clock.clone(),
+            extra.stand,
         );
         let github = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", github.local_addr().unwrap());
