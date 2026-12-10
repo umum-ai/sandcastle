@@ -309,9 +309,15 @@ fn bootstrap_gcp_roots_records_are_written_by_whose_they_are() {
     }
     // the stagings' states and build contexts are not the roots'
     for bucket in ["sc-state-42", "sc-source-42"] {
-        assert!(module.roles("deployer", bucket, Some("x")).len() == 1);
-        assert!(module.roles("roots", bucket, Some("x")).is_empty());
-        assert!(module.roles("roots", bucket, None).is_empty());
+        assert_eq!(module.roles("deployer", bucket, Some("x")).len(), 1);
+        assert_eq!(
+            module.roles("roots", bucket, Some("x")),
+            [] as [std::string::String; 0]
+        );
+        assert_eq!(
+            module.roles("roots", bucket, None),
+            [] as [std::string::String; 0]
+        );
     }
 }
 
