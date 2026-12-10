@@ -191,6 +191,12 @@ providers need, the run must reach by itself:
   human lists for the instance as `gs://<bucket>/<prefix>` and which no
   `read_state` source may be; and a human grants that identity what the roots
   manage (both in section 2). Give them the list and the roles the roots need.
+  A root's directory holds no local state (`terraform.tfstate`): its `init`
+  would ask to migrate it and fail. The lock a killed run of Sandcastle left
+  on a `gcs` state is released by the next run of the root, after an
+  approver's `unlock-root` if it was an apply; a lock of anyone else (a
+  person's `tofu`) fails the plan with the message naming it, and whoever took
+  it releases it.
 
 A root whose upstream roots are selected waits for their apply. Once every
 root a PR selects is applied, Sandcastle merges the PR itself: it moves the

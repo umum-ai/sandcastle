@@ -237,6 +237,7 @@ fn run_keys() -> Vec<String> {
         keys::PLANS,
         keys::LOCKS,
         keys::APPLY_RUNS,
+        keys::ROOT_STARTS,
         keys::DRIFT_PLANS,
         keys::OUTPUTS,
     ] {

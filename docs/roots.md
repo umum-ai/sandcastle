@@ -275,6 +275,9 @@ it. The answer:
   plan or its apply), `apply_interrupted`, or `applied_unmerged` (applied
   under an earlier approval on a merge commit the base never reached, and
   in no set of the current one yet: its void set and that merge commit);
+  a `failed` one with its `cause`: the end of its plan's or apply's output
+  (the tool's message, which names the lock it failed on), or that its root
+  run died on each of its starts;
   each with its `holder` (the PR holding it, this one or another, if any)
   and `waits_for` (the PR whose hold it waits for, if it does: [root
   locks](root-locks.md#a-pr-waiting-for-a-hold)), each beside its page on

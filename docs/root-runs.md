@@ -190,7 +190,10 @@ the root's state behind.
 
 Where the end the `Executor` reports is no proof that the container stopped
 (Google Cloud alone), the holder renews its lease every 30 s (`LEASE_RENEW`)
-while it runs; a run that fails ends its renewals as it exits.
+while it runs; a run that fails ends its renewals as it exits. Each start
+renews a record of its own beside it, `roots/run/starts/<launch key>`, also
+after it lost the lease: it tells whether the backend lock that start took
+may go ([the backend lock of a dead run](gcp-root-locks.md)).
 
 A pass finds a start dead when its last renewal, if it made one, is 90 s old
 (`LEASE_LIVENESS`) and its execution, the one that took the lease or else

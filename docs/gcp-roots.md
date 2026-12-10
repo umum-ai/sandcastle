@@ -36,7 +36,7 @@ staging's name holds a `/`.
 
 | Keys | What | Written by |
 |---|---|---|
-| `roots/run/…` | the runs' leases and outcomes, plan sets, saved plans, lock files, drift plans' outputs, full outputs | the roots identity (and the service) |
+| `roots/run/…` | the runs' leases and outcomes, each start's own record, plan sets, saved plans, lock files, drift plans' outputs, full outputs | the roots identity (and the service) |
 | `roots/prs/`, `roots/applies/`, `roots/holds/`, `roots/drift/`, `roots/launches/` | the PRs and their approvals, the admissions of applies, the holds and unlocks, the drift reported, the launch marks | the service alone |
 | `replies/…` | the replies, a PR's roots reply among them | the service alone |
 
@@ -81,7 +81,8 @@ identity of the binary that made it from the Store. That binary is the
 image's `tofu` when its checksum matches, else the same version downloaded
 and verified. The state backend is the one the root's own code declares:
 Sandcastle overrides nothing, and takes no lock of its own beside the
-backend's.
+backend's. The one a dead run left there is released by the next run that is
+to use the root ([the backend lock of a dead run](gcp-root-locks.md)).
 
 ## The launch marks
 

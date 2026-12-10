@@ -140,5 +140,8 @@ generation it was judged on: every root without an outcome (`pending` or
 applied stay applied and are not applied again; no pass starts the run again.
 An admission whose approval went void before a pass claimed its run is
 withdrawn instead, its roots reading so too. An approver's `unlock` of a root
-plans it again ([root locks](root-locks.md#unlock)). A test fault point,
+plans it again ([root locks](root-locks.md#unlock)). On Google Cloud the lock
+its tool left on a root's `gcs` state stays until that unlock, and goes with
+the next run that uses the root ([the backend lock of a dead
+run](gcp-root-locks.md)). A test fault point,
 `between-root-applies`, stops a run after a root's outcome is written.
