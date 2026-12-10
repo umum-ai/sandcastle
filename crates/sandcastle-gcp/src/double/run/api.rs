@@ -111,6 +111,12 @@ async fn job(
     )
 }
 
+/// Breaks the connection of the request being served: no answer comes. Not a
+/// panic: nothing is printed.
+fn broken() -> ! {
+    std::panic::resume_unwind(Box::new("the double breaks the connection"))
+}
+
 /// `jobs.run`: the path's last segment is `{job}:run`.
 async fn run(
     State(google): Shared,
@@ -143,6 +149,13 @@ async fn run(
     if pause == Some(Pause::Before) {
         google.run.hold().await;
     }
+    if let Some(Pause::Lost { created, then }) = pause {
+        let unavailable = (then > 0).then_some((StatusCode::SERVICE_UNAVAILABLE, then));
+        google.run.state.lock().unwrap().fail = unavailable;
+        if !created {
+            broken();
+        }
+    }
     let container = request.overrides.container_overrides.into_iter().next();
     let container = container.unwrap_or_default();
     let env = container.env.into_iter().map(|v| (v.name, v.value));
@@ -154,8 +167,10 @@ async fn run(
         (ran, metadata)
     };
     google.run.ran(&ran);
-    if pause == Some(Pause::After) {
-        google.run.hold().await;
+    match pause {
+        Some(Pause::After) => google.run.hold().await,
+        Some(Pause::Lost { .. }) => broken(),
+        _ => {}
     }
     metadata["@type"] = json!("type.googleapis.com/google.cloud.run.v2.Execution");
     let operation = format!(

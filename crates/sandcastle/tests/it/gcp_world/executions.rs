@@ -2,7 +2,8 @@
 //! of a migration job what [`Migrations`] says; one of the converge job, by
 //! its first argument, `converge` (the staging's
 //! execution, told by [`Ended`]) or `remove` (the remover, told by
-//! [`Removed`]), each on settings whose secret area is empty and in the
+//! [`Removed`]); one of the roots job the run of its arguments
+//! ([`Stand::root_container`], told with what it returned), each on settings whose secret area is empty and in the
 //! stand's world, stopping at the points `Stand::faults` arms. The test
 //! cancels one ([`Stand::cancel`]) or loses it ([`Stand::lose`]): its run
 //! stops where it is, as Cloud Run's would.
@@ -16,13 +17,13 @@ use sandcastle_gcp::{
     executor::{REPOS_VAR, TOKEN_VAR},
 };
 
-use super::{JOB, Stand};
+use super::{JOB, Stand, roots::ROOTS_JOB};
 
-/// What an execution of the converge job does.
+/// What an execution of the converge job or of the roots job does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Runs {
-    /// Runs what its arguments say (`converge` or `remove`), then ends as
-    /// it did.
+    /// Runs what its arguments say (`converge` or `remove`; a run of the
+    /// roots), then ends as it did.
     Converge,
     /// Ends failed at once, as a crashed container.
     Die,
@@ -30,7 +31,7 @@ pub enum Runs {
     Idle,
 }
 
-/// What an execution of a migration job (a job other than converge) does.
+/// What an execution of a migration job (any other job) does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Migrations {
     /// Logs hello's migration's lines and succeeds at once.
@@ -61,7 +62,7 @@ pub struct Removed {
 /// double as the execution is created.
 pub fn execution(stand: &Weak<Stand>, ran: Ran) {
     let Some(stand) = stand.upgrade() else { return };
-    if ran.job != JOB {
+    if ran.job != JOB && ran.job != ROOTS_JOB {
         let _ = stand.migrated_tell.send(ran.clone());
         if *stand.migrations.lock().unwrap() == Migrations::Succeed {
             let job = ran.job.rsplit('/').next().unwrap();
@@ -76,6 +77,17 @@ pub fn execution(stand: &Weak<Stand>, ran: Ran) {
     match runs {
         Runs::Idle => {}
         Runs::Die => stand.google.run.end(&ran.name, End::Failed),
+        Runs::Converge if ran.job == ROOTS_JOB => {
+            let (name, tasks) = (ran.name.clone(), stand.tasks.clone());
+            // held until the run is recorded: a cancel never misses it
+            let mut tasks = tasks.lock().unwrap();
+            let task = tokio::spawn(async move {
+                let returned = stand.root_container(&ran).await;
+                stand.google.run.end(&ran.name, ended(returned.is_ok()));
+                let _ = stand.rooted_tell.send((ran, returned));
+            });
+            tasks.insert(name, task);
+        }
         Runs::Converge if ran.args[0] == "remove" => {
             let (name, tasks) = (ran.name.clone(), stand.tasks.clone());
             // held until the run is recorded: a cancel never misses it

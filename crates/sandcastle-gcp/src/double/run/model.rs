@@ -18,7 +18,8 @@ pub(super) struct Inner {
     pub executions: Vec<Execution>,
     /// The next run request to hold, of any job or of this one.
     pub pause: Option<(Pause, Option<String>)>,
-    pub fail: Option<StatusCode>,
+    /// The answer of the next requests, and how many of them.
+    pub fail: Option<(StatusCode, u32)>,
     pub page: Option<usize>,
     /// A job made anew right after a `GET` of it answers.
     pub replace: Option<String>,

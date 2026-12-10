@@ -85,11 +85,14 @@ pub enum End {
 }
 
 /// Where a run request is held: before its execution is created, or after
-/// (the execution runs, its answer never comes).
+/// (the execution runs, its answer never comes); or its connection breaks
+/// with no answer, its execution `created` or not, and the next `then`
+/// requests of this API are answered 503.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pause {
     Before,
     After,
+    Lost { created: bool, then: u32 },
 }
 
 impl Runs {
@@ -279,7 +282,7 @@ impl Runs {
     }
 
     /// Holds the next run request of the job `job` (its full name) at
-    /// `pause`, forever, as [`Runs::pause_runs`] does.
+    /// `pause`, forever, as [`Runs::pause_runs`] does, or loses its answer.
     ///
     /// # Panics
     ///
@@ -303,7 +306,7 @@ impl Runs {
     ///
     /// When the lock on the double's state is poisoned.
     pub fn fail_runs(&self, status: StatusCode) {
-        self.state.lock().unwrap().fail = Some(status);
+        self.state.lock().unwrap().fail = Some((status, 1));
     }
 
     /// Lists at most `n` executions or jobs per answer.
@@ -321,7 +324,8 @@ impl Runs {
             return Some(error(StatusCode::UNAUTHORIZED, "Invalid Credentials"));
         }
         let mut state = self.state.lock().unwrap();
-        if let Some(status) = state.fail.take() {
+        if let Some((status, n)) = state.fail.take() {
+            state.fail = (n > 1).then(|| (status, n - 1));
             return Some(error(status, "the double fails this request"));
         }
         let known = state.jobs.contains_key(job);

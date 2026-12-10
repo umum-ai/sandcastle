@@ -9,6 +9,9 @@ pub mod assets;
 pub mod executions;
 mod github;
 pub mod read_state;
+pub mod roots;
+pub mod roots_kinds;
+pub mod roots_tofu;
 pub mod secrets;
 pub mod tofu;
 pub mod walk;
@@ -48,6 +51,7 @@ use crate::common::APP_KEY;
 pub use executions::{Ended, Migrations, Removed, Runs};
 use github::github;
 pub use github::{exchange, rest};
+use roots_tofu::RootsTofu;
 use tofu::TofuDouble;
 use world::write_secret;
 pub use world::{settings, ship, world};
@@ -116,6 +120,8 @@ pub struct Stand {
     pub fetch_forbidden: Arc<AtomicBool>,
     pub clock: Arc<ManualClock>,
     pub tofu: Arc<TofuDouble>,
+    /// The `tofu` of the roots job's executions.
+    pub roots_tofu: Arc<RootsTofu>,
     /// The instance settings of `serve` and `reconcile`.
     pub settings: Settings,
     /// The points the executions stop at (armed by the test).
@@ -129,6 +135,9 @@ pub struct Stand {
     tell: mpsc::UnboundedSender<Ended>,
     removed: tokio::sync::Mutex<mpsc::UnboundedReceiver<Removed>>,
     removed_tell: mpsc::UnboundedSender<Removed>,
+    /// Each execution of the roots job that ran, and what it returned.
+    rooted: tokio::sync::Mutex<mpsc::UnboundedReceiver<(Ran, roots::Returned)>>,
+    rooted_tell: mpsc::UnboundedSender<(Ran, roots::Returned)>,
     migrated: tokio::sync::Mutex<mpsc::UnboundedReceiver<Ran>>,
     migrated_tell: mpsc::UnboundedSender<Ran>,
 }
@@ -180,7 +189,9 @@ impl Stand {
         google.accept(TOKEN);
         google.accept_as(DEPLOYER_TOKEN, tofu::DEPLOYER);
         google.secrets.create(PROJECT, secrets::TOKEN_SECRET);
+        google.accept_as(roots::ROOTS_TOKEN, roots::ROOTS_ACCOUNT);
         google.run.job(JOB);
+        google.run.job(roots::ROOTS_JOB);
         google
             .logging
             .view(&sandcastle_gcp::jobs::view(PROJECT, INSTANCE));
@@ -195,9 +206,11 @@ impl Stand {
         let tofu = Arc::new(tofu);
         let (tell, ended) = mpsc::unbounded_channel();
         let (removed_tell, removed) = mpsc::unbounded_channel();
+        let (rooted_tell, rooted) = mpsc::unbounded_channel();
         let (migrated_tell, migrated) = mpsc::unbounded_channel();
         let stand = Arc::new(Self {
             settings: settings(&secrets, &url),
+            roots_tofu: Arc::new(RootsTofu::new(google.clone())),
             dir,
             google,
             base,
@@ -214,6 +227,8 @@ impl Stand {
             tell,
             removed: tokio::sync::Mutex::new(removed),
             removed_tell,
+            rooted: tokio::sync::Mutex::new(rooted),
+            rooted_tell,
             migrated: tokio::sync::Mutex::new(migrated),
             migrated_tell,
         });

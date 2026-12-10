@@ -53,6 +53,7 @@ pub async fn github(
         .join(read_state::READ_STATE);
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(shared.join("sandcastle.yaml"), read_state::problematic()).unwrap();
+    super::roots::platform(&dir.join("control"));
     let repos = Repos::load(&Path::new(ROOT).join("demo/repos")).unwrap();
     let repos = repos
         .with(Repos::load(&dir.join("control")).unwrap())

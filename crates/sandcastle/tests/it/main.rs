@@ -39,6 +39,7 @@ mod gcp_recovery_remnant;
 mod gcp_remnants;
 mod gcp_removal;
 mod gcp_removal_late_asset;
+mod gcp_roots_launch;
 mod gcp_secrets;
 mod gcp_secrets_reach;
 mod gcp_serve;
