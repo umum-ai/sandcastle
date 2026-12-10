@@ -112,23 +112,24 @@ product. Each is in force until what ends it, and its line goes then.
 57. Long-lived roots on Google Cloud: an identity and a job of their own, the flow without the tick, a dead run's `gcs` lock released — the loops passed (1,450 tests), merged with QA unfinished, #117. Its gaps closed by 58.
 58. All the release needs but its tag (the pipeline and its rehearsal on GitHub, the recorded data of 0.1.0, `create-app`, the adopter's guides), a failed apply planned again by `unlock-root`, the Google Cloud roots seen live to the merge — passed in QA run 1 (18/18), #118.
 59. The release `v0.1.0` published and checked, GitHub's `ci` on its own budget of 900 s, a link password on Google Cloud, the version raised to 0.1.1, the owner's end-to-end set written — the loops passed (1,529 tests); the stand could not start, so no end-to-end test has run, #119.
+60. The gate's test of overlapping passes judged by its outcome, a stand's image kept when only tests change, a migration job changed around its start counted as no migration, linked files on the fake GitHub — the loops passed (1,546 tests); the end-to-end set ran twice on a stand and is not green (what is left: 61), #120.
 
 ## What still holds
 
 The process:
 
-- Only `root`. The gate is `./scripts/ci.sh` (1,529 tests, budget 300 s); GitHub's `ci` runs the same on a budget of 900 s and is no gate ([rules](system/rules.md)).
+- Only `root`. The gate is `./scripts/ci.sh` (1,546 tests, budget 300 s); GitHub's `ci` runs the same on a budget of 900 s and is no gate ([rules](system/rules.md)).
 - Clippy's automatic fixes show only in the gate, as a new commit: a release is rehearsed after a green gate, never before it (59 paid a second cold run on GitHub and a second rehearsal).
-- GitHub's `ci` was red once on 59's last commit (run 48575914783) and green on the same commit elsewhere: a test of overlapping passes counts the merge commits made, where the product promises one that counts. Repaired in 60.
+- The gate stops at the length check before lint and tests: a file over 500 lines hides their findings for a round (60).
 - Sessions ran out of context on 54 and 56–58: one item of the plan a round, split by subject. 57's `ci` stopped twice at lint before any test ran. A `stack-up` that fails (not exit 75) goes to a short loop of the root first: a gate test running the script as the stand does, then the fix.
 - A milestone's epic may stop short of its task (53, 54): a task lists the whole of what it asks, so that what is left out is named.
 - A milestone that changes what every create goes through makes every test and stand walk that creates a staging meet it: plan that churn.
 - `docs/system/overview.md` is in every prompt: keep it short. Stand fixtures differ by a file, not a copied tree.
-- The agents' choices of 20–59 (the "Needs the owner" lists of their issues) are described in the system documents and stand until the owner corrects them; those up to 20 the owner accepted as agents' choices. The owner has said nothing of those of 53–59 yet.
+- The agents' choices of 20–60 (the "Needs the owner" lists of their issues) are described in the system documents and stand until the owner corrects them; those up to 20 the owner accepted as agents' choices. The owner has said nothing of those of 53–60 yet.
 
 The stands:
 
-- `fixmate-r0` (decisions 4 and 18): nothing of the stand left after 60's first; spend $4.03 of the $10 after 60's first stand (2026-12-10), an estimate that may undercount (the billing export is unreadable to the account). The $10 is read as the program's whole spend there. The bucket `fixmate-r0-tfstate` is the owner's, never touched. A stand is never left running between milestones. A stand of 57's image or older goes by `gcp-down` before a new one (the fake GitHub's stored format changed).
+- `fixmate-r0` (decisions 4 and 18): nothing of the stand left after 60's second; spend $4.35 of the $10 after it (2026-12-10), an estimate that may undercount (the billing export is unreadable to the account). The $10 is read as the program's whole spend there. The bucket `fixmate-r0-tfstate` is the owner's, never touched. A stand is never left running between milestones. A stand of 57's image or older goes by `gcp-down` before a new one (the fake GitHub's stored format changed).
 - A stand's image needs a GitHub credential that pushes `stand/**`, or the image published; without it the stand stops for the owner (decision 24), as 59's did. On this host git's login for GitHub is `GITHUB_TOKEN` in the environment of what starts the stand; with it the push is accepted (tried without pushing, 2026-12-10, after the owner's restart of the server). The host is `aarch64`, Cloud Run runs `amd64`.
 - On a fresh stand the first staging waits for the approval of its stack and module code; QA approves with the approver's login the start prints. Published ports are reached as `host.docker.internal`.
 - What a Google Cloud stand's containers printed stays in the project's Cloud Logging after the stand is gone: the passes' lines (`sc-<key>-reconcile`) name what an end-to-end test only saw time out.
@@ -149,16 +150,21 @@ The product's known limits (those an operator meets are in [Operations](guide/op
 
 ## Ahead
 
-The owner stopped the program on 2026-12-10, after 59, and started it again the same day. Forecast then: two milestones, and one more only if the end-to-end set shows faults too many for 60 itself.
+The owner stopped the program on 2026-12-10, after 60 («stop»); nothing is built until they start it again. Forecast then: two milestones.
 
-60. The owner's end-to-end set ([the directions](#owners-directions), [the tests](e2e.md)), all twelve, run for the first time on a stand, the faults it shows repaired; before it the gate's one test that hung on timing, and a stand's image that a change of tests alone builds anew.
-61. The release `v0.1.1` (decision 26): the install guide repaired since `v0.1.0`, the skill's links that open only with it, and what 60 repaired.
+61. The owner's end-to-end set ([the directions](#owners-directions), [the tests](e2e.md)), all twelve, green in one run on a stand. On 60's second stand nine passed, `gcp_roots_to_merge` and the three contract points among them; red were:
+    - `local_comment_cli_rest`: the test waits for an edit of the reply that only a pass makes, and runs none; `reply()` in `examples/e2e/comment.rs` has to run `stand.pass()` between its reads, as `Pull::until` in `roots.rs` does.
+    - `gcp_killed_apply_recovers`: no execution was cancelled in 25 minutes, and the staging was left `failed`; it passed on 60's first stand. The cause is not known: the passes' lines in Cloud Logging (`sc-47ca9072-reconcile`, 2026-12-10, 19:53 to 20:19 UTC) are where to look first.
+    - `gcp_release_installs`: the install, the link password and the removal passed; the test's inventory afterwards met Google's quota of reads a minute (429) and did not ask again, as the contract suite does.
+    - Smaller, in the same tests: the wait for a plan in `roots.rs` ends at once when the reply says the pull request cannot be merged; `contract_stale_etag` does not yet check that a job's run keeps its `uid` and `generation`, that a changed template moves `generation`, that a job made anew has another `uid`, nor note whether labels changed and put back move it.
+62. The release `v0.1.1` (decision 26), once 61's set is green: the install guide repaired since `v0.1.0`, the skill's links that open only with it, and what 60 and 61 repaired.
 
 Open, asked and unanswered; the assumption stands until the owner says otherwise:
 
-- 61: whether `v0.1.1` is released within this program (asked with 60; assumed yes, since the guide in 0.1.0's archive has wrong checksum instructions).
+- 62: whether `v0.1.1` is released within this program (asked with 60; assumed yes, since the guide in 0.1.0's archive has wrong checksum instructions).
 - Whether REST, the CLI, the config's keys and the variables of `bootstrap/gcp` are a contract from one release to the next (asked with 59; assumed not: the next release reads the last one's records and destroys its stagings, no more).
 - Whether a changed or removed link password on Google Cloud has to reach the service by `tofu apply` alone (asked with 59; assumed not: the guide gives the operator's steps).
 - Whether the deployer may go on reading a roots execution's GitHub read token (asked with 57; assumed yes, as it reads converge's).
 - Whether a direct push to a root's base turns the commit red too (asked with 56; assumed not).
 - Whether a root on Google Cloud gets credentials of providers other than Google (asked with 57; assumed not: a root run has its Google identity alone).
+- Whether the roots' status over REST and the CLI names the cause when a pull request cannot be merged onto its base (from 60; assumed not: it reads `waiting_for_plan`, and the pull request's reply alone says why).
