@@ -149,16 +149,19 @@ async fn run(
     if pause == Some(Pause::Before) {
         google.run.hold().await;
     }
-    if let Some(Pause::Lost { created, then }) = pause {
-        let unavailable = (then > 0).then_some((StatusCode::SERVICE_UNAVAILABLE, then));
-        google.run.state.lock().unwrap().fail = unavailable;
-        if !created {
-            broken();
-        }
-    }
     let container = request.overrides.container_overrides.into_iter().next();
     let container = container.unwrap_or_default();
     let env = container.env.into_iter().map(|v| (v.name, v.value));
+    if let Some(Pause::Lost { created, then }) = pause {
+        let unavailable = (then > 0).then_some((StatusCode::SERVICE_UNAVAILABLE, then));
+        let mut state = google.run.state.lock().unwrap();
+        state.fail = unavailable;
+        if !created {
+            state.lost = Some((job, container.args, env.collect()));
+            drop(state);
+            broken();
+        }
+    }
     let (ran, mut metadata) = {
         let mut state = google.run.state.lock().unwrap();
         let ran = state.create(&job, container.args, env.collect());

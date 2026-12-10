@@ -20,6 +20,9 @@ pub(super) struct Inner {
     pub pause: Option<(Pause, Option<String>)>,
     /// The answer of the next requests, and how many of them.
     pub fail: Option<(StatusCode, u32)>,
+    /// The last run request lost before its execution was created: its job,
+    /// arguments and environment.
+    pub lost: Option<(String, Vec<String>, BTreeMap<String, String>)>,
     pub page: Option<usize>,
     /// A job made anew right after a `GET` of it answers.
     pub replace: Option<String>,

@@ -292,6 +292,18 @@ impl Runs {
         self.paused.send_replace(0);
     }
 
+    /// Creates the execution of the last run request lost with none created
+    /// ([`Pause::Lost`]): Cloud Run took it late. The hook is not called.
+    ///
+    /// # Panics
+    ///
+    /// When no such request was lost, or the lock is poisoned.
+    pub fn land(&self) -> Ran {
+        let mut state = self.state.lock().unwrap();
+        let (job, args, env) = state.lost.take().expect("a run request lost");
+        state.create(&job, args, env)
+    }
+
     /// Returns once a run request is held at the pause of the last
     /// [`Runs::pause_runs`].
     pub async fn paused(&self) {

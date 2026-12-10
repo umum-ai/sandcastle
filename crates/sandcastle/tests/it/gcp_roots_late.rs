@@ -5,10 +5,13 @@
 //! its lease, and one that holds it and renews it goes on, whatever Cloud
 //! Run reports.
 
-use sandcastle_core::ops::LEASE_RENEW;
-use sandcastle_gcp::double::run::Ran;
+use sandcastle_core::ops::{LEASE_LIVENESS, LEASE_RENEW};
+use sandcastle_gcp::double::run::{Pause, Ran};
 
-use crate::gcp_world::roots_kinds::{Due, Kind};
+use crate::gcp_world::{
+    roots::ROOTS_JOB,
+    roots_kinds::{Due, Kind},
+};
 
 /// Runs the late container of `ran`: it takes nothing, runs no tool and
 /// writes nothing.
@@ -51,6 +54,28 @@ async fn gcp_roots_late_container_of_a_start_replaced_or_ended_runs_nothing() {
             assert_eq!(due.states().await, due.done());
             fenced(&due, &ran).await;
         }
+    }
+}
+
+/// An execution Cloud Run makes late, of a request lost whose start a pass
+/// replaced or ended after the grace: alive itself, it is fenced by its
+/// launch key alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gcp_roots_late_execution_of_a_start_given_up_runs_nothing() {
+    for kind in Kind::ALL {
+        let due = Due::new(kind).await;
+        let run = &due.roots.stand.google.run;
+        let lost = Pause::Lost {
+            created: false,
+            then: 0,
+        };
+        run.pause_runs_of(ROOTS_JOB, lost);
+        due.roots.pass().await;
+        due.roots.stand.clock.advance(LEASE_LIVENESS);
+        due.roots.pass().await;
+        let late = run.land();
+        assert!(run.running(&late.name));
+        fenced(&due, &late).await;
     }
 }
 
