@@ -1,0 +1,10 @@
+$ approver-cli approve 7e16ebbd0d59aba9
+id: 7e16ebbd0d59aba9
+basis: demo/platform#2
+head: 4f94bb9740b5c3d355c89b5d234887b18e8c06e0
+base: main
+base_sha: 01f954c668966f3dae45d919a71af042a1cae1a2
+roots:
+- network
+- app
+by: demo-approver

@@ -1,0 +1,56 @@
+$ approver-cli drift-plan 2026-12-10.3 network
+run: 2026-12-10.3
+root: network
+repo: demo/platform
+commit: 01f954c668966f3dae45d919a71af042a1cae1a2
+at: 2026-12-10T04:33:42.645631503Z
+state: drifted
+output: |2
+
+  Initializing the backend...
+
+  Successfully configured the backend "gcs"! OpenTofu will automatically
+  use this backend unless the backend configuration changes.
+
+  Initializing provider plugins...
+  - terraform.io/builtin/terraform is built in to OpenTofu
+
+  OpenTofu has been successfully initialized!
+  terraform_data.network: Refreshing state... [id=568a8393-9ef8-649f-ef8c-544d20c7b403]
+
+  OpenTofu used the selected providers to generate the following execution
+  plan. Resource actions are indicated with the following symbols:
+    + create
+  -/+ destroy and then create replacement
+   <= read (data resources)
+
+  OpenTofu will perform the following actions:
+
+    # data.terraform_remote_state.wait will be read during apply
+    # (config refers to values not yet known)
+   <= data "terraform_remote_state" "wait" {
+        + backend = "http"
+        + config  = {
+            + address = (known after apply)
+          }
+        + outputs = (known after apply)
+      }
+
+    # terraform_data.network must be replaced
+  -/+ resource "terraform_data" "network" {
+        ~ id               = "568a8393-9ef8-649f-ef8c-544d20c7b403" -> (known after apply)
+        ~ input            = "the network of 027537ca, changed by hand outside Sandcastle" -> "the network of 027537ca"
+        ~ output           = "the network of 027537ca, changed by hand outside Sandcastle" -> (known after apply)
+        ~ triggers_replace = "the network of 027537ca, changed by hand outside Sandcastle" -> "the network of 027537ca"
+      }
+
+    # terraform_data.wait will be created
+    + resource "terraform_data" "wait" {
+        + id               = (known after apply)
+        + triggers_replace = (known after apply)
+      }
+
+  Plan: 2 to add, 0 to change, 1 to destroy.
+
+  Changes to Outputs:
+    ~ network = "the network of 027537ca, changed by hand outside Sandcastle" -> (known after apply)

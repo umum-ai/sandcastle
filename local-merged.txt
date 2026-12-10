@@ -1,0 +1,41 @@
+$ approver-cli roots demo/platform#2
+basis: demo/platform#2
+head: 8793f598095adb8b678f65889f142dd72356db71
+base: main
+base_sha: 191db9b89ab3aec72b21094f7b6fd06f5cdb216c
+approval: 93c7905fad0360e3
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: applied
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: 0b61c3887618a52d
+  merge_commit: f4228154150f612ee3edf1600febf384b1daa88d
+- root: app
+  state: applied
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: 758b946fb3ac7a47
+  merge_commit: f4228154150f612ee3edf1600febf384b1daa88d
+sets:
+- id: 0b61c3887618a52d
+  state: void
+  roots:
+  - network
+- id: 758b946fb3ac7a47
+  state: applied
+  roots:
+  - app
+merge_commit: f4228154150f612ee3edf1600febf384b1daa88d
+merged: true
+github:
+  merged: true
+  base_tip: f4228154150f612ee3edf1600febf384b1daa88d

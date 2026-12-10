@@ -1,0 +1,52 @@
+$ approver-cli roots demo/platform#2
+basis: demo/platform#2
+head: 4f94bb9740b5c3d355c89b5d234887b18e8c06e0
+base: main
+base_sha: 01f954c668966f3dae45d919a71af042a1cae1a2
+approval: 7e16ebbd0d59aba9
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: failed
+  holder: demo/platform#2
+  holder_url: https://sc-92b52698-github-983353922399.europe-west1.run.app/demo/platform/pull/2
+  waits_for: null
+  waits_for_url: null
+  cause: |-
+    Initializing the backend...
+
+    Successfully configured the backend "gcs"! OpenTofu will automatically
+    use this backend unless the backend configuration changes.
+
+    Initializing provider plugins...
+    - terraform.io/builtin/terraform is built in to OpenTofu
+
+    OpenTofu has been successfully initialized!
+
+    Error: Saved plan is stale
+
+    The given plan file can no longer be applied because the state was changed by
+    another operation after the plan was created.
+    tofu apply failed
+  set: d61c73f127e553dd
+  merge_commit: d2897d79058d4e7423567c4119c3fb6e5d8c0927
+- root: app
+  state: waiting_for_upstream
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: null
+  merge_commit: null
+sets:
+- id: d61c73f127e553dd
+  state: applied
+  roots:
+  - network
+merge_commit: d2897d79058d4e7423567c4119c3fb6e5d8c0927
+merged: false
+github:
+  merged: false
+  base_tip: 01f954c668966f3dae45d919a71af042a1cae1a2
