@@ -163,7 +163,11 @@ impl<'a> Pull<'a> {
 
     /// Its roots' status once `met` finds in it what is awaited; a pass runs
     /// between two reads.
-    async fn until<T>(&self, what: &str, met: impl Fn(&Value) -> Option<T>) -> anyhow::Result<T> {
+    async fn until<T: Send>(
+        &self,
+        what: &str,
+        met: impl Fn(&Value) -> Option<T> + Send + Sync,
+    ) -> anyhow::Result<T> {
         let met = &met;
         until(
             what,

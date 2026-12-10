@@ -33,7 +33,7 @@ pub fn root() -> PathBuf {
 
 /// Runs `command`, for `limit` at most.
 pub async fn run(limit: Duration, command: &mut Command) -> anyhow::Result<Ran> {
-    let name = format!("{:?}", command.as_std().get_program());
+    let name = command.as_std().get_program().display().to_string();
     let out = tokio::time::timeout(limit, command.output())
         .await
         .with_context(|| format!("{name} did not end in {}s", limit.as_secs()))?

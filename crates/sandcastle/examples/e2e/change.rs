@@ -54,13 +54,13 @@ async fn scenario(stand: &Stand, text: &str) -> anyhow::Result<()> {
         "expected {REPO} among what waits, got {changed}"
     );
     let events = events(stand, NAME, seq).await?;
-    let ran = |e: &&serde_json::Value| {
+    let ran = |e: &serde_json::Value| {
         ["build", "apply", "migrate", "probe"]
             .iter()
             .any(|s| e["step"] == *s)
     };
     ensure!(
-        events.iter().find(ran).is_none() && block["builds"] == json!({}),
+        !events.iter().any(ran) && block["builds"] == json!({}),
         "expected nothing run before the approval, got {events:?}"
     );
     step("it waits for approval, and nothing was built or applied");

@@ -95,7 +95,7 @@ pub fn step(text: &str) {
 
 /// The end of a test whose cleanup ran whatever it gave: its own failure
 /// first, the cleanup's beside it.
-pub fn both(ran: anyhow::Result<()>, cleaned: anyhow::Result<()>) -> anyhow::Result<()> {
+fn both(ran: anyhow::Result<()>, cleaned: anyhow::Result<()>) -> anyhow::Result<()> {
     match (ran, cleaned) {
         (Err(ran), Err(cleaned)) => {
             step(&format!("the cleanup failed too: {cleaned:#}"));

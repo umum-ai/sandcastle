@@ -15,7 +15,7 @@ use super::{
 
 /// The longest a staging may take to the next end of its run: an image built
 /// from nothing, an apply, a migration and the probes.
-fn limit(stand: &Stand) -> Duration {
+const fn limit(stand: &Stand) -> Duration {
     Duration::from_mins(if stand.gcp { 20 } else { 6 })
 }
 

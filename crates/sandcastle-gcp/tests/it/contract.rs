@@ -32,7 +32,7 @@ type Tags = Arc<Mutex<Vec<&'static str>>>;
 
 async fn tags(tags: Tags) -> String {
     async fn list(State(tags): State<Tags>, Path(kind): Path<String>) -> Json<Value> {
-        let tags = tags.lock().unwrap();
+        let tags = tags.lock().unwrap().clone();
         let named = tags.iter().filter_map(|t| t.split_once(' '));
         let of_kind: Vec<_> = named
             .filter(|(name, _)| name.starts_with(&kind))
