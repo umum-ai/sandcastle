@@ -193,7 +193,7 @@ the stack, `<prefix>-<staging>-hello-migrate`, of hello's image running
 `sh /migrate.sh`, labelled as the services, as the runtime identity, no
 deletion protection, no retry; the output's `migrate` names it, and each
 apply runs it once before the probes, its lines read from Cloud Logging
-through the instance's log view ([gcp](../docs/gcp.md#migrations)).
+through the instance's log view ([migrations](../docs/gcp-migrations.md)).
 Its branch `two-installations` holds the same config reading
 `demo-second/hello` too, the repository of the fake App's second
 installation (a variant of `demo/hello`, `demo/repos/demo-second/hello/.variant`):

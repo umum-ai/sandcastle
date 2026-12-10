@@ -38,6 +38,7 @@ an adopter to the documents written for adopters.
 | `docs/release.md` | you rehearse or make a release, raise the version after one, or a change touches the release workflow, the image's recipe or the archive of the documents |
 | `docs/gcp.md` | a change touches the Google Cloud adapter, its credentials, identities or settings, or `bootstrap/gcp` |
 | `docs/gcp-passes.md` | a change touches who runs the reconciler on Google Cloud: `serve` without a loop, the tick, the passes launched at once by a request or a run's end, the passes of one execution |
+| `docs/gcp-migrations.md` | a change touches the migrations on Google Cloud: the checks of a job before and after its start, the wait for its executions, its output, what those checks do not hold |
 | `docs/gcp-tests.md` | a change touches how the Google Cloud adapter is tested: its doubles of Google's APIs, the contract suite against a real project |
 | `docs/gcp-secrets.md` | a change touches the adopter's secrets on Google Cloud: Secret Manager as the `Secrets`, what reach reads and what no pass reads, the bootstrap's `env_secrets` and `build_secrets`, the builds' fetch steps and the builder's minted token, and the bootstrap's `read_state` grants |
 | `docs/gcp-recovery.md` | a change touches how a pass recovers a dead execution on Google Cloud: when it counts dead, how a late container is fenced, the labelled services outside the state and their recovery |

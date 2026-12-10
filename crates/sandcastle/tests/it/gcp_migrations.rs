@@ -1,4 +1,4 @@
-//! Migrations on `gcp` settings (`docs/gcp.md`): the stack declares hello's
+//! Migrations on `gcp` settings (`docs/gcp-migrations.md`): the stack declares hello's
 //! migration as a Cloud Run job, given by its short name in `migrate`; a run
 //! of it is an execution of that job, after the apply and before the probes,
 //! its result the execution's (not its first task's), its output read from

@@ -3,7 +3,8 @@
 The `gcp` adapter (PRD §8, its GCP column) and `bootstrap/gcp`, the module
 that makes an instance in a Google Cloud project. The stand that runs one in a
 project is [demo/gcp.md](../demo/gcp.md); the adopter's secrets are [gcp
-secrets](gcp-secrets.md), the long-lived roots [gcp roots](gcp-roots.md).
+secrets](gcp-secrets.md), the migrations [gcp migrations](gcp-migrations.md),
+the long-lived roots [gcp roots](gcp-roots.md).
 
 ## What is built, what is not
 
@@ -18,8 +19,8 @@ builds its image on Cloud Build (`Builder`, `build.rs`), applies the stack
 with `tofu` on the `gcs` backend (`sandcastle-iac`'s `gcs.rs`) under
 Sandcastle's lock on the state bucket (`StateBackend`, `state.rs`), runs the
 stack's migrations as executions of its Cloud Run jobs (`Jobs`, `jobs.rs`,
-[below](#migrations)), and lists the labelled Cloud Run services and jobs
-outside the state (`Remnants`, `remnants.rs`,
+[migrations](gcp-migrations.md)), and lists the labelled Cloud Run services
+and jobs outside the state (`Remnants`, `remnants.rs`,
 [recovery](gcp-recovery.md#remnants)). The images the builds push are listed,
 untagged and deleted on Artifact Registry (`Images`, `images.rs`,
 [below](#removing-an-image)) by the remover, an execution a pass launches
@@ -239,76 +240,6 @@ its bytes: it deletes a destroyed incarnation's asset versions with its
 images and owes their digests, and the next reconciler pass's reclamation
 finds nothing eligible on Artifact Registry (`eligible` answers nothing,
 asking nothing of it) and retires that batch.
-
-## Migrations
-
-A migration is an execution of the Cloud Run job the stack declares under
-`migrate`, by its short name, resolved in the instance's project and region
-(`projects/<project>/locations/<region>/jobs/<job>`), after the apply and
-before the probes (`CloudRunJobs`, `jobs.rs`, Cloud Run Admin API v2, as
-the converge identity). For each job, in the declared order:
-
-- `jobs.get`: a job not labelled both `sandcastle=<name>` and
-  `sandcastle-instance=<instance>` is refused naming it, nothing run (a stack
-  cannot have Sandcastle run another staging's or instance's job; one that
-  becomes another's in the moment of its start is below);
-- `executions.list`, every page: each execution with no `completionTime`,
-  whichever start or seq launched it, is awaited to its end first, so two
-  never run at once ([recovery](gcp-recovery.md#mid-migration));
-- `jobs.get` again, right before the start: a job whose labels, `uid` or
-  `generation` are no longer those of the first read is refused naming it,
-  nothing run. The labels are compared themselves, as no document says that a
-  change of them moves the `generation`; what a run leaves on the job (its
-  latest execution, its `etag`) is no change;
-- `jobs.run`, with no `etag`: Cloud Run ignores one and runs the job as it is
-  at that moment ([`contract_stale_etag`](gcp-tests.md#the-contract-tests));
-- `jobs.get` once more, right after the start was accepted. A job found
-  changed, gone or not to be read leaves the execution unconfirmed: it may have
-  run another staging's job. It is awaited to its end as any other, never
-  cancelled, and only then the migration fails with Sandcastle's own message,
-  which names the job and says why. Cloud Logging is not asked for its
-  output, since the log view holds every job of the project;
-- the execution is read every second on the clock until its
-  `completionTime`, never until its first finished task (a job may have
-  several). A read that fails is asked again: the staging's lease is not given
-  up while a migration may still run. An execution Cloud Run no longer knows
-  (`404`) is awaited no more, and the migration fails at once, saying it is
-  gone. Cancelled as a whole (its `Completed` condition's
-  `executionReason: CANCELLED`) it "was cancelled", whatever its tasks did;
-  else its counts: a failed task's last attempt's `exitCode` (`tasks.list`)
-  where Google reports one ("exited with code N"), else "failed with no
-  exit code", cancelled tasks "was cancelled", or succeeded;
-- its output is read from Cloud Logging, `entries:list` naming the
-  instance's log view `<instance>-jobs` of the `_Default` bucket in
-  `resourceNames` ([the identities](#the-identities)), filtered on
-  `resource.type="cloud_run_job"`, the job's name and the execution's
-  (`labels."run.googleapis.com/execution_name"`), every page followed (a
-  page may be empty and name a next one); an entry is its `textPayload`, or
-  its `jsonPayload` as a line of JSON. A succeeded execution is read once; a
-  failed or cancelled one again every 5 s until two reads 30 s apart give
-  the same entries, at most 2 minutes after its `completionTime` (not after
-  its end was seen), on the clock, the last wait cut short to end there.
-
-Sandcastle keeps that output as the step's full output (`logs/<name>/<seq>/<id>`,
-the link of the result block and of the `migrate` event, as on the local
-adapter); its last line names the execution's `logUri`, where lines that
-arrived after the read are found (Google project access needed). A
-failing migration ends the seq `failed` at `migrate` with its message, the
-excerpt and that link, the same over MCP, REST and the CLI. The job is the
-stack's: a destroy removes it with the IaC destroy, and no pass sweeps
-Cloud Run jobs ([removal](removal.md)).
-
-Two things the read after the start does not hold:
-
-- A change undone before that read is not seen when it moved neither `uid` nor
-  `generation`, such as labels changed and put back: the run counts as the
-  migration, and its output is shown.
-- The failure holds once the converge has recorded it. One killed before that
-  (at the start, during the wait, right before its record) leaves what it saw
-  unrecorded: the next start awaits the execution, checks the job and runs it
-  anew, and the seq may reach `ready` by that checked run.
-
-The acceptance tests `gcp_migrations` hold each refusal and failure.
 
 ## The Store's and the buckets' keys
 

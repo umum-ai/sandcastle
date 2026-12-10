@@ -58,7 +58,7 @@ changes, and Cloud Run may start a cancelled execution's container late (as
 49's walk saw of converge's), which would then run beside the new one. Two
 executions of one job never run at once, and the seq reaches `ready` with no
 manual action. A dead start that had found the job changed right after its
-start ([migrations](gcp.md#migrations)) and died before it recorded that
+start ([migrations](gcp-migrations.md)) and died before it recorded that
 failure is recovered the same: nothing tells the next start of it, which
 awaits the execution, checks the job as it is now and, unless it refuses it,
 runs it anew and may reach `ready`. The boundary: an execution of the job that
