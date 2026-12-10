@@ -5,11 +5,11 @@
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
-use reqwest::{Client, Method};
+use reqwest::{Client, Method, header::WWW_AUTHENTICATE};
 use serde_json::{Value, json};
 
 use super::{
-    github::{Answer, GitHub, filled, told},
+    github::{Answer, GitHub, filled, sent, told},
     shell::{command, output, until},
 };
 
@@ -211,6 +211,24 @@ impl Stand {
             .await
             .context("a reconciler pass")?;
         Ok(())
+    }
+
+    /// The status of a link to full output and its `WWW-Authenticate` (empty:
+    /// none), asked with HTTP Basic's user name and password when `login`
+    /// gives them.
+    pub async fn link(
+        &self,
+        url: &str,
+        login: Option<(&str, &str)>,
+    ) -> anyhow::Result<(u16, String)> {
+        let mut request = self.http.get(url);
+        if let Some((user, password)) = login {
+            request = request.basic_auth(user, Some(password));
+        }
+        let answer = sent(request).await.with_context(|| format!("GET {url}"))?;
+        let challenge = answer.headers().get(WWW_AUTHENTICATE);
+        let challenge = challenge.map(|c| String::from_utf8_lossy(c.as_bytes()).into_owned());
+        Ok((answer.status().as_u16(), challenge.unwrap_or_default()))
     }
 
     /// The text a URL without a login answers with 200.

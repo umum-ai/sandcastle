@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
-use reqwest::{Client, Method, RequestBuilder};
+use reqwest::{Client, Method, RequestBuilder, Response};
 use serde_json::Value;
 
 /// An answer as it came.
@@ -104,18 +104,22 @@ pub fn filled(
         .body(body)
 }
 
-/// Sends `request`: its answer. What cannot connect is tried again twice; the
-/// error names no query, which may hold a credential.
+/// Sends `request`: its answer, read whole ([`sent`]).
 pub async fn told(request: RequestBuilder) -> anyhow::Result<Answer> {
+    let answer = sent(request).await?;
+    let status = answer.status().as_u16();
+    let text = answer.text().await.map_err(reqwest::Error::without_url)?;
+    Ok(Answer { status, text })
+}
+
+/// Sends `request`. What cannot connect is tried again twice; the error names
+/// no query, which may hold a credential.
+pub async fn sent(request: RequestBuilder) -> anyhow::Result<Response> {
     let mut tries = 0;
     loop {
         let again = request.try_clone().context("a request with a stream")?;
         match again.send().await {
-            Ok(answer) => {
-                let status = answer.status().as_u16();
-                let text = answer.text().await.map_err(reqwest::Error::without_url)?;
-                return Ok(Answer { status, text });
-            }
+            Ok(answer) => return Ok(answer),
             Err(e) if e.is_connect() && tries < 2 => {
                 tries += 1;
                 tokio::time::sleep(Duration::from_secs(2)).await;

@@ -11,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, bail, ensure};
+use sandcastle_core::pkce::random;
 use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, process::Command};
 
@@ -127,10 +128,11 @@ impl Install {
             bootstrap.join("github-app.auto.tfvars.json"),
             app.to_string(),
         )?;
+        let password = random();
         std::fs::write(
             bootstrap.join("instance.auto.tfvars"),
             format!(
-                "project = \"{}\"\nregion = \"{}\"\nprefix = \"{prefix}\"\ncontrol_repo = \"made-up/infra\"\ncontrol_path = \"sandcastle.yaml\"\napprovers = \"made-up\"\n",
+                "project = \"{}\"\nregion = \"{}\"\nprefix = \"{prefix}\"\ncontrol_repo = \"made-up/infra\"\ncontrol_path = \"sandcastle.yaml\"\napprovers = \"made-up\"\nlink_password = \"{password}\"\n",
                 self.project, self.region
             ),
         )?;
@@ -159,7 +161,7 @@ impl Install {
             "expected the health of {VERSION}, got {health}"
         );
         step(&format!("{url}/v1/health answers {health}"));
-        Ok(())
+        guarded(stand, &url, &password).await
     }
 
     /// Downloads the release with no login, checks and unpacks it: the path
@@ -301,4 +303,30 @@ impl Install {
             .await
             .context("the inventory of the project")
     }
+}
+
+/// A link to full output of the instance at `url` asks for `password` and
+/// takes it under any user name. The link names nothing: the password is asked
+/// for first.
+async fn guarded(stand: &Stand, url: &str, password: &str) -> anyhow::Result<()> {
+    let link = format!("{url}/logs/e2e-none/1/{}", "0".repeat(32));
+    for (given, login) in [
+        ("no password", None),
+        ("a wrong password", Some(("e2e", "not-it"))),
+    ] {
+        let (status, challenge) = stand.link(&link, login).await?;
+        ensure!(
+            status == 401 && challenge.starts_with("Basic "),
+            "{link} with {given}: expected 401 and a Basic challenge, got {status} {challenge:?}"
+        );
+    }
+    for user in ["e2e", "anyone"] {
+        let (status, challenge) = stand.link(&link, Some((user, password))).await?;
+        ensure!(
+            status == 404,
+            "{link} with the password, as {user}: expected 404, got {status} {challenge:?}"
+        );
+    }
+    step("a link to full output asks for the link password and takes it");
+    Ok(())
 }
