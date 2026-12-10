@@ -72,7 +72,8 @@ pub struct FakePlans {
     pub fails: Mutex<Vec<String>>,
     pub apply_fails: Mutex<Vec<String>>,
     /// The drift plans asked, each with the files of its directory; those
-    /// of a directory ending in a path of `drifted` show changes.
+    /// of a directory ending in a path of `drifted` show changes. The
+    /// output names the root, and is the same for the same changes.
     pub drifts: Mutex<Vec<Planned>>,
     pub drifted: Mutex<Vec<String>>,
     pub providers: Mutex<String>,
@@ -187,23 +188,21 @@ impl IacRunner for FakePlans {
             request: request.clone(),
             files: files(&request.dir),
         });
+        let root = request.dir.file_name().unwrap().display();
         let ends = |path: &String| request.dir.ends_with(path);
         if self.fails.lock().unwrap().iter().any(ends) {
             return Err(tool_failed(
                 &format!("{} plan failed", request.iac),
-                "Error: no credentials\n".into(),
+                format!("Drift plan of {root}: Error: no credentials\n"),
             ));
         }
         let value = self.drifted.lock().unwrap().iter().any(ends);
         let output = if value {
-            "Plan: 0 to add, 1 to change, 0 to destroy.\n"
+            format!("Drift plan of {root}: 0 to add, 1 to change, 0 to destroy.\n")
         } else {
-            "No changes.\n"
+            format!("Drift plan of {root}: No changes.\n")
         };
-        Ok(Logged {
-            value,
-            output: output.into(),
-        })
+        Ok(Logged { value, output })
     }
 
     async fn apply_plan(&self, request: &PlanRequest) -> anyhow::Result<Logged<()>> {

@@ -30,8 +30,10 @@ fn links(body: &str) -> Vec<String> {
         .collect()
 }
 
-/// The output behind each of `links` is that of the run and root it names.
-async fn opens(f: &Flow, links: &[String]) {
+/// The text behind each of `links`, which is that of the run and root it
+/// names: the double's plans name their root.
+async fn opens(f: &Flow, links: &[String]) -> Vec<String> {
+    let mut texts = Vec::new();
     for link in links {
         let (code, output) = rest(f, "GET", Some(AGENT), link).await;
         assert_eq!(code, 200, "{link}: {output}");
@@ -39,9 +41,11 @@ async fn opens(f: &Flow, links: &[String]) {
         let named = format!("/{}/{}", run.as_str().unwrap(), root.as_str().unwrap());
         assert_eq!(&named, link);
         let text = output["output"].as_str().unwrap();
-        let found = text.contains("1 to change") || text.contains("no credentials");
-        assert!(found, "{output}");
+        let of_root = format!("plan of {}: ", root.as_str().unwrap());
+        assert!(text.contains(&of_root), "{output}");
+        texts.push(text.to_owned());
     }
+    texts
 }
 
 #[tokio::test]
@@ -61,12 +65,13 @@ async fn a_drift_asked_for_shows_and_its_links_stay() {
     let mut read = links(&body);
     read.sort();
     assert_eq!(read, [format!("/{first}/dns"), format!("/{first}/network")]);
-    opens(&f, &read).await;
+    let texts = opens(&f, &read).await;
+    assert!(texts.iter().all(|t| t.contains("1 to change")), "{texts:?}");
 
     // the same found again: the first run's links, and they open
     plan(&f).await;
     assert_eq!(issue(&f).await.unwrap().1, body);
-    opens(&f, &read).await;
+    assert_eq!(opens(&f, &read).await, texts);
 
     // network's entry replaced and dns's cleared: the links read open still
     set(|p| &p.drifted, &[]);
@@ -76,9 +81,10 @@ async fn a_drift_asked_for_shows_and_its_links_stay() {
     assert!(body.contains("`dns`: clear since"), "{body}");
     let now = links(&body);
     assert_eq!(now, [format!("/{third}/network")]);
-    opens(&f, &now).await;
+    let failed = opens(&f, &now).await;
+    assert!(failed[0].contains("no credentials"), "{failed:?}");
     plan(&f).await;
-    opens(&f, &read).await;
+    assert_eq!(opens(&f, &read).await, texts);
 }
 
 /// A drift run killed is told of as soon as it is dead; the edit GitHub
