@@ -186,10 +186,12 @@ fn the_runner_refuses_a_member_without_the_workspace_lints_before_any_check() {
     )
     .unwrap();
     // what `cargo metadata --no-deps` answers for this workspace, in the part the runner reads
+    let [contract, e2e] = suites(&good);
     let metadata = serde_json::json!({"packages": [
         {"name": "good", "manifest_path": good},
         {"name": "bad", "manifest_path": bad},
-        suite(&good),
+        contract,
+        e2e,
     ]});
     fs::write(root.join("metadata.json"), metadata.to_string()).unwrap();
     fs::write(root.join("tracked"), "").unwrap();
@@ -232,12 +234,16 @@ fn the_runner_refuses_a_member_without_the_workspace_lints_before_any_check() {
     );
 }
 
-/// The members query's entry of the `gcp` adapter with its contract suite as the gate wants it
-/// (an example the tests do not run), its manifest `manifest`: the runner's contract check passes.
-fn suite(manifest: &Path) -> serde_json::Value {
-    serde_json::json!({"name": "sandcastle-gcp", "manifest_path": manifest, "targets": [
-        {"kind": ["example"], "name": "contract", "test": false, "src_path": "/w/examples/contract/main.rs"},
-    ]})
+/// The members query's entries of the packages with a suite the gate never runs, each suite as the
+/// gate wants it (an example the tests do not run), their manifest `manifest`: the runner's check
+/// of the suites passes.
+fn suites(manifest: &Path) -> [serde_json::Value; 2] {
+    [("sandcastle-gcp", "contract"), ("sandcastle", "e2e")].map(|(package, suite)| {
+        let path = format!("/w/examples/{suite}/main.rs");
+        serde_json::json!({"name": package, "manifest_path": manifest, "targets": [
+            {"kind": ["example"], "name": suite, "test": false, "src_path": path},
+        ]})
+    })
 }
 
 /// Writes `n` lines to `path` under `root`, its directories created.
@@ -263,7 +269,7 @@ fn xtask_ci(root: &Path, tracked: &[&str], cargo: &str) -> (Output, String) {
         fs::write(&manifest, package).unwrap();
         packages.push(serde_json::json!({"name": name, "manifest_path": manifest}));
     }
-    packages.push(suite(&root.join("a/Cargo.toml")));
+    packages.extend(suites(&root.join("a/Cargo.toml")));
     let metadata = serde_json::json!({ "packages": packages });
     fs::write(root.join("metadata.json"), metadata.to_string()).unwrap();
     let listed: String = tracked.iter().flat_map(|p| [*p, "\0"]).collect();
