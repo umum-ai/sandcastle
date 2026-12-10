@@ -1,3 +1,5 @@
 /target
 .terraform/
 /.stand/
+# sandcastle create-app writes the GitHub App's secrets here
+*.auto.tfvars.json
