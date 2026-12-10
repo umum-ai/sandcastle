@@ -29,6 +29,7 @@ mod approvals;
 mod basis;
 mod commands;
 mod configs;
+mod create_app;
 mod guards;
 mod length;
 mod login;

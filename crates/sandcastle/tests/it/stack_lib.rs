@@ -10,6 +10,7 @@ mod approval;
 mod comments;
 mod config;
 mod control;
+pub mod create_app;
 mod docker_context;
 mod gate;
 mod gcp;
