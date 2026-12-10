@@ -38,6 +38,9 @@ stagings.
   commit SHA; the build index `builds/` maps it, within one incarnation, to
   what was built, and a **claim** reserves it while one execution builds
   ([builds](../builds.md#build-keys)).
+- **backend lock**: the lock `tofu` or `terraform` itself takes on a root's
+  state, in the backend the root's code declares (`gcs`: an object beside the
+  state); no **root lock**, which is Sandcastle's own (PRD §14).
 - **basis**: an issue or pull request, `owner/repo#N`, that a command names
   ([github](../github.md)).
 - **bootstrap module**: an adapter's OpenTofu module that creates an
@@ -135,6 +138,8 @@ stagings.
   ([roots](../roots.md), PRD §14).
 - **root approval**: an approver's approval of a PR's selected roots, its id
   bound to the PR's head and base (PRD §14).
+- **roots identity**: on Google Cloud, the service account that root runs and
+  the runs of drift plans run as, apart from the stagings' deployer (PRD §11.3).
 - **seq**: the number of an admitted command of a staging; the latest admitted
   one wins and older ones end **superseded**.
 - **service module**: the directory `module: <path>` of a service, a component

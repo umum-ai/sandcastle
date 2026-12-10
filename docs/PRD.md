@@ -697,9 +697,10 @@ with authentication (roadmap milestone 7).
 | Identity | Can | Cannot |
 |---|---|---|
 | service | start executions, read the App key, write the app-only area and records | touch staging resources |
-| deployer (executor) | everything the stack needs in the project, staging state and bundles, submit builds, act as builder and runtime, read listed secrets; mint the builder's access tokens (`generateAccessToken` on the builder alone) and add and destroy the versions of the instance's token secret, which carry them to a build | write the trust area (IAM condition), read the App key; no workload-identity bindings, so no workflow can impersonate it |
+| deployer (executor) | everything the stack needs in the project, staging state and bundles, submit builds, act as builder and runtime, read listed secrets; mint the builder's access tokens (`generateAccessToken` on the builder alone) and add and destroy the versions of the instance's token secret, which carry them to a build | write the trust area (IAM condition), read the App key; write the roots' records or saved plans, reach the roots' states, run as the roots identity; no workload-identity bindings, so no workflow can impersonate it |
 | builder | read uploaded sources, push artifacts and cache, read package registries; read its builds' secrets (the listed build secrets and the token secret's versions) | anything else |
 | runtime | what the application needs; runs migrations | deploy |
+| roots | run the plans, applies and drift plans of long-lived roots (§14): read and write the roots' states the adopter lists, their backend locks included, and its runs' own records; what the adopter grants it for the resources the roots manage | read the App key or another instance secret but the settings; write the trust area or the config's records; give or change a root approval or a root lock; reach the stagings' states |
 
 The deployer is deliberately powerful; that is why it is a separate identity that
 runs only approved code.
@@ -935,7 +936,11 @@ content is not fetched), and the stack contract (§9.1).
   pinned drift issue; a daily plan of every root reports drift there ([root
   drift](root-drift.md)). Root locks are never released
   automatically: only the holding PR's recorded merge or an approver's
-  `unlock` of the root releases one.
+  `unlock` of the root releases one. The lock a root's own backend keeps is
+  another: Sandcastle releases it only in a `gcs` backend, at the generation
+  read, and only when it is shown to be that of its own dead run (an
+  interrupted apply's after the approver's `unlock`); anyone else's is never
+  touched.
 
 ## 15. Documentation and skills
 
