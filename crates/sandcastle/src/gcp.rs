@@ -11,7 +11,8 @@
 //! only with the token it was given, never as the App; `remove`
 //! ([`remove()`]) is another, the remover a pass launches when a removal is
 //! owed (a pass here only judges: the service identity may not remove
-//! images). [`import()`] is a human's: it imports a service outside a
+//! images). [`root_run()`] and [`drift_run()`] are the executions of the
+//! roots job. [`import()`] is a human's: it imports a service outside a
 //! staging's state from the staging's recorded bundle. Images and asset
 //! bundles are on Artifact Registry; migrations are executions of the
 //! stack's Cloud Run jobs, their output read from Cloud Logging.
@@ -55,11 +56,13 @@ mod converge;
 mod import;
 mod liveness;
 mod remove;
+mod root_run;
 
 pub use converge::{Execution, converge};
 pub use import::import;
 pub use liveness::awake;
 pub use remove::remove;
+pub use root_run::{drift_run, root_run};
 
 /// Everything outside the product that the gcp adapter reaches.
 pub struct World {
@@ -73,11 +76,11 @@ pub struct World {
     pub fetch: Arc<dyn Fetch>,
     /// The `tofu` the image ships, if any.
     pub tofu: Option<PathBuf>,
-    /// `converge`'s scratch space: its sources, `IaC` binaries and plugins.
+    /// An execution's scratch space: its sources, `IaC` binaries and plugins.
     pub work: PathBuf,
     /// The `--settings` path of the converge job's container.
     pub settings_path: String,
-    /// Where `converge` and `remove` stop (fault injection, the tests').
+    /// Where an execution stops (fault injection, the tests').
     pub faults: Faults,
 }
 
@@ -138,20 +141,23 @@ impl World {
         }
     }
 
-    /// The executions of the converge job of `gcp`, recorded in `store`;
-    /// `tokens` mints their GitHub access (none in `converge`).
+    /// The executions of the converge job and the roots job of `gcp`,
+    /// recorded in `store`; `tokens` mints the GitHub access of the first
+    /// (none in an execution).
     fn executor(
         &self,
         gcp: &GcpCloud,
         store: Arc<dyn Store>,
         tokens: Option<Arc<dyn sandcastle_core::providers::RepoTokens>>,
     ) -> CloudRun {
+        let job = |name: &str| {
+            let (project, region) = (&gcp.project, &gcp.region);
+            format!("projects/{project}/locations/{region}/jobs/{name}")
+        };
         CloudRun {
             base: self.apis.run.clone(),
-            job: format!(
-                "projects/{}/locations/{}/jobs/{}",
-                gcp.project, gcp.region, gcp.converge_job
-            ),
+            job: job(&gcp.converge_job),
+            roots_job: job(&gcp.roots_job),
             settings: self.settings_path.clone(),
             credentials: self.credentials.clone(),
             store,

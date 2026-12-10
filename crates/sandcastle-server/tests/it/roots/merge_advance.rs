@@ -123,7 +123,7 @@ pub async fn merged(w: &RootsWorld, n: u64, id: &str, calls: u64) -> String {
 
 #[tokio::test]
 async fn roots_base_advances_and_pr_reads_merged() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let plans = FakePlans::new();
     let (n, _, _) = applied_both(&mut w, &plans).await;
     let id = w.id(n);
@@ -147,7 +147,7 @@ async fn roots_base_advances_and_pr_reads_merged() {
 
 #[tokio::test]
 async fn roots_lost_merge_answer_is_recorded_merged() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let plans = FakePlans::new();
     let (n, _, _) = applied_both(&mut w, &plans).await;
     let id = w.id(n);
@@ -165,7 +165,7 @@ async fn roots_lost_merge_answer_is_recorded_merged() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn roots_merge_unrecorded_is_recorded_merged() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let plans = FakePlans::new();
     let (n, _, _) = applied_both(&mut w, &plans).await;
     let id = w.id(n);
@@ -184,7 +184,7 @@ async fn roots_merge_unrecorded_is_recorded_merged() {
 
 #[tokio::test]
 async fn roots_status_keeps_a_merge_after_the_base_advances() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let plans = FakePlans::new();
     let (n, _, _) = applied_both(&mut w, &plans).await;
     let id = w.id(n);

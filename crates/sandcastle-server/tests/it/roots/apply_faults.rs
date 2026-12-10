@@ -29,7 +29,7 @@ const ALL: Branch = Branch {
 
 #[tokio::test]
 async fn failed_apply_shows_failure() {
-    let mut w = RootsWorld::new(&[ALL], false).await;
+    let mut w = RootsWorld::new(&[ALL]).await;
     let plans = FakePlans::new();
     plans
         .apply_fails
@@ -82,7 +82,7 @@ fn interrupted(body: &str, root: &str) -> bool {
 #[tokio::test]
 async fn interrupted_apply_waits_for_approver() {
     // dead before its first root
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     apply_by_comment(&mut w, APPROVER, n, &set).await;
@@ -111,7 +111,7 @@ async fn interrupted_apply_waits_for_approver() {
     assert!(plans.applies().is_empty());
 
     // dead midway through its first root
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     apply_by_comment(&mut w, APPROVER, n, &set).await;
     w.pass().await;
@@ -140,7 +140,7 @@ async fn interrupted_apply_waits_for_approver() {
     assert_eq!(plans.applies().len(), 1);
 
     // dead between its two roots: the first stays applied
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     apply_by_comment(&mut w, APPROVER, n, &set).await;

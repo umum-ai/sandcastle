@@ -70,7 +70,6 @@ pub fn status(code: &str) -> StatusCode {
         }
         "unauthorized" => StatusCode::UNAUTHORIZED,
         "not_approver" => StatusCode::FORBIDDEN,
-        "roots_unsupported" => StatusCode::NOT_IMPLEMENTED,
         "not_found" | "unknown_route" | "unknown_approval" | "unknown_config"
         | "unknown_plan_set" => StatusCode::NOT_FOUND,
         "method_not_allowed" => StatusCode::METHOD_NOT_ALLOWED,

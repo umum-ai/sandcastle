@@ -30,7 +30,7 @@ async fn refused_void(w: &mut RootsWorld, n: u64, set: &str, plans: &FakePlans) 
 
 #[tokio::test]
 async fn apply_of_set_voided_by_push_refused() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     w.push_delivered(n).await;
@@ -47,7 +47,7 @@ async fn move_base(w: &RootsWorld) -> String {
 
 #[tokio::test]
 async fn apply_of_set_voided_by_moved_base_refused() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     let old = w.id(n);
@@ -72,7 +72,7 @@ async fn apply_of_set_voided_by_moved_base_refused() {
 
     // moved once every root is applied, before the pass that publishes it:
     // found all the same, the applied roots `applied_unmerged`
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     let old = w.id(n);
     apply_by_comment(&mut w, APPROVER, n, &set).await;
@@ -104,7 +104,7 @@ async fn apply_of_set_voided_by_moved_base_refused() {
 async fn admitted_apply_of_moved_pr_applies_nothing() {
     // a push whose delivery has not come yet: nothing starts, nothing is
     // published under the old head
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     let before = w.reply(n).await;
@@ -120,7 +120,7 @@ async fn admitted_apply_of_moved_pr_applies_nothing() {
     assert_eq!(w.reply(n).await, before);
 
     // a push while the pass mints the run's token: nothing starts
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     apply_by_comment(&mut w, APPROVER, n, &set).await;
     // the PR's installation is the fake's first
@@ -149,7 +149,7 @@ async fn admitted_apply_of_moved_pr_applies_nothing() {
 
     // a push while the pass reads the base branch, after the token: the
     // head read again after it, nothing starts
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     apply_by_comment(&mut w, APPROVER, n, &set).await;
     pushed_during_branch_read(&w, NET_DNS.name, "roots/dns/more.tf").await;
@@ -158,7 +158,7 @@ async fn admitted_apply_of_moved_pr_applies_nothing() {
     assert!(plans.applies().is_empty());
 
     // a moved base: the set shown void with the new id
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     let old = w.id(n);
     apply_by_comment(&mut w, APPROVER, n, &set).await;
@@ -178,7 +178,7 @@ async fn admitted_apply_of_moved_pr_applies_nothing() {
 
     // a base moved while the pass reads the PR after its base branch: the
     // branch is read again after it, nothing starts
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     let old = w.id(n);
     apply_by_comment(&mut w, APPROVER, n, &set).await;

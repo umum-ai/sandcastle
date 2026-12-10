@@ -2,7 +2,9 @@
 //! approval on its merge commit (PRD §14).
 //!
 //! It takes its lease in its record ([`super::run`]) only when the record
-//! names its launch key and no execution holds it yet. It reads GitHub with
+//! names its launch key, no execution holds it yet and it lives itself
+//! ([`super::lease`]); once the record names another start it writes
+//! nothing more. It reads GitHub with
 //! the token it was given alone, checks the merge commit out as a run
 //! checks out any commit ([`crate::closure::Fetch`]), and plans each root of
 //! its record in that root's directory with the config's binary and the
@@ -31,9 +33,9 @@ use crate::{
 };
 
 use super::{
-    PlanSet, RootPlan, RunRecord,
+    Holder, PlanSet, RootPlan, RunRecord,
     keys::PLAN_SETS,
-    run::{lock_key, plan_key, run_put, run_read},
+    run::{lock_key, plan_key, run_read},
 };
 
 /// A root run, as `sandcastle root-run` puts it together.
@@ -50,11 +52,8 @@ pub struct RootRun {
     /// under a directory of its own, `<work>/roots-<set>/` for a plan,
     /// `<work>/roots-apply-<set>/` for an apply.
     pub work: PathBuf,
-    /// This execution's id, as the Executor that launched it returned it.
-    pub execution: String,
-    /// The key it was launched with: it takes the lease only while the
-    /// record names that key.
-    pub launch: String,
+    /// This execution, the holder of its run's lease.
+    pub me: Holder,
     /// The fault-injection points a test arms.
     pub faults: Faults,
 }
@@ -67,20 +66,30 @@ impl RootRun {
     ///
     /// When the Store fails.
     pub async fn run(&self, id: &str) -> Result<Option<String>, StoreError> {
-        let Some((generation, mut run)) = run_read(&*self.store, id)? else {
+        let store = &*self.store;
+        if run_read(store, id)?.is_none() {
             return Err(StoreError::Io(format!("no root run of the plan set {id}")));
+        }
+        let Some(run) = self.me.take::<RunRecord>(store, id).await? else {
+            return Ok(None);
         };
-        if run.key != self.launch || run.execution.is_some() {
+        (self.me)
+            .renewing::<RunRecord, _>(store, id, self.saving(&run))
+            .await
+    }
+
+    /// Plans the roots of `run`, whose lease it holds, and saves the set:
+    /// its id; `None` once it holds the lease no more.
+    async fn saving(&self, run: &RunRecord) -> Result<Option<String>, StoreError> {
+        let Some(set) = self.plans(run).await? else {
             return Ok(None);
-        }
-        run.execution = Some(self.execution.clone());
-        if !run_put(&*self.store, &run, generation)? {
-            return Ok(None);
-        }
-        let set = self.plans(&run).await?;
+        };
         let key = format!("{PLAN_SETS}{}", set.id);
         let value = serde_json::to_vec(&set).map_err(|e| StoreError::Io(format!("{key}: {e}")))?;
         fault!(self.faults, "before-plan-set-save");
+        if !self.leads(&run.id)? {
+            return Ok(None);
+        }
         // its commit point: an attempt that saved it first holds the set
         match self.store.put(&key, &value, 0) {
             Ok(_) | Err(StoreError::Conflict(_)) => {}
@@ -89,21 +98,30 @@ impl RootRun {
         fault!(self.faults, "after-plan-set-save");
         // the lease released: the run ended with its set, which a pass
         // publishes ([`super::publish`])
-        run.set = Some(set.id.clone());
-        if let Some((generation, _)) = run_read(&*self.store, id)? {
-            run_put(&*self.store, &run, generation)?;
-        }
+        (self.me).update(&*self.store, &run.id, |r: &mut RunRecord| {
+            r.set = Some(set.id.clone());
+        })?;
         Ok(Some(set.id))
     }
 
-    /// Plans each root of `run` on its merge commit: the plan set. A
-    /// checkout or a binary that fails fails every root with that error.
-    async fn plans(&self, run: &RunRecord) -> Result<PlanSet, StoreError> {
+    /// Whether this execution still holds the lease of the root run `id`.
+    fn leads(&self, id: &str) -> Result<bool, StoreError> {
+        self.me.leads::<RunRecord>(&*self.store, id)
+    }
+
+    /// Plans each root of `run` on its merge commit: the plan set; `None`
+    /// once it holds the lease no more, and nothing is planned or kept from
+    /// then on. A checkout or a binary that fails fails every root with that
+    /// error.
+    async fn plans(&self, run: &RunRecord) -> Result<Option<PlanSet>, StoreError> {
         let id = run.id.clone();
         let ready = self.ready(run).await;
         let mut roots = Vec::new();
         for (i, root) in run.plan.iter().enumerate() {
-            let (ok, output) = match &ready {
+            if !self.leads(&id)? {
+                return Ok(None);
+            }
+            let planned = match &ready {
                 Ok((checkout, binary, iac)) => {
                     let request = PlanRequest {
                         binary: binary.clone(),
@@ -116,7 +134,10 @@ impl RootRun {
                     };
                     self.plan(&id, run.attempt, &root.name, &request).await?
                 }
-                Err(e) => (false, e.clone()),
+                Err(e) => Some((false, e.clone())),
+            };
+            let Some((ok, output)) = planned else {
+                return Ok(None);
             };
             let name = format!("{}plan-{id}", logs::ROOTS);
             let mut link = logs::keep(&*self.store, &name, i as u64 + 1, &output)?;
@@ -129,7 +150,7 @@ impl RootRun {
                 link,
             });
         }
-        Ok(PlanSet {
+        Ok(Some(PlanSet {
             id,
             approval: run.approval.clone(),
             merge: run.merge.clone(),
@@ -137,18 +158,23 @@ impl RootRun {
             binary: ready.ok().map(|(_, _, iac)| iac),
             apply: None,
             attempt: run.attempt,
-        })
+        }))
     }
 
-    /// One root's plan: whether it was made and saved, and its output.
+    /// One root's plan: whether it was made and saved, and its output;
+    /// `None`, nothing saved, when the lease was lost meanwhile.
     async fn plan(
         &self,
         set: &str,
         attempt: u64,
         root: &str,
         request: &PlanRequest,
-    ) -> Result<(bool, String), StoreError> {
-        match self.iac.plan(request).await {
+    ) -> Result<Option<(bool, String)>, StoreError> {
+        let planned = self.iac.plan(request).await;
+        if !self.leads(set)? {
+            return Ok(None);
+        }
+        Ok(Some(match planned {
             Ok(logged) => {
                 let file = std::fs::read(&request.out)
                     .map_err(|e| format!("reading the plan file of {root}: {e}"));
@@ -159,17 +185,17 @@ impl RootRun {
                         if let Ok(lock) = std::fs::read(&request.lock) {
                             keep(&*self.store, &lock_key(set, attempt, root), &lock)?;
                         }
-                        Ok((true, logged.output))
+                        (true, logged.output)
                     }
-                    Err(e) => Ok((false, format!("{}{e}\n", logged.output))),
+                    Err(e) => (false, format!("{}{e}\n", logged.output)),
                 }
             }
-            Err(e) => Ok((
+            Err(e) => (
                 false,
                 e.downcast_ref::<ToolFailed>()
                     .map_or_else(|| format!("{e:#}\n"), |f| format!("{}{f}\n", f.output)),
-            )),
-        }
+            ),
+        }))
     }
 
     /// The checkout of the merge commit and the config's binary (its path

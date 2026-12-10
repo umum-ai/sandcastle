@@ -59,15 +59,24 @@ pub trait Executor: Send + Sync {
     /// reconcile`) `id` still lives, also one an earlier `serve` launched; one
     /// that ended or was killed does not.
     async fn alive(&self, id: &str) -> Result<bool>;
-    /// What became of the launch `key`, asked once its launcher is dead: the
+    /// What became of the launch `key`, asked once its launcher is dead or
+    /// waits for its answer no more: the
     /// execution it launched, alive or dead, also one its launcher died
     /// before recording; else whether the launch began.
     async fn launched(&self, key: &str) -> Result<Launch>;
-    /// Launches the root run of the plan set `run` with the launch key
-    /// `key` (PRD §14): an execution given `token`, which reads the
-    /// contents of the PR's repository alone, and none of Sandcastle's own
-    /// secrets; returns its id once it is launched.
-    async fn start_root(&self, _run: &str, _key: &str, _token: &str) -> Result<String> {
+    /// Launches the root run of the plan set `run`, its attempt `attempt`,
+    /// with the launch key `key` (PRD §14): an execution given `token`,
+    /// which reads the contents of the PR's repository alone, and none of
+    /// Sandcastle's own secrets; returns its id once it is launched. An
+    /// error of this start, or of the two below, does not say that nothing
+    /// was launched: [`Executor::launched`] tells.
+    async fn start_root(
+        &self,
+        _run: &str,
+        _attempt: u64,
+        _key: &str,
+        _token: &str,
+    ) -> Result<String> {
         anyhow::bail!("this executor runs no root")
     }
     /// Launches the apply run of the plan set `set` with the launch key

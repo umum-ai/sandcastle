@@ -55,7 +55,7 @@ const READER: usize = 3;
 /// PR `n` of [`NET`] planned, applied (its run ended), then closed before
 /// a pass advanced its base: it holds `network` with no apply under way.
 async fn closed_holder(plans: &Arc<FakePlans>) -> (RootsWorld, u64) {
-    let mut w = RootsWorld::new(&[NET, NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET, NET_DNS]).await;
     let (n, set) = plan_pr(&mut w, NET.name, plans).await;
     hold(&mut w, n, &set).await;
     assert!(run_apply(&w, &apply_start(&w, &set), plans).await);
@@ -99,7 +99,7 @@ async fn an_approver_releases_a_root() {
 
 #[tokio::test]
 async fn a_waiting_pr_is_planned_afresh_after_unlock() {
-    let mut w = RootsWorld::new(&[NET_DNS, NET], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS, NET]).await;
     let plans = FakePlans::new();
     let (one, old) = plan_pr(&mut w, NET_DNS.name, &plans).await;
     let (two, set) = plan_pr(&mut w, NET.name, &plans).await;
@@ -164,7 +164,7 @@ async fn a_replayed_unlock_answers_the_same() {
 
     // a refusal replayed is refused again, though another PR's settled hold
     // could be released now
-    let mut w = RootsWorld::new(&[NET], false).await;
+    let mut w = RootsWorld::new(&[NET]).await;
     let refused = rest_unlock(&w, APPROVER, "network", Some("early")).await;
     assert_eq!(
         (refused.0, &refused.1["code"]),
@@ -193,7 +193,7 @@ async fn a_replayed_unlock_answers_the_same() {
 
 #[tokio::test]
 async fn an_unheld_root_is_refused() {
-    let mut w = RootsWorld::new(&[NET], false).await;
+    let mut w = RootsWorld::new(&[NET]).await;
     let plans = FakePlans::new();
     let (n, _) = plan_pr(&mut w, NET.name, &plans).await;
     let (code, refused) = rest_unlock(&w, APPROVER, "network", None).await;
@@ -248,7 +248,7 @@ async fn a_stranger_is_refused() {
 
 #[tokio::test]
 async fn an_unlock_waits_for_the_apply_outcome() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = plan_pr(&mut w, NET_DNS.name, &plans).await;
     let applying = |code: u16, body: &Value| (code, body["code"].clone());
@@ -296,7 +296,7 @@ async fn interrupt(w: &mut RootsWorld, n: u64, set: &str) {
 
 #[tokio::test]
 async fn an_interrupted_apply_is_planned_again_and_merges() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, first) = plan_pr(&mut w, NET_DNS.name, &plans).await;
     interrupt(&mut w, n, &first).await;
@@ -344,7 +344,7 @@ async fn an_interrupted_apply_is_planned_again_and_merges() {
     assert_eq!(holder(&w, "network"), None);
 
     // stopped between its roots: the one applied is not applied again
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = plan_pr(&mut w, NET_DNS.name, &plans).await;
     hold(&mut w, n, &set).await;
@@ -384,7 +384,7 @@ async fn an_interrupted_apply_is_planned_again_and_merges() {
 
 #[tokio::test]
 async fn an_interrupted_root_waits_for_its_unlock_over_a_moved_base() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, first) = plan_pr(&mut w, NET_DNS.name, &plans).await;
     interrupt(&mut w, n, &first).await;
@@ -424,7 +424,7 @@ async fn an_interrupted_root_waits_for_its_unlock_over_a_moved_base() {
 
 #[tokio::test]
 async fn an_apply_voided_before_its_start_is_unlocked() {
-    let mut w = RootsWorld::new(&[NET], false).await;
+    let mut w = RootsWorld::new(&[NET]).await;
     let plans = FakePlans::new();
     let (n, set) = plan_pr(&mut w, NET.name, &plans).await;
     let (code, _) = rest_apply(&w, APPROVER, &set).await;
@@ -447,7 +447,7 @@ async fn an_apply_voided_before_its_start_is_unlocked() {
 
 #[tokio::test]
 async fn an_applied_unmerged_root_is_planned_again() {
-    let mut w = RootsWorld::new(&[NET], false).await;
+    let mut w = RootsWorld::new(&[NET]).await;
     let plans = FakePlans::new();
     let (n, set) = plan_pr(&mut w, NET.name, &plans).await;
     hold(&mut w, n, &set).await;

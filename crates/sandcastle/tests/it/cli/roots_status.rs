@@ -78,7 +78,7 @@ async fn network_planned(w: &mut RootsWorld, plans: &std::sync::Arc<FakePlans>) 
 /// plan's publication and after it.
 #[tokio::test]
 async fn roots_status_by_cli() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let dir = tempfile::tempdir().unwrap();
     let n = w.open(NET_APP.name).await;
     let id = w.id(n);
@@ -116,7 +116,7 @@ async fn roots_status_by_cli() {
 /// of them.
 #[tokio::test]
 async fn roots_status_refused_to_a_stranger() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let dir = tempfile::tempdir().unwrap();
     let n = w.open(NET_APP.name).await;
     let refused = rest_status(&w, STRANGER, n).await;
@@ -146,7 +146,7 @@ async fn roots_status_refused_to_a_stranger() {
 /// answers its own admission.
 #[tokio::test]
 async fn roots_newer_plan_voids_older_sets_by_cli() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let dir = tempfile::tempdir().unwrap();
     let plans = FakePlans::new();
     let (n, first) = network_planned(&mut w, &plans).await;

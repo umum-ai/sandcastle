@@ -13,7 +13,7 @@ use std::{
 use async_trait::async_trait;
 use sandcastle_core::{
     providers::{ApplyRequest, GitHub, IacRunner, Labelled, Logged, PlanRequest, StackOutput},
-    roots::{DriftExecution, RootRun},
+    roots::{DriftExecution, Holder, RootRun},
     staging::Outside,
 };
 use sandcastle_github::HttpGitHub;
@@ -255,6 +255,17 @@ impl IacRunner for FakePlans {
     }
 }
 
+/// The execution `id` launched as `launch`, on the harness's doubles.
+fn holder(h: &Harness, id: &str, launch: &str) -> Holder {
+    Holder {
+        execution: id.into(),
+        launch: launch.into(),
+        renews: false,
+        clock: h.clock.clone(),
+        executor: h.executor.clone(),
+    }
+}
+
 impl OnFake {
     /// The drift run of `start`, as `sandcastle drift-run` puts it
     /// together: GitHub by repository, each with its own token alone.
@@ -275,8 +286,7 @@ impl OnFake {
             iac: plans.clone(),
             binaries: h.converge_as(&start.id).binaries,
             work: h.work(),
-            execution: start.id.clone(),
-            launch: start.key.clone(),
+            me: holder(h, &start.id, &start.key),
         }
     }
 
@@ -299,8 +309,7 @@ impl OnFake {
             iac: plans.clone(),
             binaries: h.converge_as(&start.id).binaries,
             work: h.work(),
-            execution: start.id.clone(),
-            launch: start.key.clone(),
+            me: holder(h, &start.id, &start.key),
             faults: h.faults.clone(),
         }
     }

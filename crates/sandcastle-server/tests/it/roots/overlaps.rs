@@ -37,7 +37,7 @@ async fn move_main(w: &RootsWorld, to: &Value) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn roots_overlapping_passes_advance_the_base_once() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let plans = FakePlans::new();
     let (n, _, _) = applied_both(&mut w, &plans).await;
     let id = w.id(n);
@@ -79,7 +79,7 @@ async fn reselected(w: &mut RootsWorld, n: u64) -> String {
 
 #[tokio::test]
 async fn roots_merged_pr_on_a_base_moved_off_its_head_is_not_planned() {
-    let mut w = RootsWorld::new(&[NET_APP, DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_APP, DNS]).await;
     let n = w.open(NET_APP.name).await;
     let m = w.open(DNS.name).await;
     move_main(&w, &json!({ "head_of": n })).await;
@@ -99,7 +99,7 @@ async fn roots_merged_pr_on_a_base_moved_off_its_head_is_not_planned() {
 /// commit: its selection holds, a fresh id is given, and its roots are
 /// planned on main's tip itself, no commit created.
 async fn merged_pr_planned_on_a_later_base(by: fn(u64) -> Value) {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let n = w.open(NET_APP.name).await;
     move_main(&w, &by(n)).await;
     assert_eq!(w.pull(n).await["changed_files"], NET_APP.files.len());
@@ -129,7 +129,7 @@ async fn roots_pr_merged_by_a_fast_forward_is_planned_on_the_later_base() {
 
 #[tokio::test]
 async fn roots_base_moved_to_the_merge_commit_before_an_apply_is_selected_again() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let plans = FakePlans::new();
     let (n, first) = planned(&mut w, NET_APP.name, &plans).await;
     let (base, old) = (w.main().await, w.id(n));

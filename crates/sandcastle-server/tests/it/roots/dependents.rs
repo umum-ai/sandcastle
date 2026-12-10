@@ -44,7 +44,7 @@ fn roots_of(w: &RootsWorld, start: &crate::common::root_plans::RootStart) -> Vec
 /// merge commit, which voids `network`'s set.
 #[tokio::test]
 async fn dependent_roots_ready_together_planned_in_one_set() {
-    let mut w = RootsWorld::new_with(&[NET_APP_CACHE], false, MORE).await;
+    let mut w = RootsWorld::new_with(&[NET_APP_CACHE], MORE).await;
     let plans = FakePlans::new();
     let (n, first) = planned(&mut w, NET_APP_CACHE.name, &plans).await;
     let body = w.reply(n).await;
@@ -97,7 +97,7 @@ async fn dependent_roots_ready_together_planned_in_one_set() {
 #[tokio::test]
 async fn dependent_plan_of_moved_pr_not_started() {
     // a push whose delivery has not come yet
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_APP.name, &plans).await;
     apply_by_comment(&mut w, APPROVER, n, &set).await;
@@ -111,7 +111,7 @@ async fn dependent_plan_of_moved_pr_not_started() {
     assert_eq!(starts(&w).len(), 1);
 
     // a push while the pass reads the base branch, after the token
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let (n, set) = planned(&mut w, NET_APP.name, &plans).await;
     apply_by_comment(&mut w, APPROVER, n, &set).await;
     w.pass().await;
@@ -122,7 +122,7 @@ async fn dependent_plan_of_moved_pr_not_started() {
     assert_eq!(starts(&w).len(), 1);
 
     // a base moved while the pass reads the PR after its base branch
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let (n, set) = planned(&mut w, NET_APP.name, &plans).await;
     let old = w.id(n);
     apply_by_comment(&mut w, APPROVER, n, &set).await;
@@ -134,7 +134,7 @@ async fn dependent_plan_of_moved_pr_not_started() {
     super::apply_void::voided_by_new_id(&w, n, &set, &old).await;
 
     // a moved base
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let (n, set) = planned(&mut w, NET_APP.name, &plans).await;
     let old = w.id(n);
     apply_by_comment(&mut w, APPROVER, n, &set).await;
@@ -156,7 +156,7 @@ async fn dependent_plan_of_moved_pr_not_started() {
 
     // a base moved while the pass starts the run of the two dependent roots:
     // nothing more is started under the old approval
-    let mut w = RootsWorld::new_with(&[NET_APP_CACHE], false, MORE).await;
+    let mut w = RootsWorld::new_with(&[NET_APP_CACHE], MORE).await;
     let (n, set) = planned(&mut w, NET_APP_CACHE.name, &plans).await;
     let old = w.id(n);
     apply_by_comment(&mut w, APPROVER, n, &set).await;
@@ -189,7 +189,7 @@ async fn root_with_two_upstreams_waits_for_both() {
             ("roots/front/main.tf", "# front\n"),
         ],
     };
-    let mut w = RootsWorld::new_with(&[BRANCH], false, MORE).await;
+    let mut w = RootsWorld::new_with(&[BRANCH], MORE).await;
     let plans = FakePlans::new();
     let (n, first) = planned(&mut w, BRANCH.name, &plans).await;
     applied(&mut w, n, &first, &plans).await;

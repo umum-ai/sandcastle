@@ -187,12 +187,6 @@ fn applied(pr: &RootPr, name: &str) -> bool {
 }
 
 impl Ops {
-    /// Whether long-lived roots run on this instance's adapter: never on
-    /// Google Cloud, where nothing of drift is recorded or published.
-    pub(super) fn runs_roots(&self) -> bool {
-        self.settings.cloud.gcp.is_none()
-    }
-
     /// Records `basis` merged by hand at `revision`'s merge commit when a
     /// root of `selected` is not applied by its current approval (`old`, its
     /// record): Sandcastle itself merges a PR only once every one is. A PR
@@ -212,7 +206,7 @@ impl Ops {
                 (pr.approved.iter()).any(|a| a.merged && pr.approval == Some(a.id.clone()));
             current || selected.iter().all(|r| applied(pr, r))
         };
-        if !self.runs_roots() || selected.is_empty() || revision.fork || old.is_some_and(recorded) {
+        if selected.is_empty() || revision.fork || old.is_some_and(recorded) {
             return Ok(());
         }
         let entry = HandMerge {

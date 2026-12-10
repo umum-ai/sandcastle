@@ -51,7 +51,7 @@ fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 /// alike.
 #[tokio::test]
 async fn roots_status_over_rest() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let n = w.open(NET_APP.name).await;
     let id = w.id(n);
     let (code, before) = status(&w, AGENT, n).await;

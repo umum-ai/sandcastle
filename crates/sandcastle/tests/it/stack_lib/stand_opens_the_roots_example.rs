@@ -58,7 +58,7 @@ impl Example {
             also: Some(s.dir().join("platform")),
             ..Extra::default()
         };
-        let f = OnFake::serve_with(&h, settings(&h, &url, false), listener, extra).await;
+        let f = OnFake::serve_with(&h, settings(&h, &url), listener, extra).await;
         Self {
             s,
             h,

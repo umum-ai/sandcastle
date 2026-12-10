@@ -21,7 +21,7 @@ use tokens::minted;
 
 #[tokio::test]
 async fn approval_plans_roots_on_merge_commit() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, id, start) = approved(&mut w, NET_DNS.name).await;
     let pr = w.record(n);
@@ -85,7 +85,7 @@ async fn root_run_plans_the_merge_commits_tree() {
         base: "main",
         files: &[("roots/network/head.tf", "# from the head\n")],
     };
-    let mut w = RootsWorld::new(&[HEAD], false).await;
+    let mut w = RootsWorld::new(&[HEAD]).await;
     // the base moves on before the PR is opened: the merge holds both
     let base = w
         .push("main", &[("roots/network/base.tf", "# from the base\n")])
@@ -123,7 +123,7 @@ async fn root_run_keeps_the_roots_own_backend() {
             "terraform {\n  backend \"local\" { path = \"/srv/state/network.tfstate\" }\n}\n",
         )],
     };
-    let mut w = RootsWorld::new(&[BACKEND], false).await;
+    let mut w = RootsWorld::new(&[BACKEND]).await;
     let plans = FakePlans::new();
     let (_, _, start) = approved(&mut w, BACKEND.name).await;
     assert!(run(&w, &start, &plans).await.is_some());
@@ -141,7 +141,7 @@ async fn root_run_keeps_the_roots_own_backend() {
 
 #[tokio::test]
 async fn root_run_gets_only_a_read_token() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, _, start) = approved(&mut w, NET_DNS.name).await;
     let tokens = minted(&w).await;
@@ -179,7 +179,7 @@ async fn root_run_gets_only_a_read_token() {
         logs: logs.path().into(),
     };
     executor
-        .start_root(&start.run, &start.key, &start.token)
+        .start_root(&start.run, 1, &start.key, &start.token)
         .await
         .unwrap();
     let [cmd] = launcher.0.lock().unwrap().clone().try_into().unwrap();
@@ -206,7 +206,7 @@ async fn approval_plans_the_roots_it_selected() {
         base: "main",
         files: &[("roots/network/main.tf", "# network, changed\n")],
     };
-    let mut w = RootsWorld::new(&[NETWORK], false).await;
+    let mut w = RootsWorld::new(&[NETWORK]).await;
     let n = w.open(NETWORK.name).await;
     let id = approve(&mut w, n).await;
     // a config approved again meanwhile gives network another directory
@@ -237,7 +237,7 @@ async fn approval_plans_the_roots_it_selected() {
 
 #[tokio::test]
 async fn failed_plan_has_nothing_to_apply() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     plans.fails.lock().unwrap().push("roots/dns".into());
     let output =
@@ -278,7 +278,7 @@ async fn failed_plan_has_nothing_to_apply() {
 
 #[tokio::test]
 async fn dependent_root_waits_for_its_upstream_apply() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let plans = FakePlans::new();
     let (n, _, start) = approved(&mut w, NET_APP.name).await;
     assert_eq!(w.record(n).roots, ["network", "app"]);
@@ -313,7 +313,7 @@ async fn long_plans_fit_one_reply() {
         base: "main",
         files: &files,
     };
-    let mut w = RootsWorld::new_with(&[many], false, &roots).await;
+    let mut w = RootsWorld::new_with(&[many], &roots).await;
     let plans = FakePlans::new();
     let long = format!(
         "{}Plan: 120 to add, 0 to change, 0 to destroy.\n",
@@ -350,7 +350,7 @@ async fn long_plans_fit_one_reply() {
 
 #[tokio::test]
 async fn push_after_plan_asks_for_a_new_approval() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, old, start) = approved(&mut w, NET_DNS.name).await;
     let set = run(&w, &start, &plans).await.unwrap();
@@ -418,7 +418,7 @@ async fn push_after_plan_asks_for_a_new_approval() {
 /// shows no plan of the old head.
 #[tokio::test]
 async fn a_refused_plan_reply_shows_no_plan_after_a_push() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, _, start) = approved(&mut w, NET_DNS.name).await;
     let set = run(&w, &start, &plans).await.unwrap();

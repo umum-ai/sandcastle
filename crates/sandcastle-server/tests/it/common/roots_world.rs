@@ -144,40 +144,24 @@ fn layout(dir: &Path, repo: &str, branch: &str, files: &[(&str, &str)]) {
     }
 }
 
-/// The settings of the harness's instance, reached at `url`; on the Google
-/// Cloud adapter when `gcp`.
-pub fn settings(h: &Harness, url: &str, gcp: bool) -> Arc<Settings> {
-    let mut text = SETTINGS
+/// The settings of the harness's instance, reached at `url`.
+pub fn settings(h: &Harness, url: &str) -> Arc<Settings> {
+    let text = SETTINGS
         .replace("http://sandcastle.test:8080/", url)
         .replace("{instance}", &h.instance);
-    if gcp {
-        let local = format!(
-            "cloud: {{adapter: local, local: {{instance: {}, data: /nonexistent}}}}",
-            h.instance
-        );
-        let gcp = "cloud:
-  adapter: gcp
-  gcp: {project: p, region: europe-west1, secrets: /nonexistent, store_bucket: store,
-        state_bucket: state, images_repository: images, source_bucket: source, instance: sc,
-        converge_job: converge, roots_job: roots, roots_account: t@p.iam.gserviceaccount.com,
-        service_account: s@p.iam.gserviceaccount.com, deployer_account: d@p.iam.gserviceaccount.com,
-        builder_account: b@p.iam.gserviceaccount.com, runtime_account: r@p.iam.gserviceaccount.com}";
-        assert!(text.contains(&local), "{text}");
-        text = text.replace(&local, gcp);
-    }
     Arc::new(Settings::from_yaml(&text).unwrap())
 }
 
 impl RootsWorld {
     /// The world with `branches` of [`PLATFORM`], on an instance of the
-    /// local adapter, or of Google Cloud when `gcp`.
-    pub async fn new(branches: &[Branch<'_>], gcp: bool) -> Self {
-        Self::new_with(branches, gcp, "").await
+    /// local adapter.
+    pub async fn new(branches: &[Branch<'_>]) -> Self {
+        Self::new_with(branches, "").await
     }
 
-    /// [`RootsWorld::new`] on the local adapter, `roots` (entries of the
-    /// config's `roots`, one per line) listed after the world's own.
-    pub async fn new_with(branches: &[Branch<'_>], gcp: bool, roots: &str) -> Self {
+    /// [`RootsWorld::new`], `roots` (entries of the config's `roots`, one
+    /// per line) listed after the world's own.
+    pub async fn new_with(branches: &[Branch<'_>], roots: &str) -> Self {
         let h = Harness::new();
         let roots = roots.to_owned();
         let dir = tempfile::tempdir().unwrap();
@@ -241,7 +225,7 @@ impl RootsWorld {
             })),
             also: None,
         };
-        let f = OnFake::serve_with(&h, settings(&h, &url, gcp), listener, extra).await;
+        let f = OnFake::serve_with(&h, settings(&h, &url), listener, extra).await;
         Self {
             h,
             url,

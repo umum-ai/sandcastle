@@ -22,8 +22,11 @@ use crate::{
 use super::{
     ApplyState, PlanSet, RootPr,
     admission::admission_of,
-    apply::{ApplyRecord, Outcomes, admission_put, apply_read, outcomes_put, outcomes_read},
+    apply::{
+        Admission, ApplyRecord, Outcomes, admission_put, apply_read, outcomes_put, outcomes_read,
+    },
     follow::Run,
+    lease::Start,
     lock::locks_read,
     put, read,
     run::{run_read, saved_set},
@@ -94,7 +97,7 @@ impl Ops {
                 && pr.approval.as_ref() != Some(&apply.admission.approval)
             {
                 done.extend(if apply.admission.launcher.is_some() {
-                    self.interrupted(apply).await?
+                    self.interrupted(apply.admission).await?
                 } else {
                     self.withdraw(apply, g)?
                 });
@@ -124,7 +127,7 @@ impl Ops {
                 && apply.admission.launcher.is_some()
                 && !apply.ended
             {
-                done.extend(self.interrupted(apply).await?);
+                done.extend(self.interrupted(apply.admission).await?);
             }
         }
         let Some((generation, mut pr)) = read(&*self.store, basis)? else {
@@ -151,42 +154,44 @@ impl Ops {
         Ok(done)
     }
 
-    /// Ends `apply` when its run is dead: every root without an outcome
-    /// reads `interrupted`. A run whose start is under way (its launcher
-    /// alive, its execution not recorded yet) is left.
-    async fn interrupted(&self, apply: ApplyRecord) -> Result<Option<String>, OpError> {
-        let admission = &apply.admission;
-        let key = admission.key.as_deref().unwrap_or_default();
-        self.follow(Run::Apply, &admission.set, key);
-        if !self.apply_dead(&apply).await? {
+    /// Ends the apply of `admission` when its run is dead: every root
+    /// without an outcome reads `interrupted`. A run whose start is under way
+    /// (its launcher alive, its execution not recorded yet) is left.
+    async fn interrupted(&self, admission: Admission) -> Result<Option<String>, OpError> {
+        let key = admission.key.clone().unwrap_or_default();
+        self.follow(Run::Apply, &admission.set, &key);
+        // judged on the very record the end is written over: a lease taken
+        // or renewed, or an outcome recorded, meanwhile moves the generation
+        let (generation, recorded) = outcomes_read(&*self.store, &admission.set)?;
+        let now = ApplyRecord::new(admission, recorded);
+        if now.ended || !self.apply_dead(&now).await? {
             return Ok(None);
         }
-        // read before the outcomes the end is written over: one the run
-        // recorded meanwhile moves the generation
-        let (generation, recorded) = outcomes_read(&*self.store, &admission.set)?;
-        let now = ApplyRecord::new(admission.clone(), recorded);
         let mut end = Outcomes {
-            key: key.into(),
-            execution: now.execution,
-            roots: now.roots,
+            key,
+            execution: now.execution.clone(),
+            renewed: now.renewed,
+            roots: now.roots.clone(),
             ended: true,
         };
         for root in end.roots.iter_mut().filter(|r| r.state.unsettled()) {
             root.state = ApplyState::Interrupted;
         }
-        if now.ended || !outcomes_put(&*self.store, &admission.set, &end, generation)? {
-            return Ok(None);
-        }
-        Ok(Some(ended(&apply)))
+        let ended_now = outcomes_put(&*self.store, &now.admission.set, &end, generation)?;
+        Ok(ended_now.then(|| ended(&now)))
     }
 
     /// Whether the claimed run of `apply` is dead ([`Ops::start_dead`]).
     pub(super) async fn apply_dead(&self, apply: &ApplyRecord) -> Result<bool, OpError> {
         let admission = &apply.admission;
-        let launcher = admission.launcher.as_deref().unwrap_or_default();
-        let key = admission.key.as_deref().unwrap_or_default();
-        let id = (apply.execution.clone()).or_else(|| admission.started.clone());
-        self.start_dead(id, launcher, key).await
+        self.start_dead(&Start {
+            execution: (apply.execution.as_deref()).or(admission.started.as_deref()),
+            launcher: admission.launcher.as_deref().unwrap_or_default(),
+            key: admission.key.as_deref().unwrap_or_default(),
+            unanswered: admission.unanswered,
+            renewed: apply.renewed,
+        })
+        .await
     }
 
     /// Ends `apply`, whose run no pass claimed, on its admission read at

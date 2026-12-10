@@ -19,6 +19,7 @@ use super::{
     admission::admission_of,
     approve::holder,
     keys::{APPLY_RUNS, ROOT_APPLIES},
+    lease::Leased,
     read,
     run::saved_set,
 };
@@ -47,6 +48,9 @@ pub struct Admission {
     pub key: Option<String>,
     /// The execution the Executor started, once its start returned.
     pub started: Option<String>,
+    /// When its launcher got an error for it instead
+    /// ([`super::RunRecord::unanswered`]).
+    pub unanswered: Option<u64>,
     /// Its approval went void before a pass claimed its run: none starts it
     /// any more, its roots read interrupted.
     pub withdrawn: bool,
@@ -59,8 +63,10 @@ pub struct Admission {
 pub struct Outcomes {
     /// The launch key of the start.
     pub key: String,
-    /// The execution holding its lease, once taken.
+    /// The execution holding its lease, once taken, and when it renewed it
+    /// last ([`super::RunRecord::renewed`]).
     pub execution: Option<String>,
+    pub renewed: Option<u64>,
     pub roots: Vec<RootApply>,
     /// The run ended (every root has its outcome) or was found dead.
     pub ended: bool,
@@ -73,8 +79,10 @@ pub struct ApplyRecord {
     /// Each root admitted, in `depends_on` order, and where its apply
     /// stands.
     pub roots: Vec<RootApply>,
-    /// The execution holding its run's lease, once taken.
+    /// The execution holding its run's lease, once taken, and its last
+    /// renewal.
     pub execution: Option<String>,
+    pub renewed: Option<u64>,
     /// No run of it goes on, and no pass starts one.
     pub ended: bool,
 }
@@ -150,6 +158,7 @@ impl ApplyRecord {
                 .map(|name| outcome(name).unwrap_or_else(|| RootApply::new(name, state)))
                 .collect(),
             ended: admission.withdrawn || recorded.as_ref().is_some_and(|o| o.ended),
+            renewed: recorded.as_ref().and_then(|o| o.renewed),
             execution: recorded.and_then(|o| o.execution),
             admission,
         }
@@ -173,6 +182,25 @@ impl RootApply {
             excerpt: String::new(),
             link: String::new(),
         }
+    }
+}
+
+impl Leased for Outcomes {
+    fn read(store: &dyn Store, set: &str) -> Result<Option<(u64, Self)>, StoreError> {
+        let (generation, found) = outcomes_read(store, set)?;
+        Ok(found.map(|o| (generation, o)))
+    }
+
+    fn put(&self, store: &dyn Store, set: &str, generation: u64) -> Result<bool, StoreError> {
+        outcomes_put(store, set, self, generation)
+    }
+
+    fn lease(&mut self) -> (&str, &mut Option<String>, &mut Option<u64>) {
+        (&self.key, &mut self.execution, &mut self.renewed)
+    }
+
+    fn open(&self) -> bool {
+        !self.ended
     }
 }
 
@@ -293,7 +321,7 @@ impl Ops {
     /// admitted it, retried, answers that admission again, whatever
     /// happened since. Refused,
     /// changing nothing: `not_approver`; `unknown_plan_set` for an id no PR
-    /// shows (so every id on Google Cloud, where no set exists);
+    /// shows;
     /// `void_plan_set` for a set a push or a moved base made void, or one
     /// a newer plan set of its PR voided;
     /// `wrong_basis` for a comment on another issue or PR than the set's;
@@ -391,6 +419,7 @@ impl Ops {
             launcher: None,
             key: None,
             started: None,
+            unanswered: None,
             withdrawn: false,
         };
         self.admit(&basis, admission, &shown).await

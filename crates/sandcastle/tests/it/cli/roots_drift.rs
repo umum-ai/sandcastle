@@ -8,7 +8,7 @@ use common::{root_plans::FakePlans, roots_world::RootsWorld};
 
 #[tokio::test]
 async fn the_command_plans_now_and_reads_an_output() {
-    let w = RootsWorld::new(&[], false).await;
+    let w = RootsWorld::new(&[]).await;
     let plans = FakePlans::new();
     plans.drifted.lock().unwrap().push("roots/network".into());
     let dir = tempfile::tempdir().unwrap();

@@ -17,7 +17,8 @@ use crate::{
 use super::{
     drift::DriftState,
     drift_output::{DriftOutput, output_put},
-    drift_plan::{DriftRepo, DriftRun, drift_run_put, drift_run_read},
+    drift_plan::{DriftRepo, DriftRun},
+    lease::Holder,
 };
 
 /// A drift run, as `sandcastle drift-run` puts it together.
@@ -29,8 +30,8 @@ pub struct DriftExecution {
     pub binaries: Arc<Binaries>,
     /// The runs' scratch space: this one's directory there goes with it.
     pub work: PathBuf,
-    pub execution: String,
-    pub launch: String,
+    /// This execution, the holder of its run's lease.
+    pub me: Holder,
 }
 
 impl DriftExecution {
@@ -40,54 +41,50 @@ impl DriftExecution {
     ///
     /// When the Store fails.
     pub async fn run(&self, id: &str) -> Result<bool, StoreError> {
-        // the lease, taken again after a write that came first (the pass
-        // recording this start)
-        let run = loop {
-            let (generation, Some(mut run)) = drift_run_read(&*self.store)? else {
-                return Ok(false);
-            };
-            if run.id != id || run.key != self.launch || run.execution.is_some() || run.ended {
-                return Ok(false);
-            }
-            run.execution = Some(self.execution.clone());
-            if drift_run_put(&*self.store, &run, generation)? {
-                break run;
-            }
+        let store = &*self.store;
+        let Some(run) = self.me.take::<DriftRun>(store, id).await? else {
+            return Ok(false);
         };
-        let dir = self.work.join(format!("drift-{id}"));
+        (self.me)
+            .renewing::<DriftRun, _>(store, id, self.planning(&run))
+            .await
+    }
+
+    /// Plans the roots of `run`, whose lease it holds: `false` once it holds
+    /// it no more, and nothing is planned or kept from then on.
+    async fn planning(&self, run: &DriftRun) -> Result<bool, StoreError> {
+        let dir = self.work.join(format!("drift-{}", run.id));
         for (i, repo) in run.repos.iter().enumerate() {
-            self.plan_repo(&run, repo, &dir.join(i.to_string())).await?;
+            if !self.plan_repo(run, repo, &dir.join(i.to_string())).await? {
+                break;
+            }
         }
         // best effort: what stays is scratch
         let _ = std::fs::remove_dir_all(&dir);
-        while let (generation, Some(mut now)) = drift_run_read(&*self.store)? {
-            if now.id != id || now.ended {
-                break;
-            }
-            now.ended = true;
-            if drift_run_put(&*self.store, &now, generation)? {
-                break;
-            }
-        }
-        Ok(true)
+        (self.me).update(&*self.store, &run.id, |r: &mut DriftRun| r.ended = true)
     }
 
     /// Plans each root of `repo` under `dir`, its output written before the
-    /// next begins. A checkout or a binary that fails fails every root.
+    /// next begins: `false` once the lease is lost. A checkout or a binary
+    /// that fails fails every root.
     async fn plan_repo(
         &self,
         run: &DriftRun,
         repo: &DriftRepo,
         dir: &std::path::Path,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let Ok(commit) = &repo.commit else {
-            return Ok(());
+            return Ok(true);
         };
         if repo.roots.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
+        let leads = || self.me.leads::<DriftRun>(&*self.store, &run.id);
         let ready = self.ready(&repo.repo, commit, dir).await;
         for root in &repo.roots {
+            if !leads()? {
+                return Ok(false);
+            }
             let (state, output) = match &ready {
                 Ok((tree, binary, iac)) => {
                     let work = dir.join("roots").join(&root.name);
@@ -115,6 +112,9 @@ impl DriftExecution {
                 }
                 Err(e) => (DriftState::Failed, e.clone()),
             };
+            if !leads()? {
+                return Ok(false);
+            }
             output_put(
                 &*self.store,
                 &DriftOutput {
@@ -128,7 +128,7 @@ impl DriftExecution {
                 },
             )?;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// The checkout of `repo` at `commit` under `dir`, and the config's

@@ -39,6 +39,7 @@ fn stray(w: &RootsWorld, set: &str, key: &str) {
     let outcomes = Outcomes {
         key: key.into(),
         execution: Some("apply-stray".into()),
+        renewed: None,
         roots: all_applied(&["dns", "network"]),
         ended: true,
     };
@@ -64,7 +65,7 @@ async fn still_offered(w: &RootsWorld, n: u64, set: &str, base: &str) {
 
 #[tokio::test]
 async fn roots_admission_outcomes_without_one_do_not_count() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     let base = w.main().await;
@@ -82,7 +83,7 @@ async fn roots_admission_outcomes_without_one_do_not_count() {
 /// A saved set that says itself applied is published as not.
 #[tokio::test]
 async fn roots_admission_a_set_saved_as_applied_is_not() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, _, start) = approved(&mut w, NET_DNS.name).await;
     let base = w.main().await;
@@ -101,7 +102,7 @@ async fn roots_admission_a_set_saved_as_applied_is_not() {
 
 #[tokio::test]
 async fn roots_admission_outlives_the_hold_an_unlock_ends() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     plans.apply_fails.lock().unwrap().push("roots/dns".into());
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
@@ -118,7 +119,7 @@ async fn roots_admission_outlives_the_hold_an_unlock_ends() {
 
 #[tokio::test]
 async fn roots_admission_outlives_the_hold_a_merge_ends() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let plans = FakePlans::new();
     let (n, sets, base) = applied_both(&mut w, &plans).await;
     published(&w, n).await;

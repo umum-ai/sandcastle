@@ -113,7 +113,7 @@ impl Ops {
         let recorded =
             (pr.approved.iter()).any(|a| a.merged && pr.approval.as_deref() == Some(a.id.as_str()));
         let settled = pr.roots.is_empty() || pr.fork || pr.closed.is_some() || recorded;
-        if self.runs_roots() && !settled {
+        if !settled {
             let (_, drift) = drift_read(&*self.store, &basis.repo)?;
             if !drift.merges.contains_key(&pr.basis) {
                 self.closed(basis).await?;

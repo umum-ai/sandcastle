@@ -159,7 +159,13 @@ impl Executor for FakeExecutor {
         Ok(id)
     }
 
-    async fn start_root(&self, run: &str, key: &str, token: &str) -> anyhow::Result<String> {
+    async fn start_root(
+        &self,
+        run: &str,
+        _attempt: u64,
+        key: &str,
+        token: &str,
+    ) -> anyhow::Result<String> {
         let id = {
             let mut roots = self.roots.lock().unwrap();
             let id = format!("root-{}", roots.len() + 1);

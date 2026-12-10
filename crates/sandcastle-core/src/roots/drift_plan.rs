@@ -31,6 +31,7 @@ use super::{
     event::unavailable,
     follow::Run,
     keys::DRIFT_RUN,
+    lease::{Leased, Start},
     lock::locks_read,
 };
 
@@ -50,11 +51,34 @@ pub struct DriftRun {
     pub key: String,
     pub started: Option<String>,
     pub execution: Option<String>,
+    /// As of a root run ([`super::RunRecord`]): when its launcher got an
+    /// error for its start, and when the execution renewed its lease last.
+    pub unanswered: Option<u64>,
+    pub renewed: Option<u64>,
     pub repos: Vec<DriftRepo>,
     /// Its execution ended, or was found dead; then its outcomes were put
     /// on the repositories' drift.
     pub ended: bool,
     pub recorded: bool,
+}
+
+impl Leased for DriftRun {
+    fn read(store: &dyn Store, id: &str) -> Result<Option<(u64, Self)>, StoreError> {
+        let (generation, run) = drift_run_read(store)?;
+        Ok(run.filter(|r| r.id == id).map(|r| (generation, r)))
+    }
+
+    fn put(&self, store: &dyn Store, _: &str, generation: u64) -> Result<bool, StoreError> {
+        drift_run_put(store, self, generation)
+    }
+
+    fn lease(&mut self) -> (&str, &mut Option<String>, &mut Option<u64>) {
+        (&self.key, &mut self.execution, &mut self.renewed)
+    }
+
+    fn open(&self) -> bool {
+        !self.ended
+    }
 }
 
 /// What a drift run plans of one repository.
@@ -131,9 +155,6 @@ impl Ops {
     ///
     /// When the Store fails, or GitHub as the day's run is claimed.
     pub(crate) async fn drift_pass(&self, done: &mut Vec<String>) -> Result<(), OpError> {
-        if !self.runs_roots() {
-            return Ok(());
-        }
         self.settle_drift(done).await?;
         let (_, last) = drift_run_read(&*self.store)?;
         let today = rfc3339(self.clock.now())[..10].to_owned();
@@ -165,15 +186,10 @@ impl Ops {
     ///
     /// # Errors
     ///
-    /// `roots_unsupported` on Google Cloud, `no_roots` when the config in
-    /// effect has none, `github_unavailable`, or the Store's failure.
+    /// `no_roots` when the config in effect has none, `github_unavailable`
+    /// (the run claimed goes on when only the answer of its start was lost:
+    /// a pass settles it), or the Store's failure.
     pub async fn drift_plan(&self) -> Result<DriftPlanned, OpError> {
-        if !self.runs_roots() {
-            return Err(refused(
-                "roots_unsupported",
-                "long-lived roots do not run on Google Cloud yet: no drift plan is made".into(),
-            ));
-        }
         let config = self.current()?.filter(|c| !c.roots.all().is_empty());
         let config = config.ok_or_else(|| {
             refused(
@@ -246,6 +262,8 @@ impl Ops {
             key: crate::receipts::new_request_id()?,
             started: None,
             execution: None,
+            unanswered: None,
+            renewed: None,
             repos,
             // nothing to run when no token was minted
             ended: tokens.is_empty(),
@@ -266,8 +284,8 @@ impl Ops {
                 }
                 match &started {
                     Ok(id) => now.started = Some(id.clone()),
-                    // never started: its roots read failed
-                    Err(_) => now.ended = true,
+                    // it may run all the same: a pass settles it
+                    Err(_) => now.unanswered = Some(self.clock.now().as_secs()),
                 }
                 if drift_run_put(&*self.store, &now, generation)? {
                     break;
@@ -280,8 +298,14 @@ impl Ops {
 
     /// Whether the drift run `run`, not ended, is dead ([`Ops::start_dead`]).
     pub(super) async fn drift_dead(&self, run: &DriftRun) -> Result<bool, OpError> {
-        let execution = run.execution.clone().or_else(|| run.started.clone());
-        self.start_dead(execution, &run.launcher, &run.key).await
+        self.start_dead(&Start {
+            execution: run.execution.as_deref().or(run.started.as_deref()),
+            launcher: &run.launcher,
+            key: &run.key,
+            unanswered: run.unanswered,
+            renewed: run.renewed,
+        })
+        .await
     }
 
     /// The tip of `repo`'s default branch.
@@ -299,7 +323,7 @@ impl Ops {
     /// Ends the last drift run when it is dead, and puts the outcomes of
     /// one ended on each repository's drift, once.
     async fn settle_drift(&self, done: &mut Vec<String>) -> Result<(), OpError> {
-        let (generation, Some(mut run)) = drift_run_read(&*self.store)? else {
+        let (mut generation, Some(mut run)) = drift_run_read(&*self.store)? else {
             return Ok(());
         };
         if run.recorded {
@@ -311,10 +335,19 @@ impl Ops {
                 return Ok(());
             }
             run.ended = true;
+            // ended first: what its outputs say from here on stands
+            if !drift_run_put(&*self.store, &run, generation)? {
+                return Ok(());
+            }
             done.push(format!(
                 "the drift plan {} is dead: its roots not planned read failed",
                 run.id
             ));
+            let (at, now) = drift_run_read(&*self.store)?;
+            if now.as_ref() != Some(&run) {
+                return Ok(());
+            }
+            generation = at;
         }
         for repo in &run.repos {
             let mut found = BTreeMap::new();

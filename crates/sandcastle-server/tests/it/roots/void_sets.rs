@@ -52,7 +52,7 @@ async fn unchanged(w: &RootsWorld, n: u64, first: &str, plans: &FakePlans) {
 
 #[tokio::test]
 async fn roots_newer_plan_voids_older_sets_by_comment() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let plans = FakePlans::new();
     let (n, first) = planned(&mut w, NET_APP.name, &plans).await;
     let answer = apply_by_comment(&mut w, APPROVER, n, &first).await;
@@ -80,7 +80,7 @@ async fn roots_newer_plan_voids_older_sets_by_comment() {
 
 #[tokio::test]
 async fn roots_newer_plan_voids_older_sets_over_rest() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let plans = FakePlans::new();
     let (n, first) = planned(&mut w, NET_APP.name, &plans).await;
     let (status, applied) = rest_apply_keyed(&w, APPROVER, &first, Some("apply-network")).await;

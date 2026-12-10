@@ -23,6 +23,7 @@ use super::{
     RootPr,
     apply::ApplyView,
     keys::{LOCKS, PLAN_SETS, PLANS, ROOT_RUNS},
+    lease::Leased,
 };
 
 /// How many starts a root run gets before its roots read failed.
@@ -70,6 +71,12 @@ pub struct RunRecord {
     /// The execution its last start returned, once recorded.
     #[serde(default)]
     pub started: Option<String>,
+    /// When its launcher got an error for its last start, in seconds on the
+    /// clock: whether an execution runs is then its launch key's to tell.
+    pub unanswered: Option<u64>,
+    /// When the execution last renewed its lease, in seconds on the clock;
+    /// none where no lease is renewed ([`super::Holder::renews`]).
+    pub renewed: Option<u64>,
     /// Its starts since it was claimed or started afresh (at most
     /// [`STARTS`]), and the number of its last start among all its starts
     /// ever, from 1: the attempt whose plans and lock files it writes.
@@ -81,6 +88,26 @@ pub struct RunRecord {
     /// of its starts. An approval of the current id again starts it afresh.
     #[serde(default)]
     pub failed: Option<String>,
+}
+
+impl Leased for RunRecord {
+    fn read(store: &dyn Store, id: &str) -> Result<Option<(u64, Self)>, StoreError> {
+        run_read(store, id)
+    }
+
+    fn put(&self, store: &dyn Store, _: &str, generation: u64) -> Result<bool, StoreError> {
+        run_put(store, self, generation)
+    }
+
+    fn lease(&mut self) -> (&str, &mut Option<String>, &mut Option<u64>) {
+        (&self.key, &mut self.execution, &mut self.renewed)
+    }
+
+    /// One that gave up, or waits for its start afresh, keeps the key of
+    /// its last start, which takes nothing any more.
+    fn open(&self) -> bool {
+        self.set.is_none() && self.failed.is_none() && self.starts > 0
+    }
 }
 
 /// The plans a root run saved on a merge commit.

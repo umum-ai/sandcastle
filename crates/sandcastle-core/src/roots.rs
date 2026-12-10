@@ -55,6 +55,7 @@ mod drift_run;
 mod event;
 mod follow;
 pub mod keys;
+mod lease;
 mod lock;
 mod merge;
 mod outcomes;
@@ -79,8 +80,9 @@ pub use drift_output::{DriftOutput, KEPT};
 pub use drift_plan::{DriftPlanned, DriftRepo, DriftRun, drift_run_read};
 pub use drift_run::DriftExecution;
 pub(crate) use follow::Followed;
-pub use follow::WATCH;
+pub use follow::{Run, WATCH};
 pub use keys::{ROOT_APPLIES, ROOT_DRIFT, ROOT_LOCKS, ROOT_PRS, ROOT_RUNS};
+pub use lease::{Holder, LaunchMark};
 pub use lock::{
     Hold, RootLock, RootLocks, RootUnlocked, UnlockAnswer, locks_read, reopened, waits,
 };

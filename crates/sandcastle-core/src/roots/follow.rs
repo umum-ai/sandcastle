@@ -15,6 +15,8 @@ use std::{
     time::Duration,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     ops::{OpError, Ops},
     store::StoreError,
@@ -31,7 +33,9 @@ use super::{
 /// How often the runs followed are asked whether they ended.
 pub const WATCH: Duration = Duration::from_secs(2);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// The kinds of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Run {
     Plan,
     Apply,
@@ -133,9 +137,6 @@ impl Ops {
     /// [`super::owe_replies`] does once; index the open ones with it.
     pub(crate) fn roots_made(&self) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
         let mut made = Vec::new();
-        if !self.runs_roots() {
-            return Ok(made);
-        }
         for prefix in [ROOT_PRS, ROOT_LOCKS, ROOT_DRIFT] {
             for key in self.store.list(prefix)? {
                 if let Some(record) = self.store.get(&key)? {

@@ -1,14 +1,18 @@
 //! The `Executor` on Cloud Run jobs (PRD §8): each `converge` is an
-//! execution of the one converge job, its arguments and GitHub access
-//! given as the run's container overrides.
+//! execution of the one converge job, each run of the long-lived roots
+//! (`root-run`, `root-apply`, `drift-run`) one of the roots job, its
+//! arguments and GitHub access given as the run's container overrides.
 //!
-//! A launch is recorded in the Store at `launches/<key>`: first the mark
-//! (`{}`, written only if absent), before the run request, so a launcher
-//! killed after it leaves a launch that began; then, written over the mark at
-//! its generation, `{"execution": <id>}`. A launcher killed between the two
-//! leaves the mark: [`CloudRun::launched`] then looks for the execution by
-//! the `--launch <key>` of its arguments, and finds none when the request
-//! never created one (the launch is lost, its start used).
+//! A launch is recorded in the Store at `launches/<key>`, a root's at
+//! `roots/launches/<key>` ([`LAUNCHES`]): first the mark (`{}`, a root's
+//! [`LaunchMark`]; written only if absent), before the run request, so a
+//! launcher killed after it leaves a launch that began; then, written over
+//! the mark at its generation, the same with `"execution": <id>`. A launcher
+//! killed between the two leaves the mark: [`CloudRun::launched`] then looks
+//! for the execution by the `--launch <key>` of its arguments, in the job of
+//! the mark, and finds none when the request never created one (the launch
+//! is lost, its start used). A launcher that lives and gets no answer looks
+//! for it the same way at once; an error says that none was found yet.
 //!
 //! The execution does not act as the App: with repositories to read, the
 //! launcher mints a token reading exactly those, before the mark (a failed
@@ -16,9 +20,10 @@
 //! remover ([`Remover`]) is launched the same way, `remove --settings …
 //! --launch <key>`, with no token and no environment.
 //! Liveness: a `process.` id is a `serve`'s or `reconcile`'s
-//! ([`crate::process`]); any other is an execution, alive until it completes.
+//! ([`crate::process`]); any other is an execution, of the job its name
+//! begins with (`<job>-<suffix>`), alive until it completes.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
@@ -26,6 +31,7 @@ use reqwest::{Method, StatusCode};
 use sandcastle_core::{
     clock::Clock,
     providers::{Executor, Launch, Remover, RepoTokens},
+    roots::{LaunchMark, Run, keys::LAUNCHES},
     store::Store,
 };
 use serde::Deserialize;
@@ -39,12 +45,16 @@ pub const TOKEN_VAR: &str = "SANDCASTLE_GITHUB_TOKEN";
 /// The variable holding the repositories the token reads: `owner/name`,
 /// space separated.
 pub const REPOS_VAR: &str = "SANDCASTLE_GITHUB_REPOS";
+/// The variable holding a drift run's tokens, a JSON object by repository.
+pub const TOKENS_VAR: &str = "SANDCASTLE_GITHUB_TOKENS";
 
 pub struct CloudRun {
     /// Cloud Run's Admin API ([`crate::Endpoints::run`]).
     pub base: String,
     /// `projects/{project}/locations/{region}/jobs/{converge_job}`.
     pub job: String,
+    /// The same of the roots job.
+    pub roots_job: String,
     /// The `--settings` path in the job's container.
     pub settings: String,
     pub credentials: Arc<Credentials>,
@@ -99,7 +109,7 @@ struct Page {
     next_page_token: Option<String>,
 }
 
-/// What the Store holds at `launches/<key>` once the execution is known.
+/// What the Store holds of a launch once the execution is known.
 #[derive(Deserialize)]
 struct Record {
     execution: Option<String>,
@@ -124,13 +134,33 @@ impl Execution {
     }
 }
 
+fn mark(kind: Run, run: &str, attempt: u64) -> LaunchMark {
+    LaunchMark {
+        kind,
+        run: run.into(),
+        attempt,
+        execution: None,
+    }
+}
+
 fn query(text: &str) -> String {
     byte_serialize(text.as_bytes()).collect()
 }
 
 impl CloudRun {
-    fn url(&self, rest: &str) -> String {
-        format!("{}/v2/{}{rest}", self.base.trim_end_matches('/'), self.job)
+    fn url(&self, job: &str, rest: &str) -> String {
+        format!("{}/v2/{job}{rest}", self.base.trim_end_matches('/'))
+    }
+
+    /// The job of the execution `id`: the roots job when its name is that
+    /// job's, `-` and a suffix that holds none.
+    fn job_of(&self, id: &str) -> &str {
+        let roots = self.roots_job.rsplit('/').next();
+        if id.rsplit_once('-').map(|(job, _)| job) == roots {
+            &self.roots_job
+        } else {
+            &self.job
+        }
     }
 
     /// Sends a request with the token: the answer's status and body.
@@ -176,28 +206,78 @@ impl CloudRun {
         serde_json::from_slice(&answer).with_context(|| format!("the answer of {method} {url}"))
     }
 
-    /// Marks `key`, runs the job with `args` in place of its own (and `env`
-    /// added to its own), records the execution over the mark: its id.
-    async fn run(&self, key: &str, args: &[&str], env: Option<Value>) -> anyhow::Result<String> {
-        let record = format!("launches/{key}");
-        let mark = self.store.put(&record, b"{}", 0)?;
+    /// Marks the launch `key` in `record` as `mark`, runs `job` with `args`
+    /// in place of its own (and `env` added to its own), records the
+    /// execution over the mark: its id. A request answered by an error, or
+    /// not at all, may have made the execution: it is looked for by its key.
+    async fn run(
+        &self,
+        (job, record, key): (&str, &str, &str),
+        mut mark: Value,
+        args: &[&str],
+        env: Option<Value>,
+    ) -> anyhow::Result<String> {
+        let marked = self.store.put(record, mark.to_string().as_bytes(), 0)?;
         let mut container = json!({ "args": args });
         if let Some(env) = env {
             container["env"] = env;
         }
         let body = json!({"overrides": {"containerOverrides": [container]}});
-        let operation: Operation = self
-            .call(Method::POST, &self.url(":run"), Some(&body))
-            .await?;
-        let id = operation.metadata.id().to_owned();
-        let value = json!({ "execution": id }).to_string();
-        self.store.put(&record, value.as_bytes(), mark)?;
+        let url = self.url(job, ":run");
+        let answer = self.call::<Operation>(Method::POST, &url, Some(&body));
+        let id = match answer.await {
+            Ok(operation) => operation.metadata.id().to_owned(),
+            Err(e) => match self.find(job, key).await {
+                Ok(Some(id)) => id,
+                _ => return Err(e),
+            },
+        };
+        mark["execution"] = json!(id);
+        (self.store).put(record, mark.to_string().as_bytes(), marked)?;
         Ok(id)
     }
 
-    /// The execution launched as `key` among the job's, every page read.
-    async fn find(&self, key: &str) -> anyhow::Result<Option<String>> {
-        let first = self.url("/executions");
+    /// [`CloudRun::run`] of the converge job, marked under `launches/`.
+    async fn converge(
+        &self,
+        key: &str,
+        args: &[&str],
+        env: Option<Value>,
+    ) -> anyhow::Result<String> {
+        let record = format!("launches/{key}");
+        self.run((&self.job, &record, key), json!({}), args, env)
+            .await
+    }
+
+    /// [`CloudRun::run`] of the roots job: `verb` for `mark`'s run, given
+    /// `token` in the variable `var`.
+    async fn root(
+        &self,
+        verb: &str,
+        key: &str,
+        mark: LaunchMark,
+        (var, token): (&str, &str),
+    ) -> anyhow::Result<String> {
+        let args = [
+            verb,
+            "--settings",
+            &self.settings,
+            "--run",
+            &mark.run,
+            "--launch",
+            key,
+        ];
+        let env = json!([{"name": var, "value": token}]);
+        let record = format!("{LAUNCHES}{key}");
+        let job = (self.roots_job.as_str(), record.as_str(), key);
+        self.run(job, serde_json::to_value(&mark)?, &args, Some(env))
+            .await
+    }
+
+    /// The execution launched as `key` among those of `job`, every page
+    /// read.
+    async fn find(&self, job: &str, key: &str) -> anyhow::Result<Option<String>> {
+        let first = self.url(job, "/executions");
         let mut url = first.clone();
         loop {
             let page: Page = self.call(Method::GET, &url, None).await?;
@@ -246,14 +326,41 @@ impl Executor for CloudRun {
                 {"name": REPOS_VAR, "value": repos.join(" ")},
             ])
         });
-        self.run(key, &args, env).await
+        self.converge(key, &args, env).await
+    }
+
+    async fn start_root(
+        &self,
+        run: &str,
+        attempt: u64,
+        key: &str,
+        token: &str,
+    ) -> anyhow::Result<String> {
+        let mark = mark(Run::Plan, run, attempt);
+        self.root("root-run", key, mark, (TOKEN_VAR, token)).await
+    }
+
+    async fn start_apply(&self, set: &str, key: &str, token: &str) -> anyhow::Result<String> {
+        let mark = mark(Run::Apply, set, 1);
+        self.root("root-apply", key, mark, (TOKEN_VAR, token)).await
+    }
+
+    async fn start_drift(
+        &self,
+        run: &str,
+        key: &str,
+        tokens: &BTreeMap<String, String>,
+    ) -> anyhow::Result<String> {
+        let (mark, tokens) = (mark(Run::Drift, run, 1), serde_json::to_string(tokens)?);
+        self.root("drift-run", key, mark, (TOKENS_VAR, &tokens))
+            .await
     }
 
     async fn alive(&self, id: &str) -> anyhow::Result<bool> {
         if id.starts_with(process::PREFIX) {
             return process::alive(&*self.store, &*self.clock, id);
         }
-        let url = self.url(&format!("/executions/{id}"));
+        let url = self.url(self.job_of(id), &format!("/executions/{id}"));
         let (status, answer) = self.send(Method::GET, &url, None).await?;
         match status {
             StatusCode::NOT_FOUND => Ok(false),
@@ -270,7 +377,11 @@ impl Executor for CloudRun {
     }
 
     async fn launched(&self, key: &str) -> anyhow::Result<Launch> {
-        let Some(record) = self.store.get(&format!("launches/{key}"))? else {
+        let (record, job) = match self.store.get(&format!("{LAUNCHES}{key}"))? {
+            Some(record) => (Some(record), &self.roots_job),
+            None => (self.store.get(&format!("launches/{key}"))?, &self.job),
+        };
+        let Some(record) = record else {
             return Ok(Launch::NotBegun);
         };
         let record: Record = serde_json::from_slice(&record.value).context("a launch record")?;
@@ -278,7 +389,7 @@ impl Executor for CloudRun {
             return Ok(Launch::Execution(id));
         }
         Ok(self
-            .find(key)
+            .find(job, key)
             .await?
             .map_or(Launch::Lost, Launch::Execution))
     }
@@ -290,6 +401,6 @@ impl Executor for CloudRun {
 impl Remover for CloudRun {
     async fn launch(&self, key: &str) -> anyhow::Result<String> {
         let args = ["remove", "--settings", &self.settings, "--launch", key];
-        self.run(key, &args, None).await
+        self.converge(key, &args, None).await
     }
 }

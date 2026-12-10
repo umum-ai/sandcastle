@@ -24,7 +24,7 @@ pub(super) const APP: Branch = Branch {
 
 /// The world with [`APP`]'s PR opened: its number.
 pub(super) async fn opened() -> (RootsWorld, u64) {
-    let mut w = RootsWorld::new(&[APP], false).await;
+    let mut w = RootsWorld::new(&[APP]).await;
     let n = w.open(APP.name).await;
     (w, n)
 }

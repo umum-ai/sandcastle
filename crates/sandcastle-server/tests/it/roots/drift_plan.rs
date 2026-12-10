@@ -71,7 +71,7 @@ pub async fn rest(w: &RootsWorld, method: &str, user: Option<usize>, path: &str)
 
 #[tokio::test]
 async fn once_a_day() {
-    let w = RootsWorld::new(&[], false).await;
+    let w = RootsWorld::new(&[]).await;
     let plans = FakePlans::new();
     passes(&w, 3).await;
     assert_eq!(drifts(&w).len(), 1, "claimed by the first pass alone");
@@ -92,7 +92,7 @@ async fn once_a_day() {
 #[tokio::test]
 async fn a_drifted_root_is_listed() {
     // edge lives in another repository than the other roots
-    let w = RootsWorld::new(&[], false).await;
+    let w = RootsWorld::new(&[]).await;
     let plans = FakePlans::new();
     plans.drifted.lock().unwrap().push("roots/network".into());
     w.pass().await;
@@ -126,7 +126,7 @@ async fn a_drifted_root_is_listed() {
 
 #[tokio::test]
 async fn clear_and_failed_roots_are_listed() {
-    let w = RootsWorld::new(&[], false).await;
+    let w = RootsWorld::new(&[]).await;
     let plans = FakePlans::new();
     plans.drifted.lock().unwrap().push("roots/network".into());
     plans.fails.lock().unwrap().push("roots/dns".into());
@@ -155,7 +155,7 @@ async fn clear_and_failed_roots_are_listed() {
 
 #[tokio::test]
 async fn a_held_root_is_skipped() {
-    let mut w = RootsWorld::new(&[NET], false).await;
+    let mut w = RootsWorld::new(&[NET]).await;
     let plans = FakePlans::new();
     // the day's run before any root is held
     w.pass().await;
@@ -183,7 +183,7 @@ async fn a_held_root_is_skipped() {
 
 #[tokio::test]
 async fn the_drift_plan_changes_nothing() {
-    let w = RootsWorld::new(&[], false).await;
+    let w = RootsWorld::new(&[]).await;
     let plans = FakePlans::new();
     plans.drifted.lock().unwrap().push("roots/network".into());
     w.pass().await;
@@ -219,7 +219,7 @@ async fn the_drift_plan_changes_nothing() {
 
 #[tokio::test]
 async fn the_command_plans_again_now() {
-    let w = RootsWorld::new(&[], false).await;
+    let w = RootsWorld::new(&[]).await;
     let plans = FakePlans::new();
     w.pass().await;
     // one runs: the command answers it
@@ -245,7 +245,7 @@ async fn the_command_plans_again_now() {
 
 #[tokio::test]
 async fn the_output_link_checks_allow() {
-    let w = RootsWorld::new(&[], false).await;
+    let w = RootsWorld::new(&[]).await;
     let plans = FakePlans::new();
     plans.drifted.lock().unwrap().push("roots/network".into());
     w.pass().await;
@@ -263,20 +263,4 @@ async fn the_output_link_checks_allow() {
     assert!(!body.contains("/logs/"), "no capability link: {body}");
     let (code, missing) = rest(&w, "GET", Some(AGENT), "/2000-01-01.9/network").await;
     assert_eq!((code, &missing["code"]), (404, &json!("not_found")));
-}
-
-#[tokio::test]
-async fn no_drift_on_google_cloud() {
-    let w = RootsWorld::new(&[], true).await;
-    passes(&w, 2).await;
-    w.h.clock.advance(DAY);
-    passes(&w, 2).await;
-    assert!(drifts(&w).is_empty());
-    assert_eq!(
-        w.h.store.list(keys::ROOT_DRIFT).unwrap(),
-        Vec::<String>::new()
-    );
-    assert_eq!(issue(&w).await, None);
-    let (code, refused) = rest(&w, "POST", Some(APPROVER), "").await;
-    assert_eq!((code, &refused["code"]), (501, &json!("roots_unsupported")));
 }

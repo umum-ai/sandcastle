@@ -24,7 +24,7 @@ use drift_plan::{DAY, plan_now, ran, rest, run_last};
 
 /// A world whose root `network` drifted, its run ended and not recorded yet.
 async fn drifted() -> (RootsWorld, Arc<FakePlans>, DriftStart) {
-    let w = RootsWorld::new(&[], false).await;
+    let w = RootsWorld::new(&[]).await;
     let plans = FakePlans::new();
     plans.drifted.lock().unwrap().push("roots/network".into());
     w.pass().await;
@@ -77,7 +77,7 @@ async fn links(w: &RootsWorld, run: &DriftStart) -> bool {
 /// answered that edit, though its run is older than that by then.
 #[tokio::test]
 async fn an_output_stays_while_the_issue_links_it() {
-    let w = RootsWorld::new(&[], false).await;
+    let w = RootsWorld::new(&[]).await;
     let plans = FakePlans::new();
     plans.drifted.lock().unwrap().push("roots/network".into());
     w.pass().await;
@@ -124,7 +124,7 @@ async fn an_output_stays_while_the_issue_links_it() {
 /// old link open as long as GitHub shows it.
 #[tokio::test]
 async fn an_issue_of_a_lost_answer_is_found_once_clear() {
-    let w = RootsWorld::new(&[], false).await;
+    let w = RootsWorld::new(&[]).await;
     let plans = FakePlans::new();
     plans.drifted.lock().unwrap().push("roots/network".into());
     w.pass().await;
@@ -155,7 +155,7 @@ async fn an_issue_of_a_lost_answer_is_found_once_clear() {
 /// gone: no issue is opened, and the search ends.
 #[tokio::test]
 async fn an_issue_never_opened_is_not_opened_once_clear() {
-    let w = RootsWorld::new(&[], false).await;
+    let w = RootsWorld::new(&[]).await;
     let plans = FakePlans::new();
     plans.drifted.lock().unwrap().push("roots/network".into());
     w.pass().await;
@@ -173,7 +173,7 @@ async fn an_issue_never_opened_is_not_opened_once_clear() {
 /// a later body is shown.
 #[tokio::test]
 async fn an_edit_of_a_lost_answer_keeps_its_output() {
-    let w = RootsWorld::new(&[], false).await;
+    let w = RootsWorld::new(&[]).await;
     let plans = FakePlans::new();
     plans.drifted.lock().unwrap().push("roots/network".into());
     w.pass().await;

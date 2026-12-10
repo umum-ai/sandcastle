@@ -49,9 +49,6 @@ impl Ops {
     ///
     /// When the Store fails to list the records.
     pub(crate) async fn publish_drift(&self, done: &mut Vec<String>) -> Result<(), OpError> {
-        if !self.runs_roots() {
-            return Ok(());
-        }
         for key in self.store.list(ROOT_DRIFT)? {
             let repo = key[ROOT_DRIFT.len()..].replacen('.', "/", 1);
             if let Err(e) = self.publish_drift_of(&repo, done).await {

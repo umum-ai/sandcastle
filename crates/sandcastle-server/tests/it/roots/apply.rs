@@ -29,7 +29,7 @@ const B: &str = "1.11.0";
 /// source publishes [`A`] and [`B`].
 async fn on_a() -> RootsWorld {
     let iac = format!("iac: {{binary: tofu, version: {A}}}\n");
-    let w = RootsWorld::new_with(&[NET_DNS], false, &iac).await;
+    let w = RootsWorld::new_with(&[NET_DNS], &iac).await;
     let source = w.h.settings.iac_releases.clone();
     for v in [A, B] {
         let exe = crate::common::releases::exe(v, "release");
@@ -112,7 +112,7 @@ async fn apply_by_comment_applies_saved_plans() {
 
 #[tokio::test]
 async fn apply_over_rest_applies_saved_plans() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     let (status, answer) = rest_apply(&w, APPROVER, &set).await;
@@ -144,7 +144,7 @@ async fn apply_over_rest_applies_saved_plans() {
 
 #[tokio::test]
 async fn apply_over_mcp_refused() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     let before = w.reply(n).await;
@@ -180,7 +180,7 @@ async fn apply_over_mcp_refused() {
 
 #[tokio::test]
 async fn apply_by_non_approver_refused() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     let before = w.reply(n).await;
@@ -198,7 +198,7 @@ async fn apply_on_wrong_pr_refused() {
         base: "main",
         files: &[("roots/dns/main.tf", "# dns, changed\n")],
     };
-    let mut w = RootsWorld::new(&[NET_DNS, DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS, DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     let other = w.open(DNS.name).await;
@@ -212,7 +212,7 @@ async fn apply_on_wrong_pr_refused() {
 
 #[tokio::test]
 async fn failed_plan_has_nothing_to_apply() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     plans.fails.lock().unwrap().push("roots/dns".into());
     let (n, _, start) = planning::approved(&mut w, NET_DNS.name).await;
@@ -236,7 +236,7 @@ async fn failed_plan_has_nothing_to_apply() {
 
 #[tokio::test]
 async fn apply_run_gets_read_only_token() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     apply_by_comment(&mut w, APPROVER, n, &set).await;

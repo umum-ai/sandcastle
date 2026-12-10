@@ -55,7 +55,7 @@ impl Flow {
     /// The world with `branches`, its first pass over: the day's drift run
     /// lives, to plan on `plans`.
     pub async fn drifting(branches: &[Branch<'_>], plans: Arc<FakePlans>) -> Self {
-        let w = RootsWorld::new(branches, false).await;
+        let w = RootsWorld::new(branches).await;
         let ops = w.f.ops.clone();
         let from = w.h.clock.now();
         let serve = tokio::spawn(async move { ops.background().await });

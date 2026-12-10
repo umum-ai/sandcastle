@@ -77,7 +77,7 @@ async fn unmerged(w: &RootsWorld, n: u64, sets: &[String; 2], merge: &str, old: 
 
 #[tokio::test]
 async fn roots_moved_base_reads_applied_unmerged() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let plans = FakePlans::new();
     let (n, sets, _) = applied_both(&mut w, &plans).await;
     let (old, merge) = (w.id(n), w.record(n).approved.unwrap().merge.unwrap());
@@ -112,7 +112,7 @@ async fn moved_to_head(
 
 #[tokio::test]
 async fn roots_base_moved_to_the_head_reads_applied_unmerged() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let plans = FakePlans::new();
     let (n, sets, merge, old) = moved_to_head(&mut w, &plans).await;
     let pull = w.pull(n).await;
@@ -141,7 +141,7 @@ async fn roots_base_moved_to_the_head_reads_applied_unmerged() {
 #[tokio::test]
 async fn roots_base_moved_to_the_head_once_applied_reads_merged() {
     for armed in [false, true] {
-        let mut w = RootsWorld::new(&[NET_APP], false).await;
+        let mut w = RootsWorld::new(&[NET_APP]).await;
         let plans = FakePlans::new();
         let (n, _, _) = applied_both(&mut w, &plans).await;
         let (id, head) = (w.id(n), w.record(n).head);
@@ -165,7 +165,7 @@ async fn roots_base_moved_to_the_head_once_applied_reads_merged() {
 
 #[tokio::test]
 async fn roots_status_on_a_base_moved_to_the_head() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let plans = FakePlans::new();
     let (n, _, merge, _) = moved_to_head(&mut w, &plans).await;
     let (code, read) = status(&w, APPROVER, n).await;
@@ -186,7 +186,7 @@ async fn roots_status_on_a_base_moved_to_the_head() {
 
 #[tokio::test]
 async fn roots_base_at_the_head_is_planned_and_recorded_merged() {
-    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let mut w = RootsWorld::new(&[NET_APP]).await;
     let plans = FakePlans::new();
     let (n, _, _, _) = moved_to_head(&mut w, &plans).await;
     let (head, made, before) = (w.main().await, w.created().await.len(), starts(&w).len());

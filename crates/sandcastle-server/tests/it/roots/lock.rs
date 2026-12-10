@@ -19,7 +19,7 @@ use status::status;
 
 #[tokio::test]
 async fn a_held_root_waits_for_its_holder() {
-    let mut w = RootsWorld::new(&[ALL, NET], false).await;
+    let mut w = RootsWorld::new(&[ALL, NET]).await;
     let plans = FakePlans::new();
     let one = w.open(ALL.name).await;
     let (two, set) = plan_pr(&mut w, NET.name, &plans).await;
@@ -65,7 +65,7 @@ async fn a_held_root_waits_for_its_holder() {
 
 #[tokio::test]
 async fn a_published_set_waits_once_its_root_is_held() {
-    let mut w = RootsWorld::new(&[NET_DNS, NET], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS, NET]).await;
     let plans = FakePlans::new();
     let (one, old) = plan_pr(&mut w, NET_DNS.name, &plans).await;
     let (two, set) = plan_pr(&mut w, NET.name, &plans).await;
@@ -95,7 +95,7 @@ async fn a_published_set_waits_once_its_root_is_held() {
 
 #[tokio::test]
 async fn the_status_shows_each_roots_holder() {
-    let mut w = RootsWorld::new(&[NET_DNS, NET], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS, NET]).await;
     let plans = FakePlans::new();
     let one = w.open(NET_DNS.name).await;
     let (two, set) = plan_pr(&mut w, NET.name, &plans).await;
@@ -116,7 +116,7 @@ async fn the_status_shows_each_roots_holder() {
 
 #[tokio::test]
 async fn an_apply_of_a_held_root_is_refused() {
-    let mut w = RootsWorld::new(&[NET_DNS, NET], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS, NET]).await;
     let plans = FakePlans::new();
     let (one, old) = plan_pr(&mut w, NET_DNS.name, &plans).await;
     let (two, set) = plan_pr(&mut w, NET.name, &plans).await;
@@ -138,7 +138,7 @@ async fn an_apply_of_a_held_root_is_refused() {
 
 #[tokio::test]
 async fn competing_admissions_hold_whole_sets() {
-    let mut w = RootsWorld::new(&[NET_DNS, NET], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS, NET]).await;
     let plans = FakePlans::new();
     let (one, both) = plan_pr(&mut w, NET_DNS.name, &plans).await;
     let (two, set) = plan_pr(&mut w, NET.name, &plans).await;
@@ -173,7 +173,7 @@ async fn competing_admissions_hold_whole_sets() {
 
 #[tokio::test]
 async fn an_admission_commits_once() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = plan_pr(&mut w, NET_DNS.name, &plans).await;
     // stopped before its commit point: no hold, nothing to run
@@ -212,7 +212,7 @@ async fn an_admission_commits_once() {
 
 #[tokio::test]
 async fn a_released_root_is_planned_for_the_waiting_pr() {
-    let mut w = RootsWorld::new(&[NET_DNS, NET], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS, NET]).await;
     let plans = FakePlans::new();
     let (one, old) = plan_pr(&mut w, NET_DNS.name, &plans).await;
     let (two, set) = plan_pr(&mut w, NET.name, &plans).await;
@@ -245,7 +245,7 @@ async fn a_released_root_is_planned_for_the_waiting_pr() {
 
 #[tokio::test]
 async fn a_hand_merged_holder_releases_the_waiting_pr() {
-    let mut w = RootsWorld::new(&[planning::NET_APP, NET], false).await;
+    let mut w = RootsWorld::new(&[planning::NET_APP, NET]).await;
     let plans = FakePlans::new();
     let (two, set) = plan_pr(&mut w, NET.name, &plans).await;
     hold(&mut w, two, &set).await;
@@ -292,7 +292,7 @@ async fn a_hand_merged_holder_releases_the_waiting_pr() {
 #[tokio::test]
 async fn a_carried_approval_has_limits() {
     // pushed while it waits
-    let mut w = RootsWorld::new(&[planning::NET_APP, NET], false).await;
+    let mut w = RootsWorld::new(&[planning::NET_APP, NET]).await;
     let plans = FakePlans::new();
     let (two, set) = plan_pr(&mut w, NET.name, &plans).await;
     hold(&mut w, two, &set).await;
@@ -308,7 +308,7 @@ async fn a_carried_approval_has_limits() {
     assert!(w.record(one).approved.is_none());
 
     // a root its last approval did not select
-    let mut w = RootsWorld::new(&[NET, NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET, NET_DNS]).await;
     let (two, set) = plan_pr(&mut w, NET_DNS.name, &plans).await;
     hold(&mut w, two, &set).await;
     let one = w.open(NET.name).await;
@@ -334,7 +334,7 @@ async fn a_carried_approval_has_limits() {
 /// PR `n` of [`NET`] planned, applied and its run ended, no pass since:
 /// the world, the PR's number and its set.
 async fn applied_net(plans: &std::sync::Arc<FakePlans>) -> (RootsWorld, u64, String) {
-    let mut w = RootsWorld::new(&[NET], false).await;
+    let mut w = RootsWorld::new(&[NET]).await;
     let (n, set) = plan_pr(&mut w, NET.name, plans).await;
     hold(&mut w, n, &set).await;
     assert!(run_apply(&w, &apply_start(&w, &set), plans).await);
@@ -356,7 +356,7 @@ async fn a_hold_outlives_close_interrupt_and_a_moved_base() {
     );
 
     // its apply interrupted
-    let mut w = RootsWorld::new(&[NET], false).await;
+    let mut w = RootsWorld::new(&[NET]).await;
     let (n, set) = plan_pr(&mut w, NET.name, &plans).await;
     hold(&mut w, n, &set).await;
     w.h.executor.kill(&apply_start(&w, &set).id);

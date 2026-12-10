@@ -9,13 +9,12 @@
 
 use crate::{
     ops::{OpError, Ops},
-    providers::Launch,
     store::{Store, StoreError},
 };
 
 use super::{
     RootPr,
-    event::unavailable,
+    lease::Start,
     lock::locks_read,
     run::{RunRecord, STARTS, run_put, run_read, saved_set},
     start::due,
@@ -70,32 +69,14 @@ impl Ops {
     /// Whether `run`'s last start is dead ([`Ops::start_dead`]): the
     /// lease's execution, or the one its start returned.
     pub(super) async fn plan_dead(&self, run: &RunRecord) -> Result<bool, OpError> {
-        let id = run.execution.clone().or_else(|| run.started.clone());
-        self.start_dead(id, &run.launcher, &run.key).await
-    }
-
-    /// Whether the start `key` of `launcher` is dead: its execution `id`
-    /// not alive; with none recorded, the launcher dead and its key launched
-    /// nothing alive.
-    pub(super) async fn start_dead(
-        &self,
-        mut id: Option<String>,
-        launcher: &str,
-        key: &str,
-    ) -> Result<bool, OpError> {
-        let gone = |e: anyhow::Error| unavailable(format!("{e:#}"));
-        if id.is_none() {
-            if self.executor.alive(launcher).await.map_err(gone)? {
-                return Ok(false);
-            }
-            if let Launch::Execution(started) = self.executor.launched(key).await.map_err(gone)? {
-                id = Some(started);
-            }
-        }
-        Ok(match id {
-            Some(id) => !self.executor.alive(&id).await.map_err(gone)?,
-            None => true,
+        self.start_dead(&Start {
+            execution: run.execution.as_deref().or(run.started.as_deref()),
+            launcher: &run.launcher,
+            key: &run.key,
+            unanswered: run.unanswered,
+            renewed: run.renewed,
         })
+        .await
     }
 }
 

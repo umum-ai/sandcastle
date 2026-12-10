@@ -129,7 +129,13 @@ impl Executor for LocalExecutor {
         self.launch(key, &self.command(name, seq, key), &log).await
     }
 
-    async fn start_root(&self, run: &str, key: &str, token: &str) -> anyhow::Result<String> {
+    async fn start_root(
+        &self,
+        run: &str,
+        _attempt: u64,
+        key: &str,
+        token: &str,
+    ) -> anyhow::Result<String> {
         let log = self.logs.join(format!("roots-{run}.log"));
         self.launch(key, &self.root_command(run, key, token), &log)
             .await

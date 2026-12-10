@@ -125,7 +125,7 @@ async fn roots_approve_with_cli_makes_merge_commit() {
         base: "main",
         files: &[("roots/app/main.tf", "# app, changed\n")],
     };
-    let mut w = RootsWorld::new(&[app], false).await;
+    let mut w = RootsWorld::new(&[app]).await;
     let n = w.open("change-app").await;
     let id = w.id(n);
     let dir = tempfile::tempdir().unwrap();
@@ -187,7 +187,7 @@ async fn roots_apply_with_cli() {
             ("roots/dns/main.tf", "# dns, changed\n"),
         ],
     };
-    let mut w = RootsWorld::new(&[branch], false).await;
+    let mut w = RootsWorld::new(&[branch]).await;
     let n = w.open("change-network-dns").await;
     let id = w.id(n);
     w.comment(2, PLATFORM, n, &format!("sandcastle approve {id}"))

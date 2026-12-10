@@ -82,6 +82,7 @@ pub async fn check(scope: &Scope<'_>) -> anyhow::Result<Checked> {
     let adapter = CloudRun {
         base: bases.run.clone(),
         job: job.clone(),
+        roots_job: String::new(),
         settings: "/nowhere".into(),
         credentials: api.credentials.clone(),
         store,

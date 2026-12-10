@@ -52,7 +52,7 @@ async fn waits(w: &RootsWorld, n: u64) {
 
 #[tokio::test]
 async fn roots_merge_commit_leaves_base() {
-    let mut w = RootsWorld::new(&[APP], false).await;
+    let mut w = RootsWorld::new(&[APP]).await;
     let n = w.open(APP.name).await;
     let main = w.main().await;
     let id = approve(&mut w, n).await;
@@ -94,7 +94,7 @@ async fn roots_merge_commit_leaves_base() {
 
 #[tokio::test]
 async fn roots_stale_test_merge_ignored() {
-    let mut w = RootsWorld::new(&[APP, DNS], false).await;
+    let mut w = RootsWorld::new(&[APP, DNS]).await;
     let (n, other) = (w.open(APP.name).await, w.open(DNS.name).await);
     // GitHub's test merge of the first head kept as the PR moves on
     w.hold(n, "frozen").await;
@@ -131,7 +131,7 @@ async fn roots_stale_test_merge_ignored() {
 
 #[tokio::test]
 async fn roots_mergeability_pending_waits() {
-    let mut w = RootsWorld::new(&[APP, DNS], false).await;
+    let mut w = RootsWorld::new(&[APP, DNS]).await;
     let (n, other) = (w.open(APP.name).await, w.open(DNS.name).await);
     w.hold(n, "pending").await;
     assert_eq!(w.pull(n).await["mergeable"], Value::Null);
@@ -156,7 +156,7 @@ async fn roots_mergeability_pending_waits() {
 
 #[tokio::test]
 async fn roots_unmergeable_answered() {
-    let mut w = RootsWorld::new(&[APP], false).await;
+    let mut w = RootsWorld::new(&[APP]).await;
     // main changes the same file otherwise since the branch left it
     w.push("main", &[("roots/app/main.tf", "# app, otherwise\n")])
         .await;
@@ -181,7 +181,7 @@ async fn roots_unmergeable_answered() {
 /// an approval: the merge commit is made with no interval passed.
 #[tokio::test]
 async fn roots_approval_starts_a_pass_of_serve() {
-    let mut w = RootsWorld::new(&[APP], false).await;
+    let mut w = RootsWorld::new(&[APP]).await;
     let n = w.open(APP.name).await;
     let ops = w.f.ops.clone();
     let background = tokio::spawn(async move { ops.background().await });

@@ -336,6 +336,7 @@ impl Ops {
             Some((generation, mut run)) => {
                 (run.launcher, run.key) = (self.me.clone(), key);
                 (run.execution, run.started) = (None, None);
+                (run.unanswered, run.renewed) = (None, None);
                 (run.starts, run.attempt) = (run.starts + 1, run.attempt + 1);
                 (generation, run)
             }
@@ -356,6 +357,8 @@ impl Ops {
                     execution: None,
                     set: None,
                     started: None,
+                    unanswered: None,
+                    renewed: None,
                     starts: 1,
                     attempt: 1,
                     failed: None,
@@ -370,18 +373,23 @@ impl Ops {
             return Ok(None);
         }
         self.follow(Run::Plan, &run.id, &run.key);
-        let start = self.executor.start_root(&run.id, &run.key, token);
-        let started = start.await.map_err(|e| unavailable(format!("{e:#}")))?;
+        let start = (self.executor).start_root(&run.id, run.attempt, &run.key, token);
+        let started = start.await;
         // the run may take its lease meanwhile: read again
         while let Some((g, mut now)) = run_read(&*self.store, &run.id)? {
             if now.key != run.key {
                 break;
             }
-            now.started = Some(started.clone());
+            match &started {
+                Ok(id) => now.started = Some(id.clone()),
+                // it may run all the same: a pass settles it
+                Err(_) => now.unanswered = Some(self.clock.now().as_secs()),
+            }
             if run_put(&*self.store, &now, g)? {
                 break;
             }
         }
+        let started = started.map_err(|e| unavailable(format!("{e:#}")))?;
         let names: Vec<&str> = run.plan.iter().map(|r| r.name.as_str()).collect();
         Ok(Some(format!(
             "{}: started the root run {started} of the plan set {} ({}, start {} of {}) on the merge \
@@ -411,15 +419,18 @@ impl Ops {
             return Ok(None);
         }
         let start = self.executor.start_apply(&apply.set, &key, token);
-        let started = start.await.map_err(|e| unavailable(format!("{e:#}")))?;
+        let started = start.await;
         if let Some((generation, claimed)) = apply_read(&*self.store, &apply.set)? {
-            let recorded = Admission {
-                started: Some(started.clone()),
-                ..claimed.admission
-            };
+            let mut recorded = claimed.admission;
+            match &started {
+                Ok(id) => recorded.started = Some(id.clone()),
+                // it may run all the same: a pass settles it
+                Err(_) => recorded.unanswered = Some(self.clock.now().as_secs()),
+            }
             // the claim's alone to write from now on
             admission_put(&*self.store, &recorded, generation)?;
         }
+        let started = started.map_err(|e| unavailable(format!("{e:#}")))?;
         Ok(Some(format!(
             "{}: started the apply run {started} of the plan set {}",
             apply.basis, apply.set

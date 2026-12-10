@@ -53,7 +53,7 @@ async fn planned(
 /// The world with #1 of [`NET_DNS`] planned, then #2 of [`NET`] planned and
 /// its set's apply admitted: the world, #1, #1's set and #2.
 async fn held() -> (RootsWorld, u64, String, u64) {
-    let mut w = RootsWorld::new(&[NET_DNS, NET], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS, NET]).await;
     let plans = FakePlans::new();
     let (one, old) = planned(&mut w, NET_DNS.name, &plans).await;
     let (two, set) = planned(&mut w, NET.name, &plans).await;
@@ -119,7 +119,7 @@ async fn an_apply_of_a_held_root_is_refused() {
 
 #[tokio::test]
 async fn an_approver_releases_a_root() {
-    let mut w = RootsWorld::new(&[NET], false).await;
+    let mut w = RootsWorld::new(&[NET]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET.name, &plans).await;
     let answer = w

@@ -15,8 +15,9 @@ use sandcastle_core::{
     config::Settings,
     faults::Faults,
     ops::{APPROVERS, Converge, approvers},
+    roots::RootRun,
 };
-use sandcastle_gcp::executor::{REPOS_VAR, TOKEN_VAR};
+use sandcastle_gcp::executor::{REPOS_VAR, TOKEN_VAR, TOKENS_VAR};
 
 use crate::fake_github::{FakeGithubArgs, fake_github};
 
@@ -220,17 +221,17 @@ async fn main() -> anyhow::Result<()> {
             settings,
             run,
             launch,
-        } => return sandcastle::local::root_run::run(&settings, &run, launch).await,
+        } => return plan(&settings, &run, launch).await,
         Command::RootApply {
             settings,
             run,
             launch,
-        } => return sandcastle::local::root_run::apply(&settings, &run, launch).await,
+        } => return apply(&settings, &run, launch).await,
         Command::DriftRun {
             settings,
             run,
             launch,
-        } => return sandcastle::local::root_run::drift(&settings, &run, launch).await,
+        } => return drift(&settings, &run, launch).await,
         Command::FakeGithub(args) => {
             let listen = args.listen;
             (fake_github(*args)?, listen)
@@ -383,5 +384,57 @@ async fn converge_gcp(settings: &Path, name: &str, seq: u64, launch: String) -> 
     let world = World::google(settings)?;
     let result = gcp::converge(gcp::read(settings)?, &world, execution, name, seq).await?;
     eprintln!("{name} seq {seq}: {:?} {:?}", result.status, result.error);
+    Ok(())
+}
+
+/// The execution of the plan set `run`'s roots, put together on the
+/// settings' adapter, GitHub its environment's token alone.
+fn root_run(settings: &Path, run: &str, launch: String) -> anyhow::Result<RootRun> {
+    let settings = std::path::absolute(settings)?;
+    let token =
+        std::env::var(TOKEN_VAR).context("the root run's token is not in its environment")?;
+    if is_gcp(&settings) {
+        let (world, me) = (World::google(&settings)?, (execution_id()?, launch));
+        return gcp::root_run(gcp::read(&settings)?, &world, me, run, token);
+    }
+    sandcastle::local::root_run::root_run(&settings, run, launch, &token)
+}
+
+/// `root-run`: the root run of the plan set `run`.
+async fn plan(settings: &Path, run: &str, launch: String) -> anyhow::Result<()> {
+    match root_run(settings, run, launch)?.run(run).await? {
+        Some(_) => eprintln!("root run of the plan set {run}: saved"),
+        None => eprintln!("root run of the plan set {run}: its lease is not this start's"),
+    }
+    Ok(())
+}
+
+/// `root-apply`: the apply run of the plan set `run`.
+async fn apply(settings: &Path, run: &str, launch: String) -> anyhow::Result<()> {
+    if root_run(settings, run, launch)?.apply(run).await? {
+        eprintln!("apply run of the plan set {run}: ended");
+    } else {
+        eprintln!("apply run of the plan set {run}: its lease is not this start's");
+    }
+    Ok(())
+}
+
+/// `drift-run`: the drift run `run`, with a token per repository.
+async fn drift(settings: &Path, run: &str, launch: String) -> anyhow::Result<()> {
+    let settings = std::path::absolute(settings)?;
+    let tokens =
+        std::env::var(TOKENS_VAR).context("the drift run's tokens are not in its environment")?;
+    let tokens = serde_json::from_str(&tokens).context("the drift run's tokens")?;
+    let drift = if is_gcp(&settings) {
+        let (world, me) = (World::google(&settings)?, (execution_id()?, launch));
+        gcp::drift_run(&gcp::read(&settings)?, &world, me, tokens)?
+    } else {
+        sandcastle::local::root_run::drift_run(&settings, launch, tokens)?
+    };
+    if drift.run(run).await? {
+        eprintln!("drift plan {run}: ended");
+    } else {
+        eprintln!("drift plan {run}: its lease is not this start's");
+    }
     Ok(())
 }

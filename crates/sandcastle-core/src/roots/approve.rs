@@ -67,10 +67,9 @@ impl Ops {
     /// Approves `id` as the approver `actor` when it is a PR's root approval
     /// id (current or void): `None` when it is none, for the trust approval
     /// to take. `on` is the issue or PR a comment gave it on; none over
-    /// REST and the CLI. Refused, changing nothing: `roots_unsupported` on
-    /// an instance on Google Cloud, `void_approval` for an id a push or a
-    /// moved base made void, `wrong_basis` for a comment on another issue
-    /// or PR than the id's. Else the approval is recorded on the PR's record
+    /// REST and the CLI. Refused, changing nothing: `void_approval` for an id
+    /// a push or a moved base made void, `wrong_basis` for a comment on
+    /// another issue or PR than the id's. Else the approval is recorded on the PR's record
     /// (again: the same answer, nothing new), its reply shows it, and the
     /// background loop runs a pass at once, which makes its merge commit.
     ///
@@ -88,15 +87,6 @@ impl Ops {
             return Ok(None);
         };
         let shown = format!("{}#{}", basis.repo, basis.number);
-        if self.settings.cloud.gcp.is_some() {
-            return Err(refused(
-                "roots_unsupported",
-                format!(
-                    "{id} is the root approval id of {shown}: long-lived roots do not run on Google Cloud yet, \
-                     so nothing is approved"
-                ),
-            ));
-        }
         for _ in 0..ATTEMPTS {
             let Some((generation, mut pr)) = read(&*self.store, &basis)? else {
                 return Ok(None);

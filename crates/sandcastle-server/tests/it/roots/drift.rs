@@ -134,7 +134,7 @@ async fn apply_all(w: &mut RootsWorld, n: u64, plans: &Arc<FakePlans>) {
 
 #[tokio::test]
 async fn a_hand_merge_turns_its_commit_red() {
-    let mut w = RootsWorld::new(&[NET_DNS, NET], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS, NET]).await;
     let plans = FakePlans::new();
     // approved and planned, never applied; its head pushed to the base, a
     // merge a pass finds
@@ -177,7 +177,7 @@ async fn a_hand_merge_turns_its_commit_red() {
 /// pass finds the merge by the PR's recorded selection.
 #[tokio::test]
 async fn a_pass_finds_the_hand_merge_of_an_unapproved_pr() {
-    let mut w = RootsWorld::new(&[NET], false).await;
+    let mut w = RootsWorld::new(&[NET]).await;
     let n = w.open(NET.name).await;
     w.pass().await;
     let head = w.record(n).head;
@@ -195,7 +195,7 @@ async fn a_pass_finds_the_hand_merge_of_an_unapproved_pr() {
 
 #[tokio::test]
 async fn one_drift_issue_per_repository() {
-    let mut w = RootsWorld::new(&[NET_DNS, NET], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS, NET]).await;
     let (one, two) = (w.open(NET_DNS.name).await, w.open(NET.name).await);
     let first = merge_by_hand(&mut w, one).await;
     let (code, _) = w.post(0, "/_stand/issues/drop-next", &json!({})).await;
@@ -222,7 +222,7 @@ async fn one_drift_issue_per_repository() {
 
 #[tokio::test]
 async fn both_reporters_keep_their_entries() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     plans.drifted.lock().unwrap().push("roots/app".into());
     let n = w.open(NET_DNS.name).await;
@@ -245,7 +245,7 @@ async fn both_reporters_keep_their_entries() {
 
 #[tokio::test]
 async fn a_refused_pin_is_retried() {
-    let mut w = RootsWorld::new(&[NET], false).await;
+    let mut w = RootsWorld::new(&[NET]).await;
     // three issues of others are pinned
     for other in [1, 2, 7] {
         let path = format!("/_stand/repos/{PLATFORM}/issues/{other}/pin");
@@ -266,7 +266,7 @@ async fn a_refused_pin_is_retried() {
 
 #[tokio::test]
 async fn a_hand_merge_is_resolved_by_its_applies() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let n = w.open(NET_DNS.name).await;
     let merged = merge_by_hand(&mut w, n).await;
@@ -281,7 +281,7 @@ async fn a_hand_merge_is_resolved_by_its_applies() {
 
 #[tokio::test]
 async fn a_squash_merge_is_resolved() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let n = w.open(NET_DNS.name).await;
     let merged = merge_by_hand(&mut w, n).await;
@@ -319,7 +319,7 @@ async fn a_squash_merge_is_resolved() {
 /// the roots were applied: the successful one is set after it, so it stands.
 #[tokio::test]
 async fn a_late_red_status_hides_no_green_one() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let n = w.open(NET_DNS.name).await;
     let merged = merge_by_hand(&mut w, n).await;

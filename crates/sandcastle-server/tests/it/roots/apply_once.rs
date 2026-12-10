@@ -57,7 +57,7 @@ async fn compete(w: &RootsWorld, other: &Arc<sandcastle_core::ops::Ops>) -> usiz
 }
 
 async fn stopped_over_rest() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     // stopped once its admission is written, its answer never sent
@@ -102,7 +102,7 @@ async fn stopped_over_rest() {
 }
 
 async fn raced_over_rest() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     // the first request held right before its admission's write
@@ -147,7 +147,7 @@ async fn raced_over_rest() {
 }
 
 async fn stopped_by_comment() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     // `serve` stopped once the comment's admission is written, its reply
@@ -190,7 +190,7 @@ async fn command_reply(w: &RootsWorld, n: u64, line: &str) -> String {
 }
 
 async fn competing() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     let (status, first) = rest_apply(&w, APPROVER, &set).await;
@@ -226,7 +226,7 @@ fn hold_apply_write(
 }
 
 async fn lease_after_the_start_recorded() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     apply_by_comment(&mut w, APPROVER, n, &set).await;

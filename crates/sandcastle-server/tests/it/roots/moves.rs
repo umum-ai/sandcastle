@@ -39,7 +39,7 @@ async fn roots_approve_after_base_moved_makes_nothing() {
         base: "dns-change",
         files: &[("NOTES.md", "after the dns change\n")],
     };
-    let mut w = RootsWorld::new(&[dns, both, follow], false).await;
+    let mut w = RootsWorld::new(&[dns, both, follow]).await;
     let (n, m) = (w.open("app-and-dns").await, w.open("dns-and-notes").await);
     assert_eq!(w.record(n).roots, ["dns", "app"]);
     assert_eq!(w.record(m).roots, ["dns"]);
@@ -93,7 +93,7 @@ async fn roots_approve_after_base_moved_makes_nothing() {
 
 #[tokio::test]
 async fn roots_approve_head_unseen_makes_nothing() {
-    let mut w = RootsWorld::new(&[APP], false).await;
+    let mut w = RootsWorld::new(&[APP]).await;
     let n = w.open(APP.name).await;
     let head = w.record(n).head;
     // a push whose delivery has not come
@@ -116,7 +116,7 @@ async fn roots_approve_head_unseen_makes_nothing() {
 
 #[tokio::test]
 async fn roots_push_after_approval_asks_again() {
-    let mut w = RootsWorld::new(&[APP], false).await;
+    let mut w = RootsWorld::new(&[APP]).await;
     let n = w.open(APP.name).await;
     w.hold(n, "pending").await;
     let old = approve(&mut w, n).await;

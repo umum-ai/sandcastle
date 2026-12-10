@@ -26,6 +26,7 @@ use sandcastle_gcp::{
 };
 
 const JOB: &str = "projects/p/locations/europe-west1/jobs/converge";
+const ROOTS_JOB: &str = "projects/p/locations/europe-west1/jobs/roots";
 
 /// Mints `ghs_<repos>`, or fails; records each request.
 #[derive(Default)]
@@ -63,6 +64,7 @@ async fn world(minter: Minter) -> World {
     let run = Arc::new(CloudRun {
         base: base.clone(),
         job: JOB.into(),
+        roots_job: ROOTS_JOB.into(),
         settings: "/etc/sandcastle/settings.yaml".into(),
         credentials: credentials.clone(),
         store: Arc::new(GcsStore::new(&base, "store", credentials)),

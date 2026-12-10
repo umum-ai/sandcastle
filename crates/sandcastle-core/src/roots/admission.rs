@@ -158,6 +158,7 @@ pub(super) fn admission_of(
         launcher: None,
         key: None,
         started: None,
+        unanswered: None,
         withdrawn: false,
     };
     admission_put(store, &admission, 0)?;

@@ -1,7 +1,6 @@
 //! Approvals of a root approval id refused where they are given: on a
-//! fork's PR, on an issue or another PR than the id's, and on an instance
-//! on Google Cloud, where roots do not run yet. Each changes nothing of the
-//! id's PR, also after a pass.
+//! fork's PR, and on an issue or another PR than the id's. Each changes
+//! nothing of the id's PR, also after a pass.
 
 use crate::common::roots_world::{Branch, PLATFORM, RootsWorld};
 
@@ -41,7 +40,7 @@ async fn roots_approve_wrong_basis_refused() {
         base: "main",
         files: &[("roots/dns/main.tf", "# dns, changed\n")],
     };
-    let mut w = RootsWorld::new(&[APP, dns], false).await;
+    let mut w = RootsWorld::new(&[APP, dns]).await;
     let n = w.open(APP.name).await;
     let other = w.open("change-dns").await;
     let (id, before) = (w.id(n), w.reply(n).await);
@@ -56,27 +55,4 @@ async fn roots_approve_wrong_basis_refused() {
     assert_eq!(w.id(other), other_id);
     assert_eq!(w.record(other).approved, None);
     assert_eq!(w.reply(other).await, other_before);
-}
-
-#[tokio::test]
-async fn roots_refused_on_gcp() {
-    let mut w = RootsWorld::new(&[APP], true).await;
-    let n = w.open(APP.name).await;
-    let (id, before) = (w.id(n), w.reply(n).await);
-    let record = serde_json::to_value(w.record(n)).unwrap();
-    let answer = w
-        .comment(APPROVER, PLATFORM, n, &format!("sandcastle approve {id}"))
-        .await;
-    assert!(answer.contains("(`roots_unsupported`)"), "{answer}");
-    assert!(
-        answer.contains("do not run on Google Cloud yet"),
-        "{answer}"
-    );
-    let (status, refused) = w.rest_approve(APPROVER, &id).await;
-    assert_eq!(
-        (status, &refused["code"]),
-        (501, &json!("roots_unsupported"))
-    );
-    unchanged(&w, n, &before).await;
-    assert_eq!(serde_json::to_value(w.record(n)).unwrap(), record);
 }

@@ -41,7 +41,7 @@ async fn stopped_at(
 
 #[tokio::test]
 async fn a_dead_plan_run_starts_again() {
-    let mut w = RootsWorld::new(&[NET], false).await;
+    let mut w = RootsWorld::new(&[NET]).await;
     let plans = FakePlans::new();
     let (n, _, first) = approved(&mut w, NET.name).await;
     stopped_at(&w, &first, &plans, "before-plan-set-save").await;
@@ -62,7 +62,7 @@ async fn a_dead_plan_run_starts_again() {
 
 #[tokio::test]
 async fn a_saved_set_is_published() {
-    let mut w = RootsWorld::new(&[NET], false).await;
+    let mut w = RootsWorld::new(&[NET]).await;
     let plans = FakePlans::new();
     let (n, _, first) = approved(&mut w, NET.name).await;
     stopped_at(&w, &first, &plans, "after-plan-set-save").await;
@@ -74,7 +74,7 @@ async fn a_saved_set_is_published() {
 
 #[tokio::test]
 async fn a_set_holds_one_attempts_plans() {
-    let mut w = RootsWorld::new(&[NET], false).await;
+    let mut w = RootsWorld::new(&[NET]).await;
     let plans = FakePlans::new();
     let (n, _, first) = approved(&mut w, NET.name).await;
     *plans.providers.lock().unwrap() = "of the first attempt".into();
@@ -111,7 +111,7 @@ async fn a_set_holds_one_attempts_plans() {
 /// before it saved its set on each of its three starts: the world, `n`
 /// and the plans.
 async fn given_up() -> (RootsWorld, u64, Arc<FakePlans>) {
-    let mut w = RootsWorld::new(&[NET], false).await;
+    let mut w = RootsWorld::new(&[NET]).await;
     let plans = FakePlans::new();
     let (n, _, first) = approved(&mut w, NET.name).await;
     let mut start = first;

@@ -3,7 +3,7 @@
 //!
 //! It takes its lease in its own record ([`super::apply::Outcomes`]) only
 //! when the set's admission names its launch key and no execution took it
-//! under that key yet. It
+//! under that key yet, and while it lives itself ([`super::lease`]). It
 //! finds exactly the binary the plans were made with
 //! ([`crate::binaries::Binaries::exact`]), checks the merge commit out with
 //! the token it was given alone, and applies the set's roots in
@@ -29,7 +29,7 @@ use crate::{
 
 use super::{
     ApplyState, RootRun,
-    apply::{Outcomes, RootApply, apply_read, outcomes_put, outcomes_read},
+    apply::{Admission, Outcomes, RootApply, apply_read, outcomes_put, outcomes_read},
     lock_key, plan_key,
     run::{RunRecord, run_read, saved_set},
 };
@@ -44,20 +44,25 @@ impl RootRun {
     pub async fn apply(&self, set: &str) -> Result<bool, StoreError> {
         let missing = |what: &str| StoreError::Io(format!("no {what} of the plan set {set}"));
         let (_, apply) = apply_read(&*self.store, set)?.ok_or_else(|| missing("apply"))?;
-        let (admission, start) = (apply.admission, Some(self.launch.as_str()));
+        let (admission, start) = (apply.admission, Some(self.me.launch.as_str()));
         if admission.key.as_deref() != start || admission.withdrawn {
             return Ok(false);
         }
         // the lease, taken once: never over this start's own record, which
-        // another execution of it or a pass that ended it wrote
+        // another execution of it or a pass that ended it wrote, nor by an
+        // execution reported ended
         loop {
+            if !self.me.lives().await? {
+                return Ok(false);
+            }
             let (generation, found) = outcomes_read(&*self.store, set)?;
-            if found.is_some_and(|o| o.key == self.launch) {
+            if found.is_some_and(|o| o.key == self.me.launch) {
                 return Ok(false);
             }
             let lease = Outcomes {
-                key: self.launch.clone(),
-                execution: Some(self.execution.clone()),
+                key: self.me.launch.clone(),
+                execution: Some(self.me.execution.clone()),
+                renewed: self.me.renewal(),
                 roots: (admission.roots.iter())
                     .map(|r| RootApply::new(r, ApplyState::Pending))
                     .collect(),
@@ -67,6 +72,16 @@ impl RootRun {
                 break;
             }
         }
+        (self.me)
+            .renewing::<Outcomes, _>(&*self.store, set, self.applies(&admission))
+            .await
+    }
+
+    /// Applies the roots of `admission`, whose run's lease it holds: `false`
+    /// once it holds it no more, and nothing is applied or kept from then on.
+    async fn applies(&self, admission: &Admission) -> Result<bool, StoreError> {
+        let set = admission.set.as_str();
+        let missing = |what: &str| StoreError::Io(format!("no {what} of the plan set {set}"));
         let (_, run) = run_read(&*self.store, set)?.ok_or_else(|| missing("root run"))?;
         let saved = saved_set(&*self.store, set)?.ok_or_else(|| missing("saved plans"))?;
         let dir = self.work.join(format!("roots-apply-{set}"));
@@ -99,6 +114,9 @@ impl RootRun {
                 Ok(output) => (ApplyState::Applied, output),
                 Err(output) => (ApplyState::Failed, output),
             };
+            if !self.me.leads::<Outcomes>(&*self.store, set)? {
+                return Ok(false);
+            }
             let name = format!("{}apply-{set}", logs::ROOTS);
             let mut link = logs::keep(&*self.store, &name, i as u64 + 1, &output)?;
             logs::under(&self.settings.public_url, &mut link);
@@ -194,15 +212,7 @@ impl RootRun {
 
     /// Writes `change` on the run's record while this execution holds it.
     fn update(&self, set: &str, change: impl Fn(&mut Outcomes)) -> Result<bool, StoreError> {
-        let (generation, Some(mut run)) = outcomes_read(&*self.store, set)? else {
-            return Ok(false);
-        };
-        if run.ended || run.key != self.launch || run.execution.as_ref() != Some(&self.execution) {
-            return Ok(false);
-        }
-        change(&mut run);
-        // lost to a pass that ended it, the one other writer
-        outcomes_put(&*self.store, set, &run, generation)
+        self.me.update(&*self.store, set, change)
     }
 }
 
