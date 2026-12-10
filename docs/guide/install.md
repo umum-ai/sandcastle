@@ -25,11 +25,16 @@ here and below:
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS
 chmod +x <binary>
+mkdir -p ~/.local/bin
 mv <binary> ~/.local/bin/sandcastle
+export PATH="$HOME/.local/bin:$PATH"
 tar -xzf sandcastle-docs.tar.gz
 cd sandcastle-<version>
 sandcastle --version
 ```
+
+The `export` holds for this terminal: put the same line in your shell's profile
+if a new one does not find `sandcastle`.
 
 Keep the unpacked directory: the commands below run in it, and you apply
 `bootstrap/gcp` from it.
