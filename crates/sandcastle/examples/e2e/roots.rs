@@ -2,23 +2,30 @@
 //! approval to its merge: `local_roots_interrupted_apply`, whose first apply
 //! is interrupted midway, and `gcp_roots_to_merge`.
 
-use std::{path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, ensure};
 use reqwest::Method;
+use sandcastle_core::clock::SystemClock;
+use sandcastle_gcp::{
+    credentials::Credentials,
+    storage::{GcsStore, STORAGE},
+};
 use serde_json::{Value, json};
 
 use super::{
     both,
+    restore::{BRANCH, Example, REPO, ROOTS, States, open, open_pull, push},
     shell::{command, output, run, until},
-    stand::{Stand, Who},
+    stand::{Stand, Who, env},
     step,
 };
-
-const REPO: &str = "demo/platform";
-/// The pull request's head branch: the stand opens it as `BOTH`.
-const BRANCH: &str = "network-app-change";
-const ROOTS: [&str; 2] = ["network", "app"];
 
 /// The pull request as a test works on it.
 struct Pull<'a> {
@@ -30,104 +37,146 @@ struct Pull<'a> {
 
 pub async fn interrupted() -> anyhow::Result<()> {
     let stand = Stand::local().await?;
-    freed(&stand).await;
-    let ran = async {
+    put_back_after(&stand, async {
         let pull = Pull::renewed(&stand).await?;
         pull.interrupted().await
-    }
-    .await;
-    // what a failure left running or armed goes with what it holds
-    if ran.is_err() {
-        let interrupt = stand.var("ROOTS_INTERRUPT")?;
-        // it refuses when no apply runs, which is as good
-        let _ = run(Duration::from_mins(1), &mut command(&interrupt, &[])).await;
-        freed(&stand).await;
-    }
-    both(ran, disarm(&stand))
+    })
+    .await
 }
 
 pub async fn merged_on_gcp() -> anyhow::Result<()> {
     let stand = Stand::gcp().await?;
-    freed(&stand).await;
-    let ran = async {
+    put_back_after(&stand, async {
         let pull = Pull::renewed(&stand).await?;
         pull.planned("network", "").await?;
         pull.applied_to_merge().await
-    }
-    .await;
-    if ran.is_err() {
-        freed(&stand).await;
-    }
-    ran
+    })
+    .await
 }
 
-/// Takes back a slow apply that was armed and never ran.
-fn disarm(stand: &Stand) -> anyhow::Result<()> {
-    match std::fs::remove_file(armed(stand)?) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
-    }
+/// Runs `test` on the example as a run before it left it, and puts the
+/// example back, however the test ends.
+async fn put_back_after(
+    stand: &Stand,
+    test: impl Future<Output = anyhow::Result<()>> + Send,
+) -> anyhow::Result<()> {
+    let example = example(stand).await?;
+    let left = example.put_back(ended(stand)).await;
+    left.context("what an earlier run left")?;
+    ended(stand).await?;
+    example.keep().await?;
+    let ran = test.await;
+    let cleaned = async {
+        // anew: the token of the one before has aged with the test
+        let example = self::example(stand).await?;
+        example.put_back(ended(stand)).await?;
+        step("the branches, the states and an open pull request are put back");
+        Ok(())
+    };
+    both(ran, cleaned.await)
+}
+
+/// The stand's example, its states and where its start's variables are.
+async fn example(stand: &Stand) -> anyhow::Result<Example<'_>> {
+    let (states, vars) = if stand.gcp {
+        let mut gcloud = command("gcloud", &["auth", "print-access-token"]);
+        let token = output(Duration::from_mins(1), &mut gcloud).await?;
+        let credentials = Credentials::fixed(token.trim(), Arc::new(SystemClock));
+        let bucket = stand.var("ROOTS_STATE_BUCKET")?;
+        let bucket = GcsStore::new(STORAGE, &bucket, Arc::new(credentials));
+        (States::Bucket(bucket), env("SANDCASTLE_GCP_ENV")?)
+    } else {
+        (
+            States::Files(local_states(stand)?),
+            env("SANDCASTLE_STACK_ENV")?,
+        )
+    };
+    Ok(Example {
+        github: &stand.github,
+        states,
+        kept: Path::new(&vars).with_file_name("e2e-roots.json"),
+    })
+}
+
+/// The directory of the local stand's states.
+fn local_states(stand: &Stand) -> anyhow::Result<PathBuf> {
+    Ok(Path::new(&stand.var("DATA_DIR")?).join("roots-state"))
 }
 
 /// The file of an armed slow apply, which the apply takes as it begins to
 /// wait (`scripts/stack-lib/roots.sh`, `ROOTS_SLOW`).
-fn armed(stand: &Stand) -> anyhow::Result<std::path::PathBuf> {
+fn armed(stand: &Stand) -> anyhow::Result<PathBuf> {
     Ok(Path::new(&stand.var("DATA_DIR")?).join("roots-slow-armed"))
 }
 
-/// Ends the holds an earlier run that failed left on the roots; a root
-/// nobody holds refuses it, which is as good.
-async fn freed(stand: &Stand) {
-    for root in ROOTS {
-        let path = format!("/root-locks/{REPO}/{root}/unlock");
-        let _ = stand.rest(Who::Approver, Method::POST, &path, None).await;
+/// Ends what is under way on the roots: a slow apply armed, an apply that
+/// runs, and the holds.
+async fn ended(stand: &Stand) -> anyhow::Result<()> {
+    if !stand.gcp
+        && let Err(e) = std::fs::remove_file(armed(stand)?)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(e.into());
     }
+    let interrupt = stand.var("ROOTS_INTERRUPT")?;
+    for root in ROOTS {
+        until(
+            &format!("no pull request to hold {root}"),
+            // a cancelled run counts dead 90 s after its last renewal
+            Duration::from_mins(if stand.gcp { 10 } else { 2 }),
+            Duration::from_secs(1),
+            || async {
+                let path = format!("/root-locks/{REPO}/{root}/unlock");
+                let answer = stand.rest(Who::Approver, Method::POST, &path, None).await?;
+                if answer.text.contains("root_applying") {
+                    // it refuses when no apply runs, which is as good
+                    let _ = run(Duration::from_mins(2), &mut command(&interrupt, &[])).await;
+                    stand.pass().await?;
+                    return Ok(Err(answer.text));
+                }
+                ensure!(
+                    answer.status == 200 || answer.text.contains("root_not_held"),
+                    "POST {path}: {} {}",
+                    answer.status,
+                    answer.text
+                );
+                Ok(Ok(()))
+            },
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 impl<'a> Pull<'a> {
     /// The open pull request from [`BRANCH`] with a change of this run's of
-    /// both roots, and its approval given. A root shows no change of a text
-    /// an earlier run applied, and a merged pull request is used up: so the
-    /// text is new in every run, and the pull request too once it is merged.
+    /// both roots, and its approval given. The text is new in every run: a
+    /// root shows no change of one it was applied with before, by whomever.
     async fn renewed(stand: &'a Stand) -> anyhow::Result<Self> {
         let run = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
         let mut texts = [String::new(), String::new()];
-        let mut files = json!({});
+        let mut files = BTreeMap::new();
         for (root, text) in ROOTS.iter().zip(&mut texts) {
             let file = format!("roots/{root}/main.tf");
-            let path = format!("/repos/{REPO}/contents/{file}?ref={BRANCH}");
-            let code = stand.github(Method::GET, &path, None).await?.text;
+            let code = stand.github.file(REPO, BRANCH, &file).await?;
+            let code = code.with_context(|| format!("no {file} at {BRANCH}"))?;
             let old = (code.lines())
                 .find_map(|l| l.trim().strip_prefix("input")?.split('"').nth(1))
                 .with_context(|| format!("no input in {file}: {code}"))?;
-            let plain = old.split(", changed").next().unwrap_or(old);
-            *text = format!("{plain}, changed by e2e run {run}");
-            files[file] = json!(code.replace(old, text));
+            *text = format!("{old} by e2e run {run}");
+            files.insert(file, Some(code.replace(old, text)));
         }
-        let path = format!("/_stand/repos/{REPO}/branches/{BRANCH}/push");
-        let body = ("application/json", json!({"files": files}).to_string());
-        stand.github(Method::POST, &path, Some(body)).await?;
+        push(&stand.github, BRANCH, &files).await?;
 
-        let path = format!("/repos/{REPO}/pulls?state=open&per_page=100");
-        let open = stand.github(Method::GET, &path, None).await?.json();
-        let number = (open.as_array().into_iter().flatten())
-            .find(|p| p["head"]["ref"] == BRANCH)
-            .and_then(|p| p["number"].as_u64());
-        let number = if let Some(number) = number {
+        let number = if let Some(number) = open_pull(&stand.github).await? {
             // a push to it, which the fake GitHub tells Sandcastle of
             let path = format!("/_stand/repos/{REPO}/pulls/{number}/push");
             stand.github(Method::POST, &path, None).await?;
             number
         } else {
-            let path = format!("/repos/{REPO}/pulls");
-            let body = json!({"title": BRANCH, "head": BRANCH, "base": "main"}).to_string();
-            let body = Some(("application/json", body));
-            let opened = stand.github(Method::POST, &path, body).await?.json();
-            opened["number"]
-                .as_u64()
-                .context("no pull request opened")?
+            open(&stand.github).await?
         };
         let pull = Self {
             stand,
@@ -344,7 +393,7 @@ impl<'a> Pull<'a> {
         );
         self.applied_to_merge().await?;
 
-        let states = Path::new(&self.stand.var("DATA_DIR")?).join("roots-state");
+        let states = local_states(self.stand)?;
         for (root, text) in ROOTS.iter().zip(&self.texts) {
             let file = states.join(format!("{root}.tfstate"));
             let state: Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;

@@ -37,19 +37,26 @@ measured as before a start of the stand.
 
 ## What a test leaves
 
-Each works on a staging of its own name (`e2e-…`), or on the roots' pull
-request, and removes what it made and puts back what it changed, also when it
-fails. A run killed midway leaves that to the next one of the same test, which
-begins by removing it. So a test runs again on the same stand, with two
-exceptions a stand keeps by its nature:
+Each works on a staging of its own name (`e2e-…`), or on the roots' example,
+and removes what it made and puts back what it changed, also when it fails. A
+run killed midway leaves that to the next one of the same test, which begins by
+doing so. So a test runs again on the same stand, with two exceptions a stand
+keeps by its nature:
 
 - An approval of infrastructure code holds as long as the stand.
   `local_stack_change_approved` therefore pushes the ref `module-change` with a
   comment of its own in the changed file, and puts the file back.
-- A merged pull request is used up, and a root shows no change of a text
-  already applied. The two tests of roots therefore push a text of their own to
-  the branch `network-app-change`, and open a pull request from it when none is
-  open.
+- A merged pull request stays merged. The two tests of roots push a text of
+  their own to the branch `network-app-change`, whose pull request they merge;
+  one that failed closes it. If one was open before the test, it opens another
+  from the branch put back, under a number of its own: the stand's printed
+  `…ROOTS_BOTH_…` lines name the old one until its next start.
+
+The two tests of roots put back (`restore.rs`) the files of `main` and of that
+branch, each as a commit on top, and both roots' states, to the byte, or to none
+where there was none. They keep what they found in `e2e-roots.json` beside the
+stand's `stack.env` or `gcp.env` until it is back. They end first any apply that
+runs on the two roots and any pull request's hold on them, before the test too.
 
 `gcp_release_installs` keeps tofu's state in
 `~/.local/state/sandcastle/e2e/<project>` until the instance is removed; its
@@ -66,7 +73,7 @@ workspace where it would be one (`xtask/src/contract.rs`). A new test is a name 
 
 - It goes through the doors, the logins and the scripts the stand's start
   prints (`stand.rs`), and takes the state behind them only to show that nothing
-  is left.
+  is left, or to put it back.
 - It waits for an event under a limit (`shell.rs`, `until`), never for a fixed
   time, and never for a timer of the product: a pass is run by the stand's
   script. One wait has no shorter way: a cancelled execution counts dead

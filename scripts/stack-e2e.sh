@@ -27,6 +27,10 @@ for name; do
   if [[ " ${CONTRACT[*]} " == *" $name "* ]]; then points+=("$name"); else tests+=("$name"); fi
 done
 
+blocked() { echo "stack-e2e: $*: nothing was run" >&2; exit "$BLOCKED"; }
+need() { local tool; for tool; do command -v "$tool" >/dev/null || blocked "$tool is not on PATH"; done; }
+need cargo
+
 # the gate's own build of the suites, never another copy
 cargo test --workspace --locked --quiet --no-run >&2
 e2e="${CARGO_TARGET_DIR:-target}/debug/examples/e2e"
@@ -45,8 +49,6 @@ if [[ -n "$list" ]]; then
   exit 0
 fi
 
-blocked() { echo "stack-e2e: $*: nothing was run" >&2; exit "$BLOCKED"; }
-need() { local tool; for tool; do command -v "$tool" >/dev/null || blocked "$tool is not on PATH"; done; }
 all=" ${chosen[*]-} ${points[*]-} "
 if [[ "$all" == *" local_"* ]]; then need docker; fi
 if [[ "$all" == *" gcp_"* || "$all" == *" contract_"* ]]; then
@@ -71,6 +73,8 @@ if ((${#chosen[@]})); then
       [[ -f "$file" ]] || { echo "stack-e2e: the stand of $EPIC_ID is not up: no $file" >&2; exit 1; }
       source "$file"
     done
+    # beside these a test keeps what it has to put back
+    SANDCASTLE_STACK_ENV="$STACK_DIR/stack.env" SANDCASTLE_GCP_ENV="${GCP_DIR:-}/gcp.env"
     set +a
     umask 077 # the release test keeps a key and a login in its directory
     "$e2e" "${chosen[@]}"

@@ -12,8 +12,10 @@
 mod change;
 mod comment;
 mod failures;
+mod github;
 mod killed;
 mod release;
+mod restore;
 mod roots;
 mod shell;
 mod staging;

@@ -5,28 +5,19 @@
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
-use reqwest::{Client, Method, RequestBuilder};
+use reqwest::{Client, Method};
 use serde_json::{Value, json};
 
-use super::shell::{command, output, until};
+use super::{
+    github::{Answer, GitHub, filled, told},
+    shell::{command, output, until},
+};
 
 /// Who a call is made as.
 #[derive(Clone, Copy)]
 pub enum Who {
     Agent,
     Approver,
-}
-
-/// An answer as it came.
-pub struct Answer {
-    pub status: u16,
-    pub text: String,
-}
-
-impl Answer {
-    pub fn json(&self) -> Value {
-        serde_json::from_str(&self.text).unwrap_or_default()
-    }
 }
 
 pub struct Stand {
@@ -36,9 +27,7 @@ pub struct Stand {
     pub gcp: bool,
     http: Client,
     url: String,
-    github: String,
-    /// The password of the fake GitHub's pages and controls (Google Cloud's).
-    credential: Option<String>,
+    pub github: GitHub,
     agent: String,
     approver: String,
 }
@@ -64,17 +53,22 @@ impl Stand {
     /// live an hour.
     async fn open(vars: &'static str, gcp: bool) -> anyhow::Result<Self> {
         let var = |name: &str| env(&format!("{vars}{name}"));
+        let http = Client::builder().timeout(Duration::from_mins(2)).build()?;
         let mut stand = Self {
             vars,
             gcp,
-            http: Client::builder().timeout(Duration::from_mins(2)).build()?,
             url: var("URL")?,
-            github: var("GITHUB_URL")?,
-            credential: gcp.then(|| var("GITHUB_CREDENTIAL")).transpose()?,
+            github: GitHub {
+                http: http.clone(),
+                url: var("GITHUB_URL")?,
+                token: var("GITHUB_TOKEN")?,
+                credential: gcp.then(|| var("GITHUB_CREDENTIAL")).transpose()?,
+            },
+            http,
             agent: String::new(),
             approver: String::new(),
         };
-        stand.agent = stand.exchange(&var("GITHUB_TOKEN")?).await?;
+        stand.agent = stand.exchange(&stand.github.token).await?;
         stand.approver = stand.exchange(&var("APPROVER_GITHUB_TOKEN")?).await?;
         Ok(stand)
     }
@@ -200,33 +194,14 @@ impl Stand {
         serde_json::from_str(text).with_context(|| format!("MCP {tool}: no JSON: {text}"))
     }
 
-    /// Calls the fake GitHub: an API route as the demo agent, a page or a
-    /// control of the stand with the stand's credential where it has one.
-    /// `body` is its content type and text.
+    /// Calls the fake GitHub ([`GitHub::call`]).
     pub async fn github(
         &self,
         method: Method,
         path: &str,
         body: Option<(&str, String)>,
     ) -> anyhow::Result<Answer> {
-        let mut request = self
-            .http
-            .request(method.clone(), format!("{}{path}", self.github))
-            .header("Accept", "application/vnd.github.raw+json");
-        if path.starts_with("/repos/") {
-            request = request.bearer_auth(self.var("GITHUB_TOKEN")?);
-        } else if let Some(credential) = &self.credential {
-            request = request.basic_auth("stand", Some(credential));
-        }
-        let (kind, body) = body.unwrap_or(("application/json", String::new()));
-        let answer = told(filled(request, &method, kind, body)).await?;
-        ensure!(
-            (200..300).contains(&answer.status),
-            "{method} {path} of the fake GitHub: {} {}",
-            answer.status,
-            answer.text
-        );
-        Ok(answer)
+        self.github.call(method, path, body).await
     }
 
     /// Runs one reconciler pass now, by the script the start prints.
@@ -255,38 +230,5 @@ impl Stand {
             },
         )
         .await
-    }
-}
-
-/// `request` with its body; a POST says the length of an empty one too, or
-/// Cloud Run's front end answers 411.
-fn filled(request: RequestBuilder, method: &Method, kind: &str, body: String) -> RequestBuilder {
-    if *method == Method::GET {
-        return request;
-    }
-    request
-        .header("Content-Type", kind)
-        .header("Content-Length", body.len())
-        .body(body)
-}
-
-/// Sends `request`: its answer. What cannot connect is tried again twice; the
-/// error names no query, which may hold a credential.
-async fn told(request: RequestBuilder) -> anyhow::Result<Answer> {
-    let mut tries = 0;
-    loop {
-        let again = request.try_clone().context("a request with a stream")?;
-        match again.send().await {
-            Ok(answer) => {
-                let status = answer.status().as_u16();
-                let text = answer.text().await.map_err(reqwest::Error::without_url)?;
-                return Ok(Answer { status, text });
-            }
-            Err(e) if e.is_connect() && tries < 2 => {
-                tries += 1;
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-            Err(e) => return Err(e.without_url().into()),
-        }
     }
 }
