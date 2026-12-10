@@ -357,8 +357,13 @@ fn clippy_fixes_what_it_can_by_itself_and_the_run_fails_with_its_findings() {
     let (out, log) = xtask_ci(dir.path(), &[], clippy);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{stdout}");
+    let (stage, findings) = stdout.split_once('\n').unwrap();
+    assert!(
+        stage.starts_with("ci: the commit hooks passed at "),
+        "{stdout}"
+    );
     assert_eq!(
-        stdout,
+        findings,
         format!(
             "b/src/lib.rs:1:1: warning: a finding in b\nci: clippy fixed what it could by itself; its fixes are to be committed\n\
              ci: clippy found the warnings above\nci: commit {SHA}, exit 1\n"
