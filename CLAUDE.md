@@ -43,6 +43,7 @@ an adopter to the documents written for adopters.
 | `docs/gcp-recovery.md` | a change touches how a pass recovers a dead execution on Google Cloud: when it counts dead, how a late container is fenced, the labelled services outside the state and their recovery |
 | `docs/gcp-roots.md` | a change touches the long-lived roots on Google Cloud: their identity and its grants, who writes their records, the job and the runs, the launch marks, liveness and late containers, `root_states` |
 | `docs/gcp-root-locks.md` | a change touches the backend lock a dead run of the roots left on Google Cloud: where the lock is, the user name of a start, its own record, when the lock goes, the wait |
+| `docs/e2e.md` | you run the end-to-end tests of the assembled product, or add or change one |
 | `docs/guide/install.md` | a change touches what a person does to install an instance, or the order of those steps |
 | `docs/guide/configuration.md` | a change adds, drops or alters a key of the config or of the instance settings, a default of one, or an environment variable |
 | `docs/guide/stack.md` | a change touches the stack contract or the Google Cloud example stack, as an adopter writes one |

@@ -40,9 +40,17 @@ http-body-util.workspace = true
 jsonwebtoken.workspace = true
 libc.workspace = true
 tempfile.workspace = true
+# the end-to-end tests run the stand's scripts and wait for events
+tokio = { workspace = true, features = ["process", "time"] }
 tower.workspace = true
 # the archive of the documents a release publishes, and its assets' names
 xtask = { path = "../../xtask" }
+
+# The end-to-end tests of the assembled product on its stands (`mise run e2e`,
+# docs/e2e.md): built and linted by the gate, never run by it.
+[[example]]
+name = "e2e"
+path = "examples/e2e/main.rs"
 
 [lints]
 workspace = true

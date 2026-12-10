@@ -33,3 +33,8 @@ run = "./scripts/ci.sh test acceptance the_code_writes_what_its_recording_holds"
 # `mise run contract -- [point…]` (docs/gcp-tests.md, "The contract tests").
 [tasks.contract]
 run = "./scripts/contract.sh"
+
+# The end-to-end tests of the assembled product against the stand of EPIC_ID that is up, never run by
+# the gate, only on the owner's request: `mise run e2e -- [name…]` (docs/e2e.md).
+[tasks.e2e]
+run = "./scripts/stack-e2e.sh"

@@ -1,0 +1,75 @@
+# The end-to-end tests
+
+What only the assembled product shows: its scenarios run against a stand that
+is up, with the real tools (Docker, buildx, OpenTofu, Google Cloud). The gate
+builds and lints them and never runs them; they run on the owner's request
+alone (decisions 22 and 23). What an acceptance test holds, none of them tests
+again.
+
+```sh
+EPIC_ID=… SANDCASTLE_GCP_TEST_PROJECT=fixmate-r0 mise run e2e                          # all of them
+EPIC_ID=… SANDCASTLE_GCP_TEST_PROJECT=fixmate-r0 mise run e2e -- local_failures_told   # the ones named
+mise run e2e -- --list                                                                 # the names; runs nothing
+```
+
+`EPIC_ID` is the key the stand was started with ([the
+stand](../demo/README.md), [the Google Cloud stand](../demo/gcp.md)). The task is
+`scripts/stack-e2e.sh`, the `stack-e2e` of `t3.json`. It starts no stand and
+stops none. The tests run one at a time, in the table's order. Each prints its
+steps and its end, and a failure says what was expected and what came. The exit
+is 0 when all passed, 1 when one failed or the stand is not up, 2 for a name
+that is no test, and 75 when nothing was run for lack of what no code here
+gives: a tool of the host, `gcloud`'s login, or the project's budget, which is
+measured as before a start of the stand.
+
+| Test | What it shows |
+|---|---|
+| `local_mcp_two_services` | an agent creates a staging of two services over MCP; both URLs answer with the chosen refs; its destroy leaves no container, network, volume or state, and its history still reads |
+| `local_comment_cli_rest` | a comment creates a staging, one reply is edited in place up to `ready`; the CLI reads it and waits on it; REST destroys it, and it is gone for all three |
+| `local_failures_told` | three stagings at once fail at `build`, `migrate` and `apply`, each with the real tool's error in its excerpt and behind its link |
+| `local_stack_change_approved` | a changed stack runs nothing until an approver's comment; MCP offers no approval |
+| `local_roots_interrupted_apply` | a pull request of two roots whose first apply is interrupted midway: told in the reply, planned again after `unlock-root` with no push, both applied, merged |
+| `gcp_mcp_two_services` | the first one on Google Cloud: Cloud Build, the migration's job, and nothing left after the destroy and the passes |
+| `gcp_killed_apply_recovers` | an execution cancelled while its apply holds the state's lock: the next one releases the lock and ends `ready`, with no person's action |
+| `gcp_roots_to_merge` | the pull request of two roots approved, applied and merged on Google Cloud |
+| `gcp_release_installs` | the published release `v0.1.0` installed by [the install guide](guide/install.md) under a prefix of its own, answering its version, and removed by [the operations guide](guide/operations.md#remove-an-instance) |
+| `contract_execution_cancelled`, `contract_stale_etag`, `contract_job_tag` | points of [the contract tests](gcp-tests.md#the-contract-tests), which need no stand |
+
+## What a test leaves
+
+Each works on a staging of its own name (`e2e-…`), or on the roots' pull
+request, and removes what it made and puts back what it changed, also when it
+fails. A run killed midway leaves that to the next one of the same test, which
+begins by removing it. So a test runs again on the same stand, with two
+exceptions a stand keeps by its nature:
+
+- An approval of infrastructure code holds as long as the stand.
+  `local_stack_change_approved` therefore pushes the ref `module-change` with a
+  comment of its own in the changed file, and puts the file back.
+- A merged pull request is used up, and a root shows no change of a text
+  already applied. The two tests of roots therefore push a text of their own to
+  the branch `network-app-change`, and open a pull request from it when none is
+  open.
+
+`gcp_release_installs` keeps tofu's state in
+`~/.local/state/sandcastle/e2e/<project>` until the instance is removed; its
+prefixes begin with `sc-e2e-`. While that directory is there, so may the instance
+be: run the test again, or `tofu destroy` in the `bootstrap/gcp` it holds. The
+App it installs is made up (a key made for the run, at `github.invalid`).
+
+## Writing one
+
+The tests are the example `e2e` of the crate `sandcastle`
+(`crates/sandcastle/examples/e2e`): no test target, and the xtask refuses a
+workspace where it would be one (`xtask/src/contract.rs`). A new test is a name in
+`TESTS` of its `main.rs`, a module, and a row above.
+
+- It goes through the doors, the logins and the scripts the stand's start
+  prints (`stand.rs`), and takes the state behind them only to show that nothing
+  is left.
+- It waits for an event under a limit (`shell.rs`, `until`), never for a fixed
+  time, and never for a timer of the product: a pass is run by the stand's
+  script. One wait has no shorter way: a cancelled execution counts dead
+  [90 s after its last renewal](gcp-recovery.md#recovery), so
+  `gcp_killed_apply_recovers` runs passes until one finds it so.
+- It needs no image of its own: the product builds the demo's services.
