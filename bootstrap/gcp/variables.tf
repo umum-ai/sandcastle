@@ -154,6 +154,18 @@ variable "github_webhook_secret" {
   sensitive   = true
 }
 
+variable "link_password" {
+  description = "The password a link to full output asks for, over HTTP Basic under any user name; null: links open without one."
+  type        = string
+  default     = null
+  sensitive   = true
+  validation {
+    # serve does not start on an empty one
+    condition     = var.link_password == null ? true : trimspace(var.link_password) != ""
+    error_message = "link_password: not empty; leave it out (null) for links that open without a password."
+  }
+}
+
 # The sizes, as Cloud Run takes them (a CPU such as 1 or 1000m, a memory such
 # as 512Mi or 1Gi); the stand overrides each from SANDCASTLE_GCP_<SIZE>, the
 # roots job's always.

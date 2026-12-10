@@ -35,9 +35,11 @@ COPY --from=chef /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificat
 COPY --from=tofu /usr/local/bin/tofu /usr/local/bin/tofu
 COPY --from=binary /sandcastle /usr/local/bin/sandcastle
 # The data directory's secret files, each a link to the volume Cloud Run
-# mounts it in, so the local adapter's secret() reads them as they are.
+# mounts it in, so the local adapter's secret() reads them as they are. The
+# link password is optional: without its volume the link leads nowhere, which
+# secret() reads as none.
 RUN mkdir -p /var/lib/sandcastle/secrets \
- && for f in signing-key github-app-id github-app-key github-app-client-secret github-webhook-secret; do \
+ && for f in signing-key github-app-id github-app-key github-app-client-secret github-webhook-secret link-password; do \
       ln -s "/secrets/$f/$f" "/var/lib/sandcastle/secrets/$f"; \
     done
 # The skills serve serves over MCP.

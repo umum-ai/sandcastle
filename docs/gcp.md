@@ -31,8 +31,9 @@ The asset bundles are on Artifact Registry too (`Registry`, `assets.rs`,
 repository, published by the Cloud Build build ([below](#asset-builds)),
 read by converge and `sandcastle import` and deleted by the remover; a
 reconciler pass's reclamation frees nothing there (deleting a version frees
-its bytes) and retires its batch. The asset publishing step is unproven
-against Google until the stand (in `ci` the build double publishes).
+its bytes) and retires its batch. In `ci` the build double publishes the
+bundles; the publishing step itself has run against Google on the Google Cloud
+stand.
 Recovery with no manual action is built and held on the
 doubles ([recovery](gcp-recovery.md)); what the adapter assumes of Google's APIs
 is checked by the contract tests against a real project, run on request
@@ -190,8 +191,8 @@ right added. The build is tagged with the attempt and with
 destination's tag, whatever `results.images` holds; converge records it in
 the incarnation's blob record, as a push does, so that removal owes it,
 and logs `asset_pushed`; a takeover asks Cloud Build by the attempt's tag
-([recovery](builds.md#asset-bundles)). The publishing step is unproven
-against Google until the stand.
+([recovery](builds.md#asset-bundles)). The publishing step has run against
+Google on the Google Cloud stand ([a staging there](../demo/gcp.md)).
 
 ### Removing an image
 
@@ -353,11 +354,22 @@ known before the service exists), `github`, `clients`,
 
 `serve` reads the secret files of `sandcastle-local`'s secret area
 (`signing-key`, `github-app-id`, `github-app-key`,
-`github-app-client-secret`, `github-webhook-secret`) from `cloud.gcp.secrets`.
+`github-app-client-secret`, `github-webhook-secret`, and `link-password` when
+the instance has one) from `cloud.gcp.secrets`.
 Each is a Secret Manager secret `<prefix>-<file>` that Cloud Run mounts as a
 volume of its own at `/secrets/<file>`, its one item `<file>`, mode 0400 (the
 secret area takes only files its owner alone may read); the image links
-`/var/lib/sandcastle/secrets/<file>` to it. The settings are the secret
+`/var/lib/sandcastle/secrets/<file>` to it. [The link
+password](auth.md#the-link-password) is the module's one optional secret: its
+sensitive variable `link_password` is null by default, and then there is no
+secret, no grant and no mount, the image's link leads to no file, and `serve`
+starts without a password. Set, its secret is made, granted and mounted as the
+others, for the service identity alone. Setting it, changing it (a new version,
+the old one destroyed) and taking it away (the secret deleted) are each an
+apply: the mount names a version, so each makes a revision of the service that
+reads it at its start, and the instance needs no other restart. The module's
+state and its variables file hold it in clear, as they do the App's secrets. The
+settings are the secret
 `<prefix>-settings`, mounted at `/secrets/settings/settings.yaml`, the
 `--settings` of `serve` and of the jobs.
 

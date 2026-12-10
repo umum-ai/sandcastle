@@ -141,8 +141,13 @@ The bootstrap's variable is named where it differs from the key.
 | `cloud.gcp.read_state` | `[]` | `[gs://acme-state/network]` | the states its `read_state` may name |
 
 The bootstrap has variables that are no setting: `labels`, `image`, `approvers`,
-`root_states` (the states of the long-lived roots), the App's secrets and the
-sizes of the service and its jobs. `bootstrap/gcp/variables.tf` describes each.
+`root_states` (the states of the long-lived roots), the App's secrets,
+`link_password` and the sizes of the service and its jobs.
+`bootstrap/gcp/variables.tf` describes each. `link_password` is optional (null):
+the password that links to full output ask for. An apply sets, changes or
+removes it on the running service; the variables file and the state hold it in
+clear ([how](security.md#the-link-password)). The local adapter takes it from the
+file `link-password` of its data directory instead.
 
 ## Environment variables
 

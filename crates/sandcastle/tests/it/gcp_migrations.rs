@@ -64,7 +64,7 @@ pub async fn drive(stand: &Stand) -> Ended {
 }
 
 /// The text of a link to full output, through the logs handler.
-async fn opened(serve: &Serve, link: &str) -> String {
+pub async fn opened(serve: &Serve, link: &str) -> String {
     let path = link.strip_prefix("https://serve.test").unwrap_or(link);
     let request = axum::http::Request::get(path).body(Body::empty()).unwrap();
     let answer = serve.router.clone().oneshot(request).await.unwrap();

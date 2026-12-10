@@ -154,7 +154,11 @@ instance may also have a link password (one, optional, unset by default):
 `serve` reads it at its start from the adapter's secret area (local: the file
 `link-password` of the data directory, as the App's client secret; a file
 others than its owner may read, or an empty one, stops `serve` from starting,
-its content never shown). When set, a link answers 401 with `WWW-Authenticate:
+its content never shown; Google Cloud: the same file, which the image links to
+the secret that `bootstrap/gcp` makes of its variable `link_password` and mounts
+for the service ([the secrets](gcp.md#the-secrets)), absent when the variable is
+unset). A change of it reaches `serve` at its next start: locally a restart, on
+Google Cloud the new revision that an apply of the module makes. When set, a link answers 401 with `WWW-Authenticate:
 Basic realm="Sandcastle output"`, which makes a browser prompt, and opens only
 with HTTP Basic carrying that password under any user name (compared in
 constant time; `serve` keeps only its SHA-256). When unset, links open without

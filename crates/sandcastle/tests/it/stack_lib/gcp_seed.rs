@@ -190,7 +190,7 @@ fn gcp_up_creates_the_env_secret_and_passes_it_to_the_bootstrap() {
     // none of the instance's own secrets has that name
     let tf = read(format!("{ROOT}/bootstrap/gcp/secrets.tf"));
     let files = tf
-        .split("secret_files = {")
+        .split("own_files = {")
         .nth(1)
         .unwrap()
         .split('}')

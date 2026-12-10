@@ -89,11 +89,29 @@ machine.
   state and its variables file hold them in clear**, so keep both as private as
   the secrets.
 - Links to full output (`/logs/…`) open for anyone who has the link: they cannot
-  be guessed, and show one output each. On the local adapter a
-  [link password](../auth.md#the-link-password) closes them further;
-  `bootstrap/gcp` has no setting for one.
+  be guessed, and show one output each. A [link
+  password](../auth.md#the-link-password), off by default, closes them all: a
+  link then asks for it and opens with nothing else. How to
+  [set one](#the-link-password).
 - On the repository, a roots pull request's reply shows the end of each plan
   and apply to everyone who reads the repository.
+
+### The link password
+
+One password for every link of the instance, the old ones too: the browser asks
+for it, under any user name. Agents and scripts that open links need it as well.
+Answers never show it.
+
+| | On Google Cloud | On the local adapter |
+|---|---|---|
+| set it | `link_password = "<password>"` in `bootstrap/gcp/instance.auto.tfvars`, then `tofu -chdir=bootstrap/gcp apply` | write it to the file `link-password` of the data directory, which only its owner may read, then restart `serve` |
+| change it | change the line, then apply | change the file, then restart `serve` |
+| take it away | remove the line, then apply | remove the file, then restart `serve` |
+
+An apply makes the running service anew with what you set: nothing else is to be
+restarted. Keep the line in the file: an apply without it takes the password
+away. An empty password is refused. As the App's secrets, it is in Secret
+Manager, and **the bootstrap's state and its variables file hold it in clear**.
 
 ## Accepted risks
 
@@ -132,8 +150,15 @@ Known, and left as they are in this version. Weigh them before you install.
 - On the local adapter a build secret printed literally is cut out of the
   build's output; on Google Cloud the output is Cloud Build's own.
 
+- The link password is one for everybody who opens links, and nothing limits
+  guesses at it: take a long random one. Without one, a link is open to whoever
+  has it.
+
 **Google Cloud**
 
+- The state of `bootstrap/gcp` and its variables file hold the App's secrets, the
+  key that signs tokens (the state alone) and the link password in clear: whoever
+  reads them has them.
 - A run's read-only GitHub token is in its Cloud Run execution's environment.
   Whoever may read the project's executions, the stagings' deployer and so any
   approved stack included, may read it for the hour it lives. It reads the
@@ -167,5 +192,6 @@ is stopped by **shutting the account out of both**:
 | a refresh token | the same, but keep the account out of both for the token's 30 days: it works again once the account is back in either, and a new signing key does not end it |
 | the key that signs tokens | replace it and restart `serve`: every access token ends |
 | the App's private key | make a new one in the App's settings on GitHub, put it in its place, delete the old one, restart `serve` |
-| a link to full output | on the local adapter, set a link password and restart `serve` |
+| a link to full output | [set a link password](#the-link-password): the leaked link then asks for it too |
+| the link password | [change it](#the-link-password): the old one opens nothing once the service runs anew |
 | a secret of `env_secrets` | replace its value; the next run reads the new one |

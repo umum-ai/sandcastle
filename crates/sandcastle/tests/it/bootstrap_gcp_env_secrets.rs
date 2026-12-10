@@ -119,15 +119,15 @@ fn bootstrap_grants_exactly_the_env_secrets() {
 }
 
 /// A precondition of the deployer's grant refuses `<prefix>-<key>` of each
-/// key of `local.secret_files`, the settings and the App key among them.
+/// key of `local.own_files`, the settings and the App key among them.
 fn refuses_the_instances_own_names(blocks: &[Block]) {
     refuses_own_names(blocks, "deployer_env_secrets", "env_secrets");
 }
 
 /// The precondition of the grant `grant` refuses every name of
-/// `local.own_secrets`: `<prefix>-<key>` of each key of `local.secret_files`
-/// (the settings and the App key among them) and the token secret
-/// `<prefix>-build-token`; its message names `list`.
+/// `local.own_secrets`: `<prefix>-<key>` of each key of `local.own_files`
+/// (the settings, the App key and the link password among them, set or not)
+/// and the token secret `<prefix>-build-token`; its message names `list`.
 pub fn refuses_own_names(blocks: &[Block], grant: &str, list: &str) {
     let grants = resources(blocks, SECRET_IAM);
     let (_, body) = grants
@@ -144,7 +144,7 @@ pub fn refuses_own_names(blocks: &[Block], grant: &str, list: &str) {
     )));
     let own = local(blocks, "own_secrets").to_string();
     for part in [
-        "keys(local.secret_files)",
+        "keys(local.own_files)",
         "\"${var.prefix}-${k}\"",
         "\"${var.prefix}-build-token\"",
     ] {
@@ -160,11 +160,11 @@ pub fn refuses_own_names(blocks: &[Block], grant: &str, list: &str) {
         "secret_id",
     );
     assert_eq!(token, "\"${var.prefix}-build-token\"");
-    let files: Vec<String> = match local(blocks, "secret_files") {
+    let files: Vec<String> = match local(blocks, "own_files") {
         hcl::Expression::Object(o) => o.keys().map(ToString::to_string).collect(),
-        other => panic!("secret_files: {other}"),
+        other => panic!("own_files: {other}"),
     };
-    for key in ["settings", "github-app-key"] {
+    for key in ["settings", "github-app-key", "link-password"] {
         assert!(
             files.iter().any(|k| k.trim_matches('"') == key),
             "{files:?}"

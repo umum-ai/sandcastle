@@ -18,7 +18,7 @@ pub mod roots_tofu;
 pub mod secrets;
 pub mod tofu;
 pub mod walk;
-mod world;
+pub mod world;
 
 use std::{
     collections::BTreeMap,

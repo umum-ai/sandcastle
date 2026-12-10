@@ -40,6 +40,21 @@ fn stages() -> Vec<(String, String, String)> {
     stages
 }
 
+/// The secret area of the released image: its directory, and the file each of its links leads to, by
+/// the link's name.
+pub fn secret_links() -> (String, BTreeMap<String, String>) {
+    let stages = stages();
+    let (_, _, image) = stages.iter().find(|(name, ..)| name == "image").unwrap();
+    let names = image.split_once("for f in ").unwrap().1;
+    let (names, rest) = names.split_once("; do ln -s \"").unwrap();
+    let (target, rest) = rest.split_once("\" \"").unwrap();
+    let dir = rest.split_once("/$f\"; done").unwrap().0;
+    let links = names
+        .split(' ')
+        .map(|name| (name.to_owned(), target.replace("$f", name)));
+    (dir.to_owned(), links.collect())
+}
+
 #[test]
 fn the_image_holds_the_binary_tofu_the_skills_and_the_secret_links() {
     let stages = stages();
@@ -55,13 +70,18 @@ fn the_image_holds_the_binary_tofu_the_skills_and_the_secret_links() {
         assert!(image.lines().any(|l| l == line), "{line} in {image}");
     }
     // docs/gcp.md, "The secrets"
-    let names =
-        "signing-key github-app-id github-app-key github-app-client-secret github-webhook-secret";
-    assert!(image.contains(&format!("for f in {names}; do")), "{image}");
-    assert!(
-        image.contains("ln -s \"/secrets/$f/$f\" \"/var/lib/sandcastle/secrets/$f\""),
-        "{image}"
-    );
+    let (dir, links) = secret_links();
+    assert_eq!(dir, "/var/lib/sandcastle/secrets");
+    let names = [
+        "signing-key",
+        "github-app-id",
+        "github-app-key",
+        "github-app-client-secret",
+        "github-webhook-secret",
+        "link-password",
+    ];
+    let expected = names.map(|f| (f.to_owned(), format!("/secrets/{f}/{f}")));
+    assert_eq!(links, BTreeMap::from(expected));
     // the binary is the one a release publishes, and both tools are mise.toml's: tofu's image and
     // the Rust's hold every platform, so the recipe names none
     assert!(

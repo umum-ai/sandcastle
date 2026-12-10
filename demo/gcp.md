@@ -111,7 +111,7 @@ image null) from a copy of it there, its state there too, with that secret
 as the module's `env_secrets`, so that the converge identity reads its value
 and `serve` its metadata (it is an adopter's secret to the module, outside
 its state, and its `env-` is in no name of the instance's own secrets,
-`<prefix>-settings` and the rest of `secrets.tf`'s `secret_files`); places
+`<prefix>-settings` and the rest of `secrets.tf`'s `own_files`); places
 the stand's private package (random, made once in the stand's directory)
 as the object `stand/package.txt` of the source bucket the module made,
 which the builder reads; before the module's first step, writes the

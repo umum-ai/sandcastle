@@ -52,21 +52,29 @@ locals {
     "github-app-client-secret" = base64encode(var.github_app_client_secret)
     "github-webhook-secret"    = base64encode(var.github_webhook_secret)
     settings                   = base64encode(yamlencode(local.settings))
+    "link-password"            = var.link_password == null ? null : base64encode(var.link_password)
   }
-  # the names of the instance's own secrets, the token secret among them,
-  # which neither env_secrets nor build_secrets may name
+  # the names of the instance's own secrets, the token secret among them and
+  # the link password's also while it is unset, which neither env_secrets nor
+  # build_secrets may name
   own_secrets = concat(
-    [for k in keys(local.secret_files) : "${var.prefix}-${k}"],
+    [for k in keys(local.own_files) : "${var.prefix}-${k}"],
     ["${var.prefix}-build-token"],
   )
+  # whether the instance has a link password, which shows nothing of it: a
+  # sensitive value cannot drive a for_each
+  has_link_password = nonsensitive(var.link_password != null)
+  # the secrets the instance has, each with its file
+  secret_files = { for k, file in local.own_files : k => file if k != "link-password" || local.has_link_password }
   # the file of each secret's one item in its mount
-  secret_files = {
+  own_files = {
     "signing-key"              = "signing-key"
     "github-app-id"            = "github-app-id"
     "github-app-key"           = "github-app-key"
     "github-app-client-secret" = "github-app-client-secret"
     "github-webhook-secret"    = "github-webhook-secret"
     settings                   = "settings.yaml"
+    "link-password"            = "link-password"
   }
 }
 

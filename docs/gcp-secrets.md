@@ -40,8 +40,8 @@ version of them. It grants the deployer `secretAccessor` on each alone
 each alone; no other identity gets anything on them. The plan fails (a
 `precondition` of the deployer's grant, `deployer_env_secrets`) for a name that
 is one of the instance's own secrets (`local.own_secrets`): `<prefix>-<file>`
-of every key of `local.secret_files`, the settings and the App key among them,
-and the token secret `<prefix>-build-token`. The settings
+of every key of `local.own_files`, the settings, the App key and the link
+password among them (the last also while the instance has none), and the token secret `<prefix>-build-token`. The settings
 list them as `cloud.gcp.env_secrets`, an output too.
 
 ## Build secrets
