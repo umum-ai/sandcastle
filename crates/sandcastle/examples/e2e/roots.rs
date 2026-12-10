@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use super::{
     both,
-    restore::{BRANCH, Example, REPO, ROOTS, States, open, open_pull, push},
+    restore::{BRANCH, Example, REPO, ROOTS, Sandcastle, States, open, open_pull, push},
     shell::{command, output, run, until},
     stand::{Stand, Who, env},
     step,
@@ -54,22 +54,17 @@ pub async fn merged_on_gcp() -> anyhow::Result<()> {
     .await
 }
 
-/// Runs `test` on the example as a run before it left it, and puts the
-/// example back, however the test ends.
+/// Runs `test` on the example and puts the example back, however the test
+/// ends; refused while someone else is at work on it.
 async fn put_back_after(
     stand: &Stand,
     test: impl Future<Output = anyhow::Result<()>> + Send,
 ) -> anyhow::Result<()> {
-    let example = example(stand).await?;
-    let left = example.put_back(ended(stand)).await;
-    left.context("what an earlier run left")?;
-    ended(stand).await?;
-    example.keep().await?;
+    example(stand).await?.begin().await?;
     let ran = test.await;
     let cleaned = async {
         // anew: the token of the one before has aged with the test
-        let example = self::example(stand).await?;
-        example.put_back(ended(stand)).await?;
+        example(stand).await?.put_back().await?;
         step("the branches, the states and an open pull request are put back");
         Ok(())
     };
@@ -77,7 +72,7 @@ async fn put_back_after(
 }
 
 /// The stand's example, its states and where its start's variables are.
-async fn example(stand: &Stand) -> anyhow::Result<Example<'_>> {
+async fn example(stand: &Stand) -> anyhow::Result<Example<'_, Stand>> {
     let (states, vars) = if stand.gcp {
         let mut gcloud = command("gcloud", &["auth", "print-access-token"]);
         let token = output(Duration::from_mins(1), &mut gcloud).await?;
@@ -93,7 +88,9 @@ async fn example(stand: &Stand) -> anyhow::Result<Example<'_>> {
     };
     Ok(Example {
         github: &stand.github,
+        sandcastle: stand,
         states,
+        armed: (!stand.gcp).then(|| armed(stand)).transpose()?,
         kept: Path::new(&vars).with_file_name("e2e-roots.json"),
     })
 }
@@ -109,29 +106,33 @@ fn armed(stand: &Stand) -> anyhow::Result<PathBuf> {
     Ok(Path::new(&stand.var("DATA_DIR")?).join("roots-slow-armed"))
 }
 
-/// Ends what is under way on the roots: a slow apply armed, an apply that
-/// runs, and the holds.
-async fn ended(stand: &Stand) -> anyhow::Result<()> {
-    if !stand.gcp
-        && let Err(e) = std::fs::remove_file(armed(stand)?)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(e.into());
+impl Sandcastle for Stand {
+    async fn status(&self, number: u64) -> anyhow::Result<Option<Value>> {
+        let path = format!("/roots/{REPO}/{number}");
+        let read = self.rest(Who::Approver, Method::GET, &path, None).await?;
+        ensure!(
+            read.status == 200 || read.status == 404,
+            "GET {path}: {} {}",
+            read.status,
+            read.text
+        );
+        Ok((read.status == 200).then(|| read.json()))
     }
-    let interrupt = stand.var("ROOTS_INTERRUPT")?;
-    for root in ROOTS {
+
+    async fn release(&self, root: &str) -> anyhow::Result<()> {
+        let interrupt = self.var("ROOTS_INTERRUPT")?;
         until(
             &format!("no pull request to hold {root}"),
             // a cancelled run counts dead 90 s after its last renewal
-            Duration::from_mins(if stand.gcp { 10 } else { 2 }),
+            Duration::from_mins(if self.gcp { 10 } else { 2 }),
             Duration::from_secs(1),
             || async {
                 let path = format!("/root-locks/{REPO}/{root}/unlock");
-                let answer = stand.rest(Who::Approver, Method::POST, &path, None).await?;
+                let answer = self.rest(Who::Approver, Method::POST, &path, None).await?;
                 if answer.text.contains("root_applying") {
                     // it refuses when no apply runs, which is as good
                     let _ = run(Duration::from_mins(2), &mut command(&interrupt, &[])).await;
-                    stand.pass().await?;
+                    self.pass().await?;
                     return Ok(Err(answer.text));
                 }
                 ensure!(
@@ -143,9 +144,8 @@ async fn ended(stand: &Stand) -> anyhow::Result<()> {
                 Ok(Ok(()))
             },
         )
-        .await?;
+        .await
     }
-    Ok(())
 }
 
 impl<'a> Pull<'a> {
@@ -196,18 +196,8 @@ impl<'a> Pull<'a> {
 
     /// Its roots' status over REST.
     async fn status(&self) -> anyhow::Result<Value> {
-        let path = format!("/roots/{REPO}/{}", self.number);
-        let read = self
-            .stand
-            .rest(Who::Approver, Method::GET, &path, None)
-            .await?;
-        ensure!(
-            read.status == 200 || read.status == 404,
-            "GET {path}: {} {}",
-            read.status,
-            read.text
-        );
-        Ok(read.json())
+        let read = self.stand.status(self.number).await?;
+        Ok(read.unwrap_or_default())
     }
 
     /// Its roots' status once `met` finds in it what is awaited; a pass runs

@@ -4,16 +4,18 @@
 //! merged: another from the same branch takes its place.
 //!
 //! What was found is kept in a file beside the stand's variables until it is
-//! put back, so that a run killed midway leaves it to the next one.
+//! put back, so that a run killed midway leaves it to the next one. While it
+//! is kept, a hold of a pull request from [`BRANCH`] is the tests' own; any
+//! other hold is someone's at work on the stand, and is left as it is.
 
 use std::{collections::BTreeMap, future::Future, io::ErrorKind, path::PathBuf};
 
-use anyhow::Context;
+use anyhow::{Context, anyhow, bail};
 use reqwest::Method;
 use sandcastle_core::store::Store;
 use sandcastle_gcp::storage::GcsStore;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::github::GitHub;
 
@@ -88,16 +90,86 @@ struct Found {
     states: Texts,
 }
 
-pub struct Example<'a> {
+/// What the example asks of Sandcastle: of the stand's, or of a double.
+pub trait Sandcastle: Sync {
+    /// The roots' status of the pull request `number`; `None`: it has no
+    /// record of one.
+    fn status(&self, number: u64) -> impl Future<Output = anyhow::Result<Option<Value>>> + Send;
+
+    /// Ends the hold of `root`, an apply that runs interrupted first.
+    fn release(&self, root: &str) -> impl Future<Output = anyhow::Result<()>> + Send;
+}
+
+pub struct Example<'a, S> {
     pub github: &'a GitHub,
+    pub sandcastle: &'a S,
     pub states: States,
+    /// The file that arms the slow apply, where the stand has one.
+    pub armed: Option<PathBuf>,
     /// The file that keeps what was found.
     pub kept: PathBuf,
 }
 
-impl Example<'_> {
+impl<S: Sandcastle> Example<'_, S> {
+    /// Begins a test: puts back what an earlier run left and keeps the
+    /// example as it is then. Refused, changing nothing more, while someone
+    /// else is at work on the roots: the test would end what they do.
+    pub async fn begin(&self) -> anyhow::Result<()> {
+        let left = self.put_back().await;
+        left.context("what an earlier run left")?;
+        if let Some((root, (holder, _))) = self.holds().await?.pop_first() {
+            return Err(busy(&root, &holder));
+        }
+        if let Some(armed) = self.armed.as_ref().filter(|file| file.exists()) {
+            bail!(
+                "someone armed the slow apply: apply a set and let it end, or remove {}, and run \
+                 the test again",
+                armed.display()
+            );
+        }
+        self.keep().await
+    }
+
+    /// The roots held, each with the pull request that holds it
+    /// (`owner/repo#N`) and whether that one is from [`BRANCH`]. The status
+    /// of any that selects a root names its holder.
+    async fn holds(&self) -> anyhow::Result<BTreeMap<String, (String, bool)>> {
+        let path = format!("/repos/{REPO}/pulls?state=all&per_page=100");
+        let pulls = self.github.call(Method::GET, &path, None).await?.json();
+        let pulls: Vec<(u64, bool)> = (pulls.as_array().into_iter().flatten())
+            .filter_map(|p| Some((p["number"].as_u64()?, p["head"]["ref"] == BRANCH)))
+            .collect();
+        let mut holds = BTreeMap::new();
+        for (number, _) in &pulls {
+            let status = self.sandcastle.status(*number).await?.unwrap_or_default();
+            for root in status["roots"].as_array().into_iter().flatten() {
+                if let (Some(name), Some(holder)) = (root["root"].as_str(), root["holder"].as_str())
+                {
+                    let own =
+                        (pulls.iter()).any(|(n, own)| *own && holder == format!("{REPO}#{n}"));
+                    holds.insert(name.to_owned(), (holder.to_owned(), own));
+                }
+            }
+        }
+        Ok(holds)
+    }
+
+    /// The roots the tests' own pull requests hold; fails on anyone else's.
+    async fn own_holds(&self) -> anyhow::Result<Vec<String>> {
+        let holds = self.holds().await?.into_iter();
+        holds
+            .map(|(root, (holder, own))| {
+                if own {
+                    Ok(root)
+                } else {
+                    Err(busy(&root, &holder))
+                }
+            })
+            .collect()
+    }
+
     /// Keeps the example as it is now, before a test changes it.
-    pub async fn keep(&self) -> anyhow::Result<()> {
+    async fn keep(&self) -> anyhow::Result<()> {
         let mut found = Found {
             open: open_pull(self.github).await?.is_some(),
             branches: BTreeMap::new(),
@@ -120,26 +192,32 @@ impl Example<'_> {
         Ok(std::fs::rename(&new, &self.kept)?)
     }
 
-    /// Puts back what was kept, if anything is. `ended` ends the applies that
-    /// run and the holds: none is started after the push before it, and none
-    /// writes a state after it.
-    pub async fn put_back(
-        &self,
-        ended: impl Future<Output = anyhow::Result<()>> + Send,
-    ) -> anyhow::Result<()> {
+    /// Puts back what was kept, if anything is, once the tests' own applies
+    /// and holds have ended. While someone else holds a root it changes
+    /// nothing and keeps the file for the next run: they work on the states
+    /// it would write.
+    pub async fn put_back(&self) -> anyhow::Result<()> {
         let kept = match std::fs::read(&self.kept) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             read => read?,
         };
         let found: Found = serde_json::from_slice(&kept)
             .with_context(|| format!("what {} keeps", self.kept.display()))?;
+        self.own_holds().await?;
         let used = open_pull(self.github).await?;
         if let Some(number) = used {
-            // delivered, it voids what was approved
+            // delivered, it voids what was approved: no apply starts after it
             let path = format!("/_stand/repos/{REPO}/pulls/{number}/push");
             self.github.call(Method::POST, &path, None).await?;
         }
-        ended.await?;
+        if let Some(Err(e)) = self.armed.as_ref().map(std::fs::remove_file)
+            && e.kind() != ErrorKind::NotFound
+        {
+            return Err(e.into());
+        }
+        for root in self.own_holds().await? {
+            self.sandcastle.release(&root).await?;
+        }
         if let Some(number) = used {
             let path = format!("/_stand/repos/{REPO}/issues/{number}/close");
             self.github.call(Method::POST, &path, None).await?;
@@ -168,6 +246,14 @@ impl Example<'_> {
         }
         Ok(texts)
     }
+}
+
+/// Why a test leaves the roots alone.
+fn busy(root: &str, holder: &str) -> anyhow::Error {
+    anyhow!(
+        "{holder} holds {root}, and no test put that hold there: let its applies end in its \
+         merge, or unlock it (sandcastle unlock-root {REPO} {root}), and run the test again"
+    )
 }
 
 /// Pushes `texts` to `branch` as someone else's commit, which nothing

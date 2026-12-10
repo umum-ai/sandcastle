@@ -55,8 +55,16 @@ keeps by its nature:
 The two tests of roots put back (`restore.rs`) the files of `main` and of that
 branch, each as a commit on top, and both roots' states, to the byte, or to none
 where there was none. They keep what they found in `e2e-roots.json` beside the
-stand's `stack.env` or `gcp.env` until it is back. They end first any apply that
-runs on the two roots and any pull request's hold on them, before the test too.
+stand's `stack.env` or `gcp.env` until it is back. Before that they interrupt and unlock
+what a pull request from `network-app-change` holds since they kept it.
+
+Anyone else's work on the roots they leave alone. While any pull request holds a
+root, or the local stand's slow apply is armed, a test of roots fails at its
+start, naming it, and changes nothing: let that apply end in its merge, or unlock
+the root (`…ROOTS_UNLOCK_…`), and run the test again. A hold another pull request
+takes during the test fails the putting back the same way, and the next run does
+it. The Google Cloud stand does not tell whether its slow apply is armed: the
+first apply after it takes it, the test's too.
 
 `gcp_release_installs` keeps tofu's state in
 `~/.local/state/sandcastle/e2e/<project>` until the instance is removed; its

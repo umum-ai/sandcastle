@@ -1,23 +1,32 @@
 //! What the end-to-end tests of roots put back (`examples/e2e/restore.rs`),
 //! on the fake GitHub and the states of both stands: the example's branches,
 //! the roots' states and an open pull request, after a test that merged,
-//! after one that failed past its first apply, and after one killed midway.
+//! after one that failed past its first apply, and after one killed midway;
+//! and what they leave alone: the roots while someone else holds one.
 
 #[path = "../../examples/e2e/github.rs"]
 mod github;
 #[path = "../../examples/e2e/restore.rs"]
 mod restore;
 
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use reqwest::Method;
 use sandcastle_core::clock::SystemClock;
 use sandcastle_gcp::{credentials::Credentials, double::Google, storage::GcsStore};
 use sandcastle_local::fake_github::{Repos, USERS, router};
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use crate::gcp_world::{
+    AGENT, APPROVER,
+    roots::{NETWORK as NETWORK_ONLY, Roots},
+};
 use github::GitHub;
-use restore::{BRANCH, Example, REPO, States, open, open_pull, push};
+use restore::{BRANCH, Example, REPO, Sandcastle, States, open, open_pull, push};
 
 const NETWORK: &str = "roots/network/main.tf";
 const APP: &str = "roots/app/main.tf";
@@ -42,6 +51,56 @@ async fn served(dir: &Path) -> GitHub {
         url,
         token: USERS[0].1.into(),
         credential: None,
+    }
+}
+
+/// A pull request's hold of `network` until it is released, and its head when
+/// its apply was admitted.
+struct Hold {
+    number: u64,
+    head: Value,
+}
+
+/// Sandcastle beside a fake GitHub alone.
+struct Held<'a> {
+    github: &'a GitHub,
+    hold: Mutex<Option<Hold>>,
+    /// What the apply writes as it ends.
+    ends: &'a (dyn Fn() + Sync),
+}
+
+impl Sandcastle for Held<'_> {
+    async fn status(&self, number: u64) -> anyhow::Result<Option<Value>> {
+        let hold = self.hold.lock().unwrap().as_ref().map(|h| h.number);
+        Ok((hold == Some(number)).then(|| {
+            json!({"roots": [
+                {"root": "network", "holder": format!("{REPO}#{number}")},
+                {"root": "app", "holder": null},
+            ]})
+        }))
+    }
+
+    async fn release(&self, root: &str) -> anyhow::Result<()> {
+        assert_eq!(root, "network");
+        let hold = self.hold.lock().unwrap().take().expect("a hold");
+        // after the push that voids what was approved
+        let now = pull(self.github, hold.number).await;
+        assert_ne!(now["head"]["sha"], hold.head);
+        (self.ends)();
+        Ok(())
+    }
+}
+
+/// The product on its doubles, whose holds nobody may end.
+impl Sandcastle for Roots {
+    async fn status(&self, number: u64) -> anyhow::Result<Option<Value>> {
+        let path = format!("/v1/roots/{REPO}/{number}");
+        let (status, body) = self.asked("GET", &path, APPROVER).await;
+        Ok((status == 200).then_some(body))
+    }
+
+    async fn release(&self, root: &str) -> anyhow::Result<()> {
+        panic!("{root} is someone else's")
     }
 }
 
@@ -83,11 +142,17 @@ async fn e2e_roots_put_back_what_a_merge_changed() {
     let before = branches(&github).await;
     let example = Example {
         github: &github,
+        sandcastle: &Held {
+            github: &github,
+            hold: Mutex::default(),
+            ends: &|| {},
+        },
         states: States::Files(states.clone()),
+        armed: Some(dir.path().join("armed")),
         kept: dir.path().join("kept.json"),
     };
 
-    example.keep().await.unwrap();
+    example.begin().await.unwrap();
     let merged = changed(&github).await;
     let path = format!("/_stand/repos/{REPO}/pulls/{merged}/merge");
     let body = r#"{"merge_method": "merge"}"#.to_owned();
@@ -98,7 +163,7 @@ async fn e2e_roots_put_back_what_a_merge_changed() {
     }
     let after = branches(&github).await;
     assert!(after.iter().zip(&before).all(|(a, b)| a != b), "{after:?}");
-    example.put_back(async { Ok(()) }).await.unwrap();
+    example.put_back().await.unwrap();
 
     assert_eq!(branches(&github).await, before);
     let left: Vec<_> = std::fs::read_dir(&states).unwrap().collect();
@@ -110,9 +175,16 @@ async fn e2e_roots_put_back_what_a_merge_changed() {
     assert_ne!(next, merged);
 
     // a later run goes the same way on the same stand
-    example.keep().await.unwrap();
+    example.begin().await.unwrap();
     assert_eq!(changed(&github).await, next);
     assert_eq!(pull(&github, next).await["mergeable"], true);
+    example.put_back().await.unwrap();
+
+    // a slow apply someone armed is not the test's to take
+    std::fs::write(dir.path().join("armed"), "").unwrap();
+    let refused = example.begin().await.unwrap_err().to_string();
+    assert!(refused.contains("armed the slow apply"), "{refused}");
+    assert!(dir.path().join("armed").exists() && !example.kept.exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -126,32 +198,36 @@ async fn e2e_roots_put_back_what_a_failed_or_killed_run_changed() {
     let credentials = Credentials::fixed("ya29.e2e", Arc::new(SystemClock));
     // each run is a process of its own: only the file outlives it
     let credentials = Arc::new(credentials);
+    let state = "network/default.tfstate";
+    let held = Held {
+        github: &github,
+        hold: Mutex::default(),
+        // before the states are put back, or this one would stay
+        ends: &|| {
+            google.put("states", state, b"applied by the run", None);
+        },
+    };
     let run = || Example {
         github: &github,
+        sandcastle: &held,
         states: States::Bucket(GcsStore::new(&base, "states", credentials.clone())),
+        armed: None,
         kept: dir.path().join("kept.json"),
     };
     let used = open(&github).await.unwrap();
     let before = branches(&github).await;
-    run()
-        .put_back(async { panic!("nothing is kept") })
-        .await
-        .unwrap();
+    run().put_back().await.unwrap();
+    assert_eq!(open_pull(&github).await.unwrap(), Some(used));
 
-    run().keep().await.unwrap();
+    run().begin().await.unwrap();
     assert_eq!(changed(&github).await, used);
-    let state = "network/default.tfstate";
-    google.put("states", state, b"applied by the run", None);
     google.put("states", "network/default.tflock", b"a dead run's", None);
-
-    // the applies end between the push that voids them and the states
-    let head = pull(&github, used).await["head"]["sha"].clone();
-    let end = async {
-        assert_ne!(pull(&github, used).await["head"]["sha"], head);
-        assert!(google.object("states", state).is_some());
-        Ok(())
-    };
-    run().put_back(end).await.unwrap();
+    *held.hold.lock().unwrap() = Some(Hold {
+        number: used,
+        head: pull(&github, used).await["head"]["sha"].clone(),
+    });
+    run().put_back().await.unwrap();
+    assert!(held.hold.lock().unwrap().is_none());
 
     assert_eq!(branches(&github).await, before);
     for name in [state, "network/default.tflock"] {
@@ -161,4 +237,59 @@ async fn e2e_roots_put_back_what_a_failed_or_killed_run_changed() {
     let next = open_pull(&github).await.unwrap().unwrap();
     assert_ne!(next, used);
     assert_eq!(pull(&github, next).await["mergeable"], true);
+}
+
+/// Someone's pull request of `network` alone, applied on the stand before the
+/// test or while what it found is kept: no test ends that apply or takes that
+/// hold, or writes under them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_roots_leave_alone_what_someone_else_holds() {
+    let roots = Roots::quiet().await;
+    let dir = tempfile::tempdir().unwrap();
+    let github = GitHub {
+        http: reqwest::Client::new(),
+        url: roots.stand.settings.github.url.clone(),
+        token: AGENT.into(),
+        credential: None,
+    };
+    let example = Example {
+        github: &github,
+        sandcastle: &roots,
+        states: States::Files(dir.path().into()),
+        armed: None,
+        kept: dir.path().join("kept.json"),
+    };
+    example.begin().await.unwrap();
+    let kept = std::fs::read(&example.kept).unwrap();
+    let n = roots.open(NETWORK_ONLY).await;
+    let set = roots.planned(n).await;
+    roots.apply(&set).await;
+    let apply = roots.launched("root-apply").await;
+
+    let before = branches(&github).await;
+    for state in ["applying", "apply_interrupted"] {
+        if state == "apply_interrupted" {
+            roots.killed_in(&apply, "apply").await;
+            roots.stale();
+            roots.pass().await;
+        }
+        std::fs::write(&example.kept, &kept).unwrap();
+        let cleanup = example.put_back().await.unwrap_err();
+        assert!(example.kept.exists());
+        std::fs::remove_file(&example.kept).unwrap();
+        let startup = example.begin().await.unwrap_err();
+        assert!(!example.kept.exists());
+
+        let holder = format!("{REPO}#{n}");
+        for refused in [cleanup, startup] {
+            let refused = refused.to_string();
+            assert!(
+                refused.contains(&format!("{holder} holds network")),
+                "{refused}"
+            );
+        }
+        assert_eq!(roots.states(n).await, [format!("network: {state}")]);
+        assert_eq!(roots.status(n).await["roots"][0]["holder"], holder);
+        assert_eq!(branches(&github).await, before);
+    }
 }
