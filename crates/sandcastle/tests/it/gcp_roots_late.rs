@@ -20,14 +20,14 @@ async fn fenced(due: &Due, ran: &Ran) {
     let before = (
         roots.touched(),
         roots.tofu().ran().len(),
-        roots.launched().len(),
+        roots.passes().len(),
     );
     let returned = roots.stand.root_container(ran).await;
     assert_eq!(returned, Ok(false), "{:?}", due.kind);
     let after = (
         roots.touched(),
         roots.tofu().ran().len(),
-        roots.launched().len(),
+        roots.passes().len(),
     );
     assert_eq!(
         after, before,
@@ -109,7 +109,8 @@ async fn gcp_roots_late_report_leaves_a_container_that_renews_its_lease_to_go_on
             clock.advance(LEASE_RENEW);
             clock.until_sleeping(1).await;
             let lines = roots.pass().await;
-            assert!(!lines.iter().any(|l| l.contains("dead")), "{lines:#?}");
+            // a whole word: the process named first is hexadecimal
+            assert!(!lines.iter().any(|l| l.contains(" dead")), "{lines:#?}");
         }
         assert_eq!(due.executions(), [ran]);
         held.release.send(()).unwrap();

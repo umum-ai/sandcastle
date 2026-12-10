@@ -39,10 +39,10 @@ async fn merged(roots: &Roots, n: u64) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gcp_roots_flow_goes_from_one_approval_to_the_merge() {
     let roots = Roots::flowing().await;
-    let before = roots.launched().len();
+    let before = roots.passes().len();
     let n = roots.open(NETWORK_APP).await;
     roots.settled().await;
-    assert_eq!(roots.launched().len(), before, "an opened PR is no step");
+    assert_eq!(roots.passes().len(), before, "an opened PR is no step");
     // by comment
     let id = roots.record(n).approval.unwrap();
     roots.comment(n, &format!("sandcastle approve {id}")).await;
@@ -75,7 +75,7 @@ async fn gcp_roots_flow_goes_from_one_approval_to_the_merge() {
     ];
     assert_eq!(verbs(&roots), runs);
     // a pass for each command and each end of a run, as the scheduler runs it
-    let passes = roots.launched();
+    let passes = roots.passes();
     assert_eq!(passes.len(), before + 3 + 4);
     assert!(passes.iter().all(|p| p.args.is_empty() && p.env.is_empty()));
     reads_alone(&roots).await;

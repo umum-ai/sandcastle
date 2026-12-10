@@ -32,7 +32,7 @@ impl Roots {
     pub async fn flowing() -> Self {
         let roots = Self::quiet().await;
         // the passes launched so far stand idle for ever
-        for ran in roots.launched() {
+        for ran in roots.passes() {
             roots.stand.google.run.end(&ran.name, End::Succeeded);
         }
         roots.stand.runs(Runs::Converge);
@@ -40,7 +40,7 @@ impl Roots {
     }
 
     /// The executions of the reconcile job, in order.
-    pub fn launched(&self) -> Vec<Ran> {
+    pub fn passes(&self) -> Vec<Ran> {
         let all = self.stand.google.run.executions().into_iter();
         all.filter(|e| e.job == RECONCILE_JOB).collect()
     }
@@ -79,7 +79,7 @@ impl Roots {
     }
 
     /// `event` of GitHub delivered to `serve`, which took it or left it.
-    async fn deliver(&self, event: &str, body: &Value) {
+    pub async fn deliver(&self, event: &str, body: &Value) {
         let body = serde_json::to_vec(body).unwrap();
         let request = Request::post(sandcastle_server::WEBHOOK_PATH)
             .header("content-type", "application/json")
@@ -179,15 +179,7 @@ impl Roots {
         self.github("POST", &path, json!({"merge_method": "squash"}))
             .await;
         let pull = self.read(&format!("/repos/{PLATFORM}/pulls/{n}")).await;
-        let event = json!({
-            "action": "closed",
-            "number": n,
-            "pull_request": pull,
-            "repository": {"full_name": PLATFORM, "name": "platform"},
-            "sender": {"login": "demo-agent", "id": 1, "type": "User"},
-            "installation": {"id": 1},
-        });
-        self.deliver("pull_request", &event).await;
+        self.deliver_pull("closed", &pull).await;
         pull["merge_commit_sha"].as_str().unwrap().to_owned()
     }
 

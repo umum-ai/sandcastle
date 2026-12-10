@@ -2,10 +2,7 @@
 //! with each launch of a pass lost the next tick goes on, passes that
 //! overlap do each step once, and an idle one launches nothing.
 
-use sandcastle_core::{
-    clock::Clock,
-    ops::{LAUNCH_ANSWER, PASSES},
-};
+use sandcastle_core::ops::{LAUNCH_ANSWER, PASSES};
 use sandcastle_gcp::double::run::Pause;
 
 use crate::gcp_world::{
@@ -19,7 +16,7 @@ use crate::gcp_world::{
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gcp_roots_tick_goes_on_after_each_lost_pass_and_overlaps_once() {
     let roots = Roots::flowing().await;
-    let passes = roots.launched().len();
+    let passes = roots.passes().len();
     let n = roots.open(NETWORK).await;
     roots.lose_the_next_pass();
     roots.approve(n).await;
@@ -41,7 +38,7 @@ async fn gcp_roots_tick_goes_on_after_each_lost_pass_and_overlaps_once() {
     assert!(!roots.record(n).approved.unwrap().merged);
     roots.two_ticks().await;
     assert!(roots.record(n).approved.unwrap().merged);
-    assert_eq!(roots.launched().len(), passes, "every launch was lost");
+    assert_eq!(roots.passes().len(), passes, "every launch was lost");
     assert_eq!(roots.executions("root-run").len(), 1);
     assert_eq!(roots.executions("root-apply").len(), 1);
     let made = roots.read("/_stand/git-commits").await;
@@ -100,20 +97,20 @@ async fn gcp_roots_tick_is_left_a_launch_without_an_answer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gcp_roots_tick_with_nothing_due_launches_no_pass() {
     let roots = Roots::flowing().await;
-    let passes = roots.launched().len();
+    let passes = roots.passes().len();
     let lines = roots.tick().await;
     let [one] = lines.as_slice() else {
         panic!("one pass: {lines:#?}")
     };
     assert!(one.starts_with("nothing to do"), "{one}");
-    assert_eq!(roots.launched().len(), passes);
+    assert_eq!(roots.passes().len(), passes);
 }
 
 /// An execution past its bound runs no other pass: it launches the one due.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gcp_roots_tick_hands_what_is_due_past_its_bound_to_another() {
     let roots = Roots::flowing().await;
-    let passes = roots.launched().len();
+    let passes = roots.passes().len();
     let (n, ops) = (roots.open(NETWORK).await, &roots.serve.ops);
     let began = ops.clock.now();
     roots.stand.clock.advance(PASSES);
@@ -123,7 +120,7 @@ async fn gcp_roots_tick_hands_what_is_due_past_its_bound_to_another() {
     ops.approve(login, &id).await.unwrap();
     assert!(!ops.goes_on(began).await);
     roots.settled().await;
-    assert_eq!(roots.launched().len(), passes + 2, "it, and the plan's end");
+    assert_eq!(roots.passes().len(), passes + 2, "it, and the plan's end");
     assert_eq!(roots.states(n).await, ["network: planned"]);
     assert!(!ops.goes_on(ops.clock.now()).await, "told once");
 }

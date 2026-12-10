@@ -134,12 +134,6 @@ impl Roots {
         self.set(n)
     }
 
-    /// The last plan set on PR `n`'s record.
-    pub fn set(&self, n: u64) -> String {
-        let sets = self.record(n).approved.unwrap().sets;
-        sets.last().unwrap().id.clone()
-    }
-
     /// An approver's `unlock-root` of `root`.
     pub async fn unlock(&self, root: &str) -> Value {
         let path = format!("/v1/root-locks/{PLATFORM}/{root}/unlock");
@@ -195,6 +189,6 @@ impl Roots {
         let answer = self.stand.fake.clone().oneshot(request).await.unwrap();
         let pull = answer.into_body().collect().await.unwrap().to_bytes();
         let pull: Value = serde_json::from_slice(&pull).unwrap();
-        self.deliver(delivered, &pull).await;
+        self.deliver_pull(delivered, &pull).await;
     }
 }

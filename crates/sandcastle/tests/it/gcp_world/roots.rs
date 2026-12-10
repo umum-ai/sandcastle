@@ -22,7 +22,6 @@ use sandcastle_core::{
     faults::Faults,
     replies::marker,
     roots::{RootPr, Run, keys, reply_id},
-    webhook::signature,
 };
 use sandcastle_gcp::{
     credentials::Credentials,
@@ -249,12 +248,12 @@ impl Roots {
         assert_eq!(answer.status(), 201);
         let pull = answer.into_body().collect().await.unwrap().to_bytes();
         let pull: Value = serde_json::from_slice(&pull).unwrap();
-        self.deliver("opened", &pull).await;
+        self.deliver_pull("opened", &pull).await;
         pull["number"].as_u64().unwrap()
     }
 
     /// Delivers `action` of the PR `pull` to `serve`, as the App's webhook.
-    pub async fn deliver(&self, action: &str, pull: &Value) {
+    pub async fn deliver_pull(&self, action: &str, pull: &Value) {
         let event = json!({
             "action": action,
             "number": pull["number"],
@@ -263,19 +262,7 @@ impl Roots {
             "sender": {"login": "demo-agent", "id": 1, "type": "User"},
             "installation": {"id": 1},
         });
-        let body = serde_json::to_vec(&event).unwrap();
-        let request = Request::post(sandcastle_server::WEBHOOK_PATH)
-            .header("content-type", "application/json")
-            .header("x-github-event", "pull_request")
-            .header("x-hub-signature-256", signature(b"hook", &body))
-            .body(Body::from(body))
-            .unwrap();
-        let answer = self.serve.router.clone().oneshot(request).await.unwrap();
-        assert!(
-            answer.status().is_success(),
-            "{action}: {}",
-            answer.status()
-        );
+        self.deliver("pull_request", &event).await;
     }
 
     /// `method path` of `serve` over REST as `user` (a GitHub token): its
