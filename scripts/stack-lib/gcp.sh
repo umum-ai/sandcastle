@@ -49,11 +49,11 @@ GCP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp/$GCP_PROJECT/$EPIC
 # The sandcastle image's repository on ghcr, the packages of the GitHub
 # repository GHCR_REPO (.github/workflows/image.yml builds it), read
 # anonymously: its package must be public (GHCR_SETTINGS). gcp-up.sh waits
-# for a build GHCR_WAIT tries, 10 s apart.
+# for a build GHCR_WAIT tries, 30 s apart.
 GHCR_REPO=umum-ai/sandcastle
 GHCR="ghcr.io/$GHCR_REPO"
 GHCR_SETTINGS="https://github.com/orgs/${GHCR_REPO%/*}/packages/container/${GHCR_REPO#*/}/settings"
-GHCR_WAIT=120
+GHCR_WAIT=40
 # Asks GitHub Actions for the image <tag>: HEAD goes to the branch
 # stand/<tag> of origin, whose push builds it. Never forced: the name is its
 # inputs', so a branch of that name holds them already.
@@ -443,13 +443,14 @@ gcp_list() { # kind
   gcloud "${cmd[@]}" --project="$GCP_PROJECT"
 }
 
-# Runs a command until it succeeds, at most <tries> times 10s apart: what
-# IAM, a new API or a new Cloud Run revision take to propagate.
+# Runs a command until it succeeds, at most <tries> times GCP_RETRY_PAUSE
+# (10) seconds apart: what IAM, a new API or a new Cloud Run revision take to
+# propagate.
 gcp_retry() { # tries command...
   local n="$1"
   shift
   until "$@"; do
     ((--n > 0)) || return 1
-    sleep 10
+    sleep "${GCP_RETRY_PAUSE:-10}"
   done
 }

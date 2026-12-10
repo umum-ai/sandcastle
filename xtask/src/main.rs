@@ -167,6 +167,11 @@ fn commit() -> String {
     }
 }
 
+/// Says how far the run's clock is once `stage` passed, so that a run's log shows where its time went.
+fn reached(clock: &RealClock, stage: &str) {
+    println!("ci: {stage} passed at {:.1}s", clock.now().as_secs_f64());
+}
+
 /// What the members query's answer `metadata` refuses: members without the workspace's lints, a
 /// contract suite the tests would run.
 fn refused_members(metadata: &str) -> io::Result<Vec<String>> {
@@ -223,6 +228,7 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
         ci_deadline,
         clock
     );
+    reached(clock, "the commit hooks");
     let clippy = [
         "clippy",
         "--quiet",
@@ -242,7 +248,7 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
     )?
     .0
     {
-        Outcome::Passed => {}
+        Outcome::Passed => reached(clock, "clippy"),
         Outcome::TimedOut => return Ok(stopped(ci_deadline)),
         Outcome::Failed => {
             let before = check!(git(&["diff"]), Capture::Stdout, ci_deadline, clock);
@@ -292,6 +298,9 @@ fn suite(
         ci_deadline,
         clock
     );
+    if select.is_empty() {
+        reached(clock, "the tests' build");
+    }
 
     let mut tests = Vec::new();
     for line in json

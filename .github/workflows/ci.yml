@@ -11,6 +11,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
       - uses: Swatinem/rust-cache@v2
+        with:
+          # a cold run stopped at the budget would leave the next one cold too
+          cache-on-failure: true
       - name: ci
         # scripts/ci.sh and the xtask enforce the budgets; this only guards against a hung runner.
         timeout-minutes: 15

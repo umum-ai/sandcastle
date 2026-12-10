@@ -171,8 +171,8 @@ if ! d="$(digest)" || [[ -z "$d" ]]; then
   if ((code == 1)); then
     build_id="" start=$SECONDS
     ask_image
-    gcp_retry "$GHCR_WAIT" ghcr_built ||
-      stop "$GHCR:$tag did not appear within $((GHCR_WAIT / 6)) minutes; its build: ${build_id:-not found (gh run list -R $GHCR_REPO --workflow image.yml --branch stand/$tag)}: $(remedy)"
+    GCP_RETRY_PAUSE=30 gcp_retry "$GHCR_WAIT" ghcr_built ||
+      stop "$GHCR:$tag did not appear within $((GHCR_WAIT / 2)) minutes; its build: ${build_id:-not found (gh run list -R $GHCR_REPO --workflow image.yml --branch stand/$tag)}: $(remedy)"
     built=built waited="$((SECONDS - start))s"
   fi
 fi

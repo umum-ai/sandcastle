@@ -61,6 +61,9 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+# The tests run RSA, the system's CA bundle and JSON through them hundreds of times: unoptimised
+# they are most of a test's time. Level 1 keeps the generics shared, so the workspace builds as fast.
+opt-level = 1
 
 # The lints of every member that opts in with `[lints] workspace = true`
 # (decision 14). The groups sit below the single lints, which override them.

@@ -447,7 +447,7 @@ fn image_resolved_before_bootstrap() {
         assert!(err.contains(&said), "{said} in {err}");
     }
     assert!(err.ends_with("nothing was changed in fixmate-r0"), "{err}");
-    assert_eq!(shims.log("sleep").lines().count(), 119);
+    assert_eq!(shims.log("sleep").lines().count(), 39);
     assert!(!shims.log("git").contains("push "), "{}", shims.log("git"));
     assert!(!changed_the_project(&shims), "{}", shims.log("gcloud"));
 
