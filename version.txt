@@ -1,0 +1,2 @@
+$ approver-cli --version
+sandcastle 0.1.0

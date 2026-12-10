@@ -1,0 +1,717 @@
+$ approver-cli approve 8589bf1f601169ed
+no token for https://sc-3f7d0e6b-serve-983353922399.europe-west1.run.app: run `/home/ubuntu/.local/state/sandcastle/gcp/fixmate-r0/e5e13418/bin/approver-login` (or set SANDCASTLE_TOKEN)
+$ SANDCASTLE_TOKEN=*** approver-cli approve 8589bf1f601169ed
+no token for https://sc-3f7d0e6b-serve-983353922399.europe-west1.run.app: run `/home/ubuntu/.local/state/sandcastle/gcp/fixmate-r0/e5e13418/bin/approver-login` (or set SANDCASTLE_TOKEN)
+$ POST /v1/approvals/8589bf1f601169ed Authorization: Bearer ***
+{"id":"8589bf1f601169ed","basis":"demo/platform#3","head":"0f945c0bcd6cad44a800b41b01ceb5f1d8787e07","base":"main","base_sha":"d372d82789bac43b1332b9a9009e1160add8865f","roots":["network","app"],"by":"demo-approver"}
+$ approver-cli roots demo/platform#3
+basis: demo/platform#3
+head: 0f945c0bcd6cad44a800b41b01ceb5f1d8787e07
+base: main
+base_sha: d372d82789bac43b1332b9a9009e1160add8865f
+approval: 8589bf1f601169ed
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: waiting_for_plan
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: null
+  merge_commit: null
+- root: app
+  state: waiting_for_upstream
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: null
+  merge_commit: null
+sets: []
+merge_commit: null
+merged: false
+github:
+  merged: false
+  base_tip: d372d82789bac43b1332b9a9009e1160add8865f
+$ approver-cli roots demo/platform#3
+basis: demo/platform#3
+head: 0f945c0bcd6cad44a800b41b01ceb5f1d8787e07
+base: main
+base_sha: d372d82789bac43b1332b9a9009e1160add8865f
+approval: 8589bf1f601169ed
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: waiting_for_plan
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: null
+  merge_commit: null
+- root: app
+  state: waiting_for_upstream
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: null
+  merge_commit: null
+sets: []
+merge_commit: null
+merged: false
+github:
+  merged: false
+  base_tip: d372d82789bac43b1332b9a9009e1160add8865f
+$ approver-cli roots demo/platform#3
+basis: demo/platform#3
+head: 0f945c0bcd6cad44a800b41b01ceb5f1d8787e07
+base: main
+base_sha: d372d82789bac43b1332b9a9009e1160add8865f
+approval: 8589bf1f601169ed
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: waiting_for_plan
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: null
+  merge_commit: null
+- root: app
+  state: waiting_for_upstream
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: null
+  merge_commit: null
+sets: []
+merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+merged: false
+github:
+  merged: false
+  base_tip: d372d82789bac43b1332b9a9009e1160add8865f
+$ approver-cli roots demo/platform#3
+basis: demo/platform#3
+head: 0f945c0bcd6cad44a800b41b01ceb5f1d8787e07
+base: main
+base_sha: d372d82789bac43b1332b9a9009e1160add8865f
+approval: 8589bf1f601169ed
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: waiting_for_plan
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: null
+  merge_commit: null
+- root: app
+  state: waiting_for_upstream
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: null
+  merge_commit: null
+sets: []
+merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+merged: false
+github:
+  merged: false
+  base_tip: d372d82789bac43b1332b9a9009e1160add8865f
+$ reconcile
+Creating execution...
+Provisioning resources.............done
+Starting execution.................................................................................................................................................done
+Running execution......................................................................................................................done
+Done.
+Execution [sc-3f7d0e6b-reconcile-wbg6v] has successfully completed.
+
+View details about this execution by running:
+gcloud run jobs executions describe sc-3f7d0e6b-reconcile-wbg6v
+
+Or visit https://console.cloud.google.com/run/jobs/executions/details/europe-west1/sc-3f7d0e6b-reconcile-wbg6v?project=983353922399
+reconcile: one pass of sc-3f7d0e6b-reconcile ended
+$ approver-cli roots demo/platform#3
+basis: demo/platform#3
+head: 0f945c0bcd6cad44a800b41b01ceb5f1d8787e07
+base: main
+base_sha: d372d82789bac43b1332b9a9009e1160add8865f
+approval: 8589bf1f601169ed
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: planned
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: 6fe6e97189ceff46
+  merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+- root: app
+  state: waiting_for_upstream
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: null
+  merge_commit: null
+sets:
+- id: 6fe6e97189ceff46
+  state: to_apply
+  roots:
+  - network
+merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+merged: false
+github:
+  merged: false
+  base_tip: d372d82789bac43b1332b9a9009e1160add8865f
+$ roots-drift network
+WARNING: This command is using service account impersonation. All API calls will be executed as [sc-3f7d0e6b-roots@fixmate-r0.iam.gserviceaccount.com].
+
+Initializing the backend...
+
+Successfully configured the backend "gcs"! OpenTofu will automatically
+use this backend unless the backend configuration changes.
+
+Initializing provider plugins...
+- terraform.io/builtin/terraform is built in to OpenTofu
+
+OpenTofu has been successfully initialized!
+
+You may now begin working with OpenTofu. Try running "tofu plan" to see
+any changes that are required for your infrastructure. All OpenTofu commands
+should now work.
+
+If you ever set or change modules or backend configuration for OpenTofu,
+rerun this command to reinitialize your working directory. If you forget, other
+commands will detect it and remind you to do so if necessary.
+WARNING: This command is using service account impersonation. All API calls will be executed as [sc-3f7d0e6b-roots@fixmate-r0.iam.gserviceaccount.com].
+Acquiring state lock. This may take a few moments...
+
+OpenTofu used the selected providers to generate the following execution
+plan. Resource actions are indicated with the following symbols:
+  + create
+
+OpenTofu will perform the following actions:
+
+  # terraform_data.network will be created
+  + resource "terraform_data" "network" {
+      + id               = (known after apply)
+      + input            = "the network of e5e13418, changed by hand outside Sandcastle"
+      + output           = (known after apply)
+      + triggers_replace = "the network of e5e13418, changed by hand outside Sandcastle"
+    }
+
+Plan: 1 to add, 0 to change, 0 to destroy.
+
+Changes to Outputs:
+  + network = (known after apply)
+terraform_data.network: Creating...
+terraform_data.network: Creation complete after 0s [id=c7126f3a-91c6-96ab-b05c-55d7838946cf]
+Releasing state lock. This may take a few moments...
+
+Apply complete! Resources: 1 added, 0 changed, 0 destroyed.
+
+Outputs:
+
+network = "the network of e5e13418, changed by hand outside Sandcastle"
+roots-drift: network is changed outside Sandcastle; the next drift plan finds it drifted
+$ approver-cli apply 6fe6e97189ceff46
+id: 6fe6e97189ceff46
+basis: demo/platform#3
+roots:
+- network
+by: demo-approver
+$ reconcile
+Creating execution...
+Provisioning resources.............................done
+Starting execution.............................................done
+Running execution...................................................................................................................................................................................done
+Done.
+Execution [sc-3f7d0e6b-reconcile-zpsb2] has successfully completed.
+
+View details about this execution by running:
+gcloud run jobs executions describe sc-3f7d0e6b-reconcile-zpsb2
+
+Or visit https://console.cloud.google.com/run/jobs/executions/details/europe-west1/sc-3f7d0e6b-reconcile-zpsb2?project=983353922399
+reconcile: one pass of sc-3f7d0e6b-reconcile ended
+$ approver-cli roots demo/platform#3
+basis: demo/platform#3
+head: 0f945c0bcd6cad44a800b41b01ceb5f1d8787e07
+base: main
+base_sha: d372d82789bac43b1332b9a9009e1160add8865f
+approval: 8589bf1f601169ed
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: failed
+  holder: demo/platform#3
+  holder_url: https://sc-3f7d0e6b-github-983353922399.europe-west1.run.app/demo/platform/pull/3
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: 6fe6e97189ceff46
+  merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+- root: app
+  state: waiting_for_upstream
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: null
+  merge_commit: null
+sets:
+- id: 6fe6e97189ceff46
+  state: applying
+  roots:
+  - network
+merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+merged: false
+github:
+  merged: false
+  base_tip: d372d82789bac43b1332b9a9009e1160add8865f
+$ approver-cli unlock-root demo/platform network
+repo: demo/platform
+root: network
+pr: demo/platform#3
+set: 6fe6e97189ceff46
+by: demo-approver
+at: 2026-12-10T09:17:04.895442296Z
+replanned: true
+approval: 8589bf1f601169ed
+$ reconcile
+Creating execution...
+Provisioning resources............done
+Starting execution...................................................................................................................................................................done
+Running execution..............................................................................................................................................................................................................done
+Done.
+Execution [sc-3f7d0e6b-reconcile-2cjx8] has successfully completed.
+
+View details about this execution by running:
+gcloud run jobs executions describe sc-3f7d0e6b-reconcile-2cjx8
+
+Or visit https://console.cloud.google.com/run/jobs/executions/details/europe-west1/sc-3f7d0e6b-reconcile-2cjx8?project=983353922399
+reconcile: one pass of sc-3f7d0e6b-reconcile ended
+$ approver-cli roots demo/platform#3
+basis: demo/platform#3
+head: 0f945c0bcd6cad44a800b41b01ceb5f1d8787e07
+base: main
+base_sha: d372d82789bac43b1332b9a9009e1160add8865f
+approval: 8589bf1f601169ed
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: failed
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: |-
+    Initializing the backend...
+
+    Successfully configured the backend "gcs"! OpenTofu will automatically
+    use this backend unless the backend configuration changes.
+
+    Initializing provider plugins...
+    - terraform.io/builtin/terraform is built in to OpenTofu
+
+    OpenTofu has been successfully initialized!
+
+    Error: Saved plan is stale
+
+    The given plan file can no longer be applied because the state was changed by
+    another operation after the plan was created.
+    tofu apply failed
+  set: 6fe6e97189ceff46
+  merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+- root: app
+  state: waiting_for_upstream
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: null
+  merge_commit: null
+sets:
+- id: 6fe6e97189ceff46
+  state: applied
+  roots:
+  - network
+merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+merged: false
+github:
+  merged: false
+  base_tip: d372d82789bac43b1332b9a9009e1160add8865f
+$ reconcile
+Creating execution...
+Provisioning resources.................................done
+Starting execution............................................................................................................................................................................................done
+Running execution......................................................................done
+Done.
+Execution [sc-3f7d0e6b-reconcile-h9chf] has successfully completed.
+
+View details about this execution by running:
+gcloud run jobs executions describe sc-3f7d0e6b-reconcile-h9chf
+
+Or visit https://console.cloud.google.com/run/jobs/executions/details/europe-west1/sc-3f7d0e6b-reconcile-h9chf?project=983353922399
+reconcile: one pass of sc-3f7d0e6b-reconcile ended
+$ approver-cli roots demo/platform#3
+basis: demo/platform#3
+head: 0f945c0bcd6cad44a800b41b01ceb5f1d8787e07
+base: main
+base_sha: d372d82789bac43b1332b9a9009e1160add8865f
+approval: 8589bf1f601169ed
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: planned
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: b8a9035fde9e6e58
+  merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+- root: app
+  state: waiting_for_upstream
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: null
+  merge_commit: null
+sets:
+- id: 6fe6e97189ceff46
+  state: void
+  roots:
+  - network
+- id: b8a9035fde9e6e58
+  state: to_apply
+  roots:
+  - network
+merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+merged: false
+github:
+  merged: false
+  base_tip: d372d82789bac43b1332b9a9009e1160add8865f
+$ approver-cli apply b8a9035fde9e6e58
+id: b8a9035fde9e6e58
+basis: demo/platform#3
+roots:
+- network
+by: demo-approver
+$ reconcile
+Creating execution...
+Provisioning resources............................done
+Starting execution................................................................done
+Running execution...................................................................................................................................................................................................................................................................................................................................done
+Done.
+Execution [sc-3f7d0e6b-reconcile-8nj7x] has successfully completed.
+
+View details about this execution by running:
+gcloud run jobs executions describe sc-3f7d0e6b-reconcile-8nj7x
+
+Or visit https://console.cloud.google.com/run/jobs/executions/details/europe-west1/sc-3f7d0e6b-reconcile-8nj7x?project=983353922399
+reconcile: one pass of sc-3f7d0e6b-reconcile ended
+$ approver-cli roots demo/platform#3
+basis: demo/platform#3
+head: 0f945c0bcd6cad44a800b41b01ceb5f1d8787e07
+base: main
+base_sha: d372d82789bac43b1332b9a9009e1160add8865f
+approval: 8589bf1f601169ed
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: applying
+  holder: demo/platform#3
+  holder_url: https://sc-3f7d0e6b-github-983353922399.europe-west1.run.app/demo/platform/pull/3
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: b8a9035fde9e6e58
+  merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+- root: app
+  state: waiting_for_upstream
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: null
+  merge_commit: null
+sets:
+- id: 6fe6e97189ceff46
+  state: void
+  roots:
+  - network
+- id: b8a9035fde9e6e58
+  state: applying
+  roots:
+  - network
+merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+merged: false
+github:
+  merged: false
+  base_tip: d372d82789bac43b1332b9a9009e1160add8865f
+$ reconcile
+Creating execution...
+Provisioning resources...........................done
+Starting execution...............................................................................done
+Running execution..............................................................................................done
+Done.
+Execution [sc-3f7d0e6b-reconcile-sw99x] has successfully completed.
+
+View details about this execution by running:
+gcloud run jobs executions describe sc-3f7d0e6b-reconcile-sw99x
+
+Or visit https://console.cloud.google.com/run/jobs/executions/details/europe-west1/sc-3f7d0e6b-reconcile-sw99x?project=983353922399
+reconcile: one pass of sc-3f7d0e6b-reconcile ended
+$ approver-cli roots demo/platform#3
+basis: demo/platform#3
+head: 0f945c0bcd6cad44a800b41b01ceb5f1d8787e07
+base: main
+base_sha: d372d82789bac43b1332b9a9009e1160add8865f
+approval: 8589bf1f601169ed
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: applied
+  holder: demo/platform#3
+  holder_url: https://sc-3f7d0e6b-github-983353922399.europe-west1.run.app/demo/platform/pull/3
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: b8a9035fde9e6e58
+  merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+- root: app
+  state: waiting_for_plan
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: null
+  merge_commit: null
+sets:
+- id: 6fe6e97189ceff46
+  state: void
+  roots:
+  - network
+- id: b8a9035fde9e6e58
+  state: applied
+  roots:
+  - network
+merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+merged: false
+github:
+  merged: false
+  base_tip: d372d82789bac43b1332b9a9009e1160add8865f
+$ reconcile
+Creating execution...
+Provisioning resources.............done
+Starting execution..............................................................................................................................................................done
+Running execution...................................................................................................................................................................................done
+Done.
+Execution [sc-3f7d0e6b-reconcile-7g7s9] has successfully completed.
+
+View details about this execution by running:
+gcloud run jobs executions describe sc-3f7d0e6b-reconcile-7g7s9
+
+Or visit https://console.cloud.google.com/run/jobs/executions/details/europe-west1/sc-3f7d0e6b-reconcile-7g7s9?project=983353922399
+reconcile: one pass of sc-3f7d0e6b-reconcile ended
+$ approver-cli roots demo/platform#3
+basis: demo/platform#3
+head: 0f945c0bcd6cad44a800b41b01ceb5f1d8787e07
+base: main
+base_sha: d372d82789bac43b1332b9a9009e1160add8865f
+approval: 8589bf1f601169ed
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: applied
+  holder: demo/platform#3
+  holder_url: https://sc-3f7d0e6b-github-983353922399.europe-west1.run.app/demo/platform/pull/3
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: b8a9035fde9e6e58
+  merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+- root: app
+  state: planned
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: 2ec0643fc69682f6
+  merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+sets:
+- id: 6fe6e97189ceff46
+  state: void
+  roots:
+  - network
+- id: b8a9035fde9e6e58
+  state: void
+  roots:
+  - network
+- id: 2ec0643fc69682f6
+  state: to_apply
+  roots:
+  - app
+merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+merged: false
+github:
+  merged: false
+  base_tip: d372d82789bac43b1332b9a9009e1160add8865f
+$ approver-cli apply 2ec0643fc69682f6
+id: 2ec0643fc69682f6
+basis: demo/platform#3
+roots:
+- app
+by: demo-approver
+$ reconcile
+Creating execution...
+Provisioning resources...........................done
+Starting execution.......................................................................................................................done
+Running execution.....................................................................................................................................................................................................................................................................................................................................................................................................................................done
+Done.
+Execution [sc-3f7d0e6b-reconcile-mmlkd] has successfully completed.
+
+View details about this execution by running:
+gcloud run jobs executions describe sc-3f7d0e6b-reconcile-mmlkd
+
+Or visit https://console.cloud.google.com/run/jobs/executions/details/europe-west1/sc-3f7d0e6b-reconcile-mmlkd?project=983353922399
+reconcile: one pass of sc-3f7d0e6b-reconcile ended
+$ approver-cli roots demo/platform#3
+basis: demo/platform#3
+head: 0f945c0bcd6cad44a800b41b01ceb5f1d8787e07
+base: main
+base_sha: d372d82789bac43b1332b9a9009e1160add8865f
+approval: 8589bf1f601169ed
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: applied
+  holder: demo/platform#3
+  holder_url: https://sc-3f7d0e6b-github-983353922399.europe-west1.run.app/demo/platform/pull/3
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: b8a9035fde9e6e58
+  merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+- root: app
+  state: applying
+  holder: demo/platform#3
+  holder_url: https://sc-3f7d0e6b-github-983353922399.europe-west1.run.app/demo/platform/pull/3
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: 2ec0643fc69682f6
+  merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+sets:
+- id: 6fe6e97189ceff46
+  state: void
+  roots:
+  - network
+- id: b8a9035fde9e6e58
+  state: void
+  roots:
+  - network
+- id: 2ec0643fc69682f6
+  state: applying
+  roots:
+  - app
+merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+merged: false
+github:
+  merged: false
+  base_tip: d372d82789bac43b1332b9a9009e1160add8865f
+$ reconcile
+Creating execution...
+Provisioning resources.........................done
+Starting execution.....................................................................................................................................done
+Running execution.............................................................................................done
+Done.
+Execution [sc-3f7d0e6b-reconcile-ncmrz] has successfully completed.
+
+View details about this execution by running:
+gcloud run jobs executions describe sc-3f7d0e6b-reconcile-ncmrz
+
+Or visit https://console.cloud.google.com/run/jobs/executions/details/europe-west1/sc-3f7d0e6b-reconcile-ncmrz?project=983353922399
+reconcile: one pass of sc-3f7d0e6b-reconcile ended
+$ approver-cli roots demo/platform#3
+basis: demo/platform#3
+head: 0f945c0bcd6cad44a800b41b01ceb5f1d8787e07
+base: main
+base_sha: d372d82789bac43b1332b9a9009e1160add8865f
+approval: 8589bf1f601169ed
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: applied
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: b8a9035fde9e6e58
+  merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+- root: app
+  state: applied
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: 2ec0643fc69682f6
+  merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+sets:
+- id: 6fe6e97189ceff46
+  state: void
+  roots:
+  - network
+- id: b8a9035fde9e6e58
+  state: void
+  roots:
+  - network
+- id: 2ec0643fc69682f6
+  state: applied
+  roots:
+  - app
+merge_commit: a7648d5ee42810c08cda73531ff06d4d48390133
+merged: true
+github:
+  merged: true
+  base_tip: a7648d5ee42810c08cda73531ff06d4d48390133

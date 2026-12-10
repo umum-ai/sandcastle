@@ -1,0 +1,12 @@
+$ approver-cli create-app --url http://127.0.0.1:28138 --name qa-e5e13418 --data /tmp/epic-app-e5e13418 --github-api http://127.0.0.1:37353 --github-web http://127.0.0.1:37353
+Open browser URL: ***
+Confirmed creation on fake GitHub.
+created the GitHub App qa-e5e13418, its bot qa-e5e13418[bot]
+wrote github-app-id, github-app-key, github-app-client-secret, github-webhook-secret
+client_id: ***
+left to do: install it on the config repositories and control repository
+File modes:
+600 /tmp/epic-app-e5e13418/github-app-client-secret
+600 /tmp/epic-app-e5e13418/github-app-id
+600 /tmp/epic-app-e5e13418/github-app-key
+600 /tmp/epic-app-e5e13418/github-webhook-secret
