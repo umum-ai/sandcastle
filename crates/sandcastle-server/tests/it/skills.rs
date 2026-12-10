@@ -133,6 +133,33 @@ async fn a_skill_file_is_read_as_resource_with_its_exact_text() {
     }
 }
 
+/// The skill is read away from the repository (over MCP, in the image), so it links the guides on
+/// GitHub, at the tag of the version it came with: raising the version raises the links.
+#[tokio::test]
+async fn the_adopting_skill_links_the_guides_of_its_version() {
+    let h = Harness::new();
+    let mut linked = Vec::new();
+    for name in SKILLS {
+        let uri = format!("skill://{name}/SKILL.md");
+        let read = call(&h, "resources/read", json!({"uri": uri})).await;
+        let text = read["contents"][0]["text"].as_str().unwrap();
+        for link in text.split("https://github.com/umum-ai/sandcastle").skip(1) {
+            let link = link.split([')', ' ', '\n']).next().unwrap();
+            let at = format!("/blob/v{}/", env!("CARGO_PKG_VERSION"));
+            let path = link.strip_prefix(&at);
+            let path = path.unwrap_or_else(|| panic!("{name}: {link} is not at {at}"));
+            let document = format!("{}/../../{path}", env!("CARGO_MANIFEST_DIR"));
+            assert!(std::path::Path::new(&document).is_file(), "{name}: {path}");
+            linked.push((name, path.to_owned()));
+        }
+    }
+    assert_eq!(
+        linked,
+        ["docs/guide/configuration.md", "docs/guide/install.md"]
+            .map(|path| ("adopt-sandcastle", path.to_owned()))
+    );
+}
+
 #[tokio::test]
 async fn the_tools_are_the_same_beside_the_skills() {
     let h = Harness::new();
