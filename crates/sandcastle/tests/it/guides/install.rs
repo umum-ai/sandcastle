@@ -19,8 +19,8 @@ use xtask::release::{BINARIES, SUMS};
 
 use super::{archive, blocks, read};
 
-/// The guide has its reader download the release's files, each under its name there, and no other: no
-/// name of a file of the release stands in it that the release does not publish.
+/// The files the guide has its reader download from the release are all that it publishes, each by its
+/// name there.
 #[test]
 fn the_install_guide_downloads_the_assets_of_the_release() {
     let guide = read("docs/guide/install.md");

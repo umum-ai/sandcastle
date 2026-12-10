@@ -1,7 +1,8 @@
 //! `scripts/ci.sh` (the `ci` of t3.json and of the GitHub workflow) builds the xtask under a watchdog
 //! with the run budget, then runs `xtask ci`: the project's checks under two time budgets. The
 //! defaults are the local machine's; GitHub's workflow gives a whole run 900 seconds (decision 28),
-//! and one test has the same limit in both places. The test tasks of `mise.toml` run through the same script and budgets:
+//! and one test has the same limit in both places. The test tasks of `mise.toml` run through the same
+//! script and budgets:
 //! `xtask test unit <filter>` and `xtask test acceptance <filter>`, cargo's selection of the task
 //! with the filter a substring of a test's name, as `cargo test` takes it. A whole suite runs only
 //! in the gate: a test task without a filter is refused (decisions 19 and 27).

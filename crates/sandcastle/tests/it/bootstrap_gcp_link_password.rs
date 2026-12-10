@@ -15,7 +15,7 @@ use super::bootstrap_gcp::{attr, blocks, grants, local, nested, object, resource
 const VARIABLE: &str = "link_password";
 const PASSWORD: &str = "s3cret pass:word";
 
-/// The functions the module calls here: `nonsensitive` gives its argument, `trimspace` what OpenTofu
+/// The functions the module calls here: `nonsensitive` gives its argument, `trimspace` what `OpenTofu`
 /// documents, `base64encode` a mark of what it encoded.
 fn functions(context: &mut Context) {
     fn text(args: &FuncArgs) -> &str {
@@ -180,7 +180,7 @@ fn the_link_passwords_value_goes_to_its_secret_alone() {
                 note(local.key().to_owned(), &local.expr().to_string());
             }
         } else {
-            let labels: Vec<&str> = block.labels.iter().map(|l| l.as_str()).collect();
+            let labels: Vec<&str> = block.labels.iter().map(hcl::BlockLabel::as_str).collect();
             let text = hcl::format::to_string(&block.body).unwrap();
             note(labels.join("."), &text);
         }
