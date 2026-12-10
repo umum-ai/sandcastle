@@ -1,0 +1,2 @@
+5
+{"request_id":"1800000000011","actor":"demo-approver","surface":"comment","basis":"demo/hello#13","command":"sandcastle approve 68e5b1f509638e4c","issued_at":"2027-01-15T08:01:10Z","body":"> sandcastle approve 68e5b1f509638e4c\n\n```yaml\nid: 68e5b1f509638e4c\nbasis: demo/hello#13\nhead: d819e1a1d632cd73b17e6bec7718981073d62586\nbase: main\nbase_sha: fa2dd12e9f7ee96e6984f648fa1be6da333c56f3\nroots:\n- dns\n- network\nby: demo-approver\n```","comment":1800000000012,"staging":null,"run":{"op":"approve","id":"68e5b1f509638e4c"},"ended":true,"shown":true}

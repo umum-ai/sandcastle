@@ -349,7 +349,7 @@ jq keys ~/.local/state/sandcastle/gcp/*/"$SANDCASTLE_GCP_EPIC_ID"/created-app/gi
 
 ```sh
 set -a; . ./gcp.env; set +a
-curl -sS "$SANDCASTLE_GCP_HEALTH_URL"                                   # {"status":"ok","version":"0.1.0"}
+curl -sS "$SANDCASTLE_GCP_HEALTH_URL"                                   # {"status":"ok","version":"<version>"}
 curl -sS "$SANDCASTLE_GCP_REST_URL/config" -H "Authorization: Bearer $SANDCASTLE_GCP_TOKEN" | jq -c .current   # {"id":…,"commit":…}
 mcp() { curl -sS -o /dev/null -w '%{http_code}\n' "$SANDCASTLE_GCP_MCP_URL" -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' -H 'mcp-protocol-version: 2026-07-28' -H 'mcp-method: tools/list' "$@" \

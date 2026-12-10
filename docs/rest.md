@@ -5,7 +5,7 @@ idempotency and the one table of its error codes.
 
 REST is under `/v1`, over the same core operations as the MCP tools, each call
 doing what its tool does and answering the same content as JSON (PRD §6.2).
-`GET /v1/health` answers `{"status": "ok", "version": "0.1.0"}`, the version
+`GET /v1/health` answers `{"status": "ok", "version": "<version>"}`, the version
 of the `serve` that answers, with no token.
 Every other route needs `Authorization: Bearer <Sandcastle access
 token>` (of either flow; never a GitHub token), and that check comes first:
