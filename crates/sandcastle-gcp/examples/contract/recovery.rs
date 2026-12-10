@@ -1,6 +1,6 @@
 //! What the recovery and the migrations assume of Cloud Run where a run goes
 //! wrong: how an execution cancelled while it runs reads, and what a
-//! `jobs.run` and a service's delete answer to an `etag` no longer current.
+//! `jobs.run` and a service's delete do with an `etag` no longer current.
 
 use std::{sync::Arc, time::Duration};
 
@@ -111,7 +111,10 @@ async fn cancel(scope: &Scope<'_>) -> anyhow::Result<Verdict> {
     })
 }
 
-/// A `jobs.run` and a service's delete with an `etag` read before a change.
+/// A `jobs.run` and a service's delete with an `etag` read before a change:
+/// the run ignores it, which is why the adapter sends none and compares the
+/// job around its start (`jobs.rs`); the delete is refused, which keeps a
+/// service changed since it was read (`remnants.rs`).
 pub async fn stale_etag(scope: &Scope<'_>) -> Checked {
     vec![("contract_stale_etag", stale(scope).await)]
 }
@@ -120,7 +123,7 @@ async fn stale(scope: &Scope<'_>) -> anyhow::Result<Verdict> {
     let job = job(scope, "etag", "true").await?;
     let old = changed(scope, &job).await?;
     let run = format!("{}/v2/{job}:run", scope.bases.run);
-    let ran = refusal(scope, Method::POST, &run, Some(&json!({"etag": old}))).await?;
+    let ran = answer(scope, Method::POST, &run, Some(&json!({"etag": old}))).await?;
     let url = format!("{}/v2/{job}/executions", scope.bases.run);
     let executions = scope.api.list(&url, "executions").await?.len();
 
@@ -141,12 +144,14 @@ async fn stale(scope: &Scope<'_>) -> anyhow::Result<Verdict> {
     let old = changed(scope, &service).await?;
     let url = format!("{}/v2/{service}", scope.bases.run);
     let delete = format!("{url}?etag={}", super::api::escape(&old));
-    let deleted = refusal(scope, Method::DELETE, &delete, None).await?;
+    let deleted = answer(scope, Method::DELETE, &delete, None).await?;
     let (kept, _) = scope.api.send(Method::GET, &url, None).await?;
 
-    let refused = |answer: &str| answer.starts_with("409");
     Ok(Verdict {
-        holds: refused(&ran) && executions == 0 && refused(&deleted) && kept == StatusCode::OK,
+        holds: ran == "200 and the operation succeeded"
+            && executions == 1
+            && deleted.starts_with("409")
+            && kept == StatusCode::OK,
         seen: format!(
             "jobs.run: {ran}; executions made: {executions}\nthe service's delete: {deleted}; its get then: {kept}"
         ),
@@ -169,19 +174,19 @@ async fn changed(scope: &Scope<'_>, name: &str) -> anyhow::Result<String> {
     Ok(old)
 }
 
-/// What Google answered a call that should be refused: its status and body,
-/// or, when it was accepted, how its operation ended.
-async fn refusal(
+/// What Google answered a call: its status and body when it was refused, or,
+/// when it was accepted, its status and how its operation ended.
+async fn answer(
     scope: &Scope<'_>,
     method: Method,
     url: &str,
     body: Option<&Value>,
 ) -> anyhow::Result<String> {
-    let (status, answer) = scope.api.send(method, url, body).await?;
+    let (status, said) = scope.api.send(method, url, body).await?;
     if !status.is_success() {
-        return Ok(format!("{} {answer}", status.as_u16()));
+        return Ok(format!("{} {said}", status.as_u16()));
     }
-    let end = scope.api.done(&scope.bases.run, "v2", answer).await;
+    let end = scope.api.done(&scope.bases.run, "v2", said).await;
     Ok(match end {
         Ok(_) => format!("{} and the operation succeeded", status.as_u16()),
         Err(e) => format!("{} and then {e:#}", status.as_u16()),
