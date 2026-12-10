@@ -22,7 +22,8 @@
 #
 # Buckets: every bucket of a stand is created by bootstrap/gcp (the Store's,
 # the state's and the stagings' build sources'), but the fake GitHub's
-# state (gcp-up.sh), each with soft delete off from its creation
+# state, the shared state and the long-lived roots' states (gcp-up.sh),
+# each with soft delete off from its creation
 # (soft_delete_policy.retention_duration_seconds = 0, --soft-delete-duration=0),
 # so that no object of the stand outlives its removal as a soft-deleted one.
 #
@@ -71,12 +72,16 @@ STAGINGS="${SANDCASTLE_GCP_STAGINGS-$STAGINGS}"
 
 # The sizes the stand deploys, each SANDCASTLE_GCP_<SIZE> of GCP_SIZES when
 # set, as Cloud Run takes them (a CPU such as 1, 2 or 1000m; a memory such as
-# 512Mi or 1Gi): those of serve, the reconcile job and the converge job are
-# bootstrap/gcp's variables <size> (lowercase; gcp-up.sh passes only those
-# set, the module's defaults are 1 vCPU / 512Mi, 1 / 512Mi, 1 / 1Gi), the
-# fake GitHub's are the stand's own (default 1 vCPU / 512Mi). gcp-up.sh
+# 512Mi or 1Gi): those of serve, the reconcile job, the converge job and the
+# roots job are bootstrap/gcp's variables <size> (lowercase; gcp-up.sh passes
+# only those set, the module's defaults are 1 vCPU / 512Mi, 1 / 512Mi, 1 /
+# 1Gi, and the converge job's for the roots job), the
+# fake GitHub's are the stand's own (default 1 vCPU / 512Mi). The stand sets
+# the roots job to 1 vCPU / 512Mi: its roots have no provider. gcp-up.sh
 # prints each deployed size under the same name.
-GCP_SIZES=(SERVE_CPU SERVE_MEMORY RECONCILE_CPU RECONCILE_MEMORY CONVERGE_CPU CONVERGE_MEMORY GITHUB_CPU GITHUB_MEMORY)
+GCP_SIZES=(SERVE_CPU SERVE_MEMORY RECONCILE_CPU RECONCILE_MEMORY CONVERGE_CPU CONVERGE_MEMORY ROOTS_CPU ROOTS_MEMORY GITHUB_CPU GITHUB_MEMORY)
+SANDCASTLE_GCP_ROOTS_CPU="${SANDCASTLE_GCP_ROOTS_CPU-1}"
+SANDCASTLE_GCP_ROOTS_MEMORY="${SANDCASTLE_GCP_ROOTS_MEMORY-512Mi}"
 GCP_GITHUB_CPU="${SANDCASTLE_GCP_GITHUB_CPU-1}"
 GCP_GITHUB_MEMORY="${SANDCASTLE_GCP_GITHUB_MEMORY-512Mi}"
 
@@ -127,8 +132,9 @@ GCP_SECRETS=/secrets
 GCP_PORT=8080
 # The fake GitHub's arguments on Cloud Run (container args, one per line),
 # serving demo/repos and the stand's control repository, both in its image
-# at /stand/repos and /stand/control (whose file on each branch links to a
-# secret of the stand's, gcp-up.sh), as the local stand's github_launch
+# at /stand/repos and /stand/control (the control repository and the roots
+# example's, demo/platform, whose files on each branch link to secrets of the
+# stand's, gcp-up.sh), as the local stand's github_launch
 # does but for the stand's mode: its credential and the demo accounts'
 # random tokens (stand-credential, github-tokens: `<login> <token>` per line),
 # and its state kept in the bucket <state-bucket> across a replacement of its
@@ -187,13 +193,14 @@ gcp_shared_source() { echo "gs://$(gcp_shared_bucket "$1")/$GCP_SHARED_PREFIX"; 
 # identity, with the stand's accounts and limits; hello built with the build
 # secret pkg_token, the builder's access token, and the stand's package's
 # URL (gcp_package_url) as PKG_URL; the stack given the stand's shared
-# state (read_state: the source gcp_shared_source).
+# state (read_state: the source gcp_shared_source); the roots of the roots
+# example (roots_config), its repository in repos.
 gcp_control() { # runtime-account source-bucket read-state-source
   cat <<YAML
 version: 1
 iac: {binary: tofu, version: 1.13.11}
 allow: [demo-agent, $APPROVER, $READER]
-repos: [demo/infra-gcp, demo/hello, demo/site]
+repos: [demo/infra-gcp, demo/hello, demo/site, $PLATFORM_REPO]
 env:
   TF_VAR_instance: $(q "$GCP_PREFIX")
   TF_VAR_project: $(q "$GCP_PROJECT")
@@ -209,6 +216,7 @@ services:
   site: {repo: demo/site, build: {dockerfile: Dockerfile, target: assets, output: assets, args: {STAGING: "{name}"}}}
 limits: {ttl: $(q "$TTL"), expiry_interval: $(q "$EXPIRY_INTERVAL"), stagings: $STAGINGS}
 YAML
+  roots_config
 }
 
 # The same config reading demo-second/hello too, the repository of the fake
@@ -216,7 +224,7 @@ YAML
 # two-installations, which approve-config refuses (its repositories span two
 # installations) once a walk made it the default branch.
 gcp_control_two_installations() { # runtime-account source-bucket read-state-source
-  gcp_control "$1" "$2" "$3" | sed 's|^repos: \[demo/infra-gcp, demo/hello, demo/site\]$|repos: [demo/infra-gcp, demo/hello, demo/site, demo-second/hello]|'
+  gcp_control "$1" "$2" "$3" | sed 's|^\(repos: .*\)\]$|\1, demo-second/hello]|'
 }
 
 # Of `<name>\t<owner>` lines of one kind of GCP_KINDS (gcp_list: gcloud's
@@ -344,12 +352,15 @@ gcp_run_env() { # reconcile-job scheduler-job image built|reused build-url waite
 # stack-up's stdout with both stands: what QA needs of the local one (its
 # URLs, the tokens of the allowed account and the approver, the fake
 # GitHub's URL and tokens, a reconciler pass, the roots example's lines) and gcp.env but its attempt commands
-# (SANDCASTLE_GCP_ATTEMPT_*, 47's walk), small enough for the tail a runner
+# (SANDCASTLE_GCP_ATTEMPT_*, 47's walk), all but the roots examples' lines
+# (stack-lib/roots.sh) small enough for the tail a runner
 # keeps; SANDCASTLE_STACK_ENV and SANDCASTLE_GCP_ENV name the files of all
 # the lines.
 gcp_block() { # stack.env gcp.env
-  # first: what a tail too short for all of it drops is in SANDCASTLE_STACK_ENV
-  grep -E '^(# )?SANDCASTLE_ROOTS_' "$1" || true # the roots example's lines (stack-lib/roots.sh)
+  # first, the local stand's, then this one's: what a tail too short for all
+  # of it drops is in the files the rest names
+  grep -E '^(# )?SANDCASTLE_ROOTS_' "$1" || true
+  grep -E '^(# )?SANDCASTLE_GCP_ROOTS_' "$2" || true
   (
     source "$1"
     printf '%s=%q\n' \
@@ -368,7 +379,7 @@ gcp_block() { # stack.env gcp.env
       SANDCASTLE_STACK_ENV "$1" \
       SANDCASTLE_GCP_ENV "$2"
   )
-  grep -v '^SANDCASTLE_GCP_ATTEMPT_' "$2"
+  grep -Ev '^(# )?SANDCASTLE_GCP_(ATTEMPT|ROOTS)_' "$2"
 }
 
 # stack-up.sh's start of both stands: one measure of the spend decides for

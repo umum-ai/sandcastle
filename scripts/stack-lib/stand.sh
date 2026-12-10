@@ -45,16 +45,40 @@
 # `eval "$SANDCASTLE_RECONCILE"` once stack.env is evaluated: where the stand's
 # directory needs quoting (a space in XDG_STATE_HOME, say), that path is a link
 # to the script in a directory of this user's under TMPDIR (or /tmp, when
-# TMPDIR needs quoting too), named by EPIC_ID.
+# TMPDIR needs quoting too), named by EPIC_ID. The directory and the links'
+# name are SCRIPTS_DIR and SCRIPTS_KEY, which the Google Cloud stand's scripts
+# (stack-lib/gcp-roots.sh) set to their own.
 RUN="$STACK_DIR/bin/run"
+SCRIPTS_DIR="$STACK_DIR"
+SCRIPTS_KEY="$EPIC_ID"
 script_path() { # name
-  local p="$STACK_DIR/$1" t="${TMPDIR:-/tmp}"
+  local p="$SCRIPTS_DIR/$1" t="${TMPDIR:-/tmp}"
   [[ "$(printf %q "$p")" == "$p" ]] && echo "$p" && return
   [[ "$(printf %q "$t")" == "$t" ]] || t=/tmp
-  echo "$t/sandcastle-$(id -u)/$EPIC_ID-$1"
+  echo "$t/sandcastle-$(id -u)/$SCRIPTS_KEY-$1"
+}
+# Makes the link of each script <name> of SCRIPTS_DIR whose path is one.
+link_scripts() { # name...
+  local name link
+  for name in "$@"; do
+    link="$(script_path "$name")"
+    [[ "$link" != "$SCRIPTS_DIR/$name" ]] || continue
+    mkdir -p -m 700 "${link%/*}"
+    # a directory someone else made could redirect the link
+    [[ -O "${link%/*}" ]] || { echo "${link%/*} is not this user's" >&2; return 1; }
+    ln -sfn "$SCRIPTS_DIR/$name" "$link"
+  done
+}
+# Removes those links.
+unlink_scripts() { # name...
+  local name link
+  for name in "$@"; do
+    link="$(script_path "$name")"
+    [[ "$link" == "$SCRIPTS_DIR/$name" ]] || rm -f "$link"
+  done
 }
 stack_scripts() {
-  local action name link
+  local action
   mkdir -p "$STACK_DIR/bin"
   printf '#!/usr/bin/env bash\nexec env %s %q "$@"\n' "$(tool_env)" "$BIN" >"$RUN"
   printf '#!/usr/bin/env bash\nexec env %s "$@"\n' "$(tool_env)" >"$STACK_DIR/bin/tools"
@@ -78,14 +102,7 @@ stack_scripts() {
   printf '#!/usr/bin/env bash\nset -euo pipefail\nurl="$(sed -n "s/^SANDCASTLE_URL=//p" %q)"\nexec env -u SANDCASTLE_TOKEN SANDCASTLE_URL="$url" SANDCASTLE_TOKEN_DIR=%q SANDCASTLE_LOGIN=%q %q "$@"\n' \
     "$STACK_DIR/stack.env" "$STACK_DIR/approver-cli-tokens" "$(script_path approver-login)" "$BIN" >"$STACK_DIR/approver-cli"
   chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR/cli" "$STACK_DIR/approver-cli" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange,redeem,refresh,agent-login,approver-login,stack-change,config-change,iac-source,comment,base-move,roots-slow,roots-interrupt,roots-drift}
-  for name in $STAND_SCRIPTS; do
-    link="$(script_path "$name")"
-    [[ "$link" != "$STACK_DIR/$name" ]] || continue
-    mkdir -p -m 700 "${link%/*}"
-    # a directory someone else made could redirect the link
-    [[ -O "${link%/*}" ]] || { echo "${link%/*} is not this user's" >&2; return 1; }
-    ln -sfn "$STACK_DIR/$name" "$link"
-  done
+  link_scripts $STAND_SCRIPTS
 }
 
 # The scripts stack_scripts writes that stack-up prints, and stack-down unlinks.
@@ -101,7 +118,7 @@ agent_login() {
 # Logs the approver's CLI (approver-cli) in by exchanging the approver's
 # GitHub token, given on its standard input, and says whom it logged in.
 approver_login() {
-  printf %s "$GITHUB_TOKEN_APPROVER" | "$STACK_DIR/approver-cli" login --github-token "$@" || return
+  printf %s "$GITHUB_TOKEN_APPROVER" | "$(script_path approver-cli)" login --github-token "$@" || return
   echo "approver-login: logged in as $APPROVER"
 }
 

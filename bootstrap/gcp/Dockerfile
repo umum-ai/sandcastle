@@ -50,10 +50,21 @@ ENV SANDCASTLE_SKILLS_DIR=/usr/share/sandcastle/skills
 # repository (stack-lib/settings.sh's CONTROL_REPO and CONTROL_PATH), whose
 # file on each branch links to the stand's secret that Cloud Run mounts
 # (gcp-up.sh): control on main, control-two-installations on
-# two-installations, each stand's own config.
+# two-installations, each stand's own config. Beside it the roots example's
+# repository (stack-lib/roots.sh's PLATFORM_REPO), its branches those of
+# platform_repo, each root's code one of the stand's secrets too
+# (stack-lib/gcp-roots.sh's GCP_ROOTS_FILES): it declares the stand's bucket.
 COPY demo/repos /stand/repos
 RUN mkdir -p /stand/control/demo/control/main /stand/control/demo/control/two-installations \
  && ln -s /secrets/control/control /stand/control/demo/control/main/sandcastle.yaml \
  && ln -s /secrets/control-two-installations/control-two-installations \
-      /stand/control/demo/control/two-installations/sandcastle.yaml
+      /stand/control/demo/control/two-installations/sandcastle.yaml \
+ && p=/stand/control/demo/platform && mkdir -p "$p"/main/roots/network "$p"/main/roots/app \
+      "$p"/network-change/roots/network "$p"/network-app-change/roots/network "$p"/network-app-change/roots/app \
+ && echo main >"$p"/network-change/.base && echo main >"$p"/network-app-change/.base \
+ && ln -s /secrets/roots-network/roots-network "$p"/main/roots/network/main.tf \
+ && ln -s /secrets/roots-app/roots-app "$p"/main/roots/app/main.tf \
+ && ln -s /secrets/roots-network-change/roots-network-change "$p"/network-change/roots/network/main.tf \
+ && ln -s /secrets/roots-network-change/roots-network-change "$p"/network-app-change/roots/network/main.tf \
+ && ln -s /secrets/roots-app-change/roots-app-change "$p"/network-app-change/roots/app/main.tf
 ENTRYPOINT ["sandcastle"]

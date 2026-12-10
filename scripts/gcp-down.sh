@@ -10,11 +10,11 @@
 # (the stand's package, GCP_PACKAGE of the source bucket, among them)
 # and images with the key's buckets (the stand's shared state's among them:
 # the only shared state it removes, never another bucket such as the
-# owner's) and repositories). Then it lists each
+# owner's; the long-lived roots' states too) and repositories). Then it lists each
 # kind again and prints (stdout, shell-quoted KEY=value lines, `eval`-able)
 # the inventory of what the key still owns (SANDCASTLE_GCP_INVENTORY:
 # `<kind>=<count>` of each of GCP_KINDS, the Cloud Scheduler job and the
-# Cloud Run jobs, converge and reconcile, among them, `<kind>=unknown` for a
+# Cloud Run jobs, converge, reconcile and roots, among them, `<kind>=unknown` for a
 # kind it could not list, then `shared-state=<count>`, the stand's shared
 # state's bucket among the buckets counted (unknown with them); SANDCASTLE_GCP_LEFT the count of them all, 0 only
 # when every kind was listed and nothing of the stand remains, else a count
@@ -27,6 +27,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
 source "$ROOT/scripts/stack-lib/gcp.sh"
+source "$ROOT/scripts/stack-lib/gcp-roots.sh" # its scripts' links (GCP_SCRIPTS)
 gcp_check
 mkdir -p "$GCP_DIR"
 say() { echo "gcp-down: $*" >&2; }
@@ -110,6 +111,7 @@ inventory+=" shared-state=$shared"
 if ((failed)); then
   say "$EPIC_ID ($GCP_PREFIX): not everything was removed from $GCP_PROJECT; $GCP_DIR kept, run gcp-down again"
 else
+  unlink_scripts $GCP_SCRIPTS
   rm -rf "$GCP_DIR"
   say "$EPIC_ID ($GCP_PREFIX) removed from $GCP_PROJECT"
 fi

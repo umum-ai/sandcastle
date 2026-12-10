@@ -4,7 +4,10 @@
 # the start's step that opens the example's pull requests and reads the
 # approval id each one's roots reply shows, and the stand's scripts that
 # act on the roots behind Sandcastle (base_move, roots_slow,
-# roots_interrupt, roots_drift).
+# roots_interrupt, roots_drift). The Google Cloud stand's example is the same
+# code: stack-lib/gcp-roots.sh, sourced after this, gives what differs
+# there (ROOTS_ENV, ROOTS_POST, root_backend, root_wait, root_wait_beside,
+# roots_tofu, roots_arm, roots_interrupt).
 
 # The example's repository, written per stand (platform_repo) under
 # PLATFORM_DIR, which the fake GitHub serves beside demo/repos; each root's
@@ -24,6 +27,11 @@ ROOTS_SLOW="$STACK_DIR/roots-slow-armed"
 # SANDCASTLE_ROOTS_<stem>_PAGE, _STATUS, _APPROVE, _APPLY, _APPLY_COMMENT,
 # _PUSH, _HAND_MERGE, _MOVE_BASE and _MOVE_BASE_TO_HEAD of each.
 ROOTS_PULLS=(network-change:NETWORK network-app-change:BOTH)
+# The beginning of the names of the lines the example prints, the stand's own.
+ROOTS_ENV=SANDCASTLE_ROOTS
+# The command that POSTs to a path of the fake GitHub's, which follows it (the
+# Google Cloud stand's holds the stand's credential); unset: curl of its URL.
+ROOTS_POST=""
 
 # The config's roots (stack_control prints them).
 roots_config() {
@@ -42,10 +50,19 @@ hcl_path() { # path
   echo "${path//%\{/%%\{}"
 }
 
-# The provisioner of a root's resource: it ends at once, unless ROOTS_SLOW
-# is there, which it takes away before it waits 5 minutes: one slow apply,
-# long enough to interrupt, and none after it.
-root_wait() {
+# The backend the root <name> declares: the local one, its state file
+# <name>.tfstate in ROOTS_STATE_DIR, an absolute path, so every checkout of it
+# plans against the same state.
+root_backend() { # name
+  printf '  backend "local" {\n    path = %s\n  }' "$(hcl_path "$ROOTS_STATE_DIR/$1.tfstate")"
+}
+
+# The slow step of the root <name>, what its resource holds of it
+# (root_wait) and what stands beside it (root_wait_beside): a provisioner
+# that ends at once, unless ROOTS_SLOW is there, which it takes away before it
+# waits 5 minutes: one slow apply, long enough to interrupt, and none after it.
+root_wait_beside() { :; }
+root_wait() { # name
   cat <<HCL
 
   provisioner "local-exec" {
@@ -55,20 +72,16 @@ root_wait() {
 HCL
 }
 
-# The code of the root <name> (its main.tf): its own backend, the local one,
-# whose state file is <name>.tfstate in ROOTS_STATE_DIR, an absolute path,
-# so every checkout of it plans against the same state; one built-in
-# resource, terraform_data, whose input is <text>, made anew when that
-# changes (a provisioner runs only then): no provider, no cloud. Its
-# <provisioner> is root_wait's unless given.
-root_code() { # name text [provisioner]
-  local path wait
-  path="$(hcl_path "$ROOTS_STATE_DIR/$1.tfstate")" wait="${3-$(root_wait)}"
+# The code of the root <name> (its main.tf): its own backend
+# (root_backend); one built-in resource, terraform_data, whose input is
+# <text>, made anew when that changes (a provisioner runs only then): no
+# provider, no cloud; and its slow step, none when <plain> is given.
+root_code() { # name text [plain]
+  local wait="" beside=""
+  [[ -n "${3-}" ]] || { wait="$(root_wait "$1")" beside="$(root_wait_beside "$1")"; }
   cat <<HCL
 terraform {
-  backend "local" {
-    path = $path
-  }
+$(root_backend "$1")
 }
 
 resource "terraform_data" "$1" {
@@ -76,11 +89,17 @@ resource "terraform_data" "$1" {
   triggers_replace = "$2"
 $wait
 }
-
+${beside:+$'\n'$beside$'\n'}
 output "$1" {
   value = terraform_data.$1.output
 }
 HCL
+}
+
+# The text of the root <name>: on main, and <changed> by the example's pull
+# requests.
+root_text() { # name [changed]
+  echo "the $1 of $EPIC_ID${2:+, changed}"
 }
 
 # Writes the example's repository under PLATFORM_DIR anew (main with both
@@ -89,13 +108,13 @@ HCL
 platform_repo() {
   local repo="$PLATFORM_DIR/$PLATFORM_REPO"
   rm -rf "$PLATFORM_DIR" && mkdir -p "$ROOTS_STATE_DIR" "$repo"/{main/roots/{network,app},network-change/roots/network,network-app-change/roots/{network,app}} &&
-    root_code network "the network of $EPIC_ID" >"$repo/main/roots/network/main.tf" &&
-    root_code app "the app of $EPIC_ID" >"$repo/main/roots/app/main.tf" &&
+    root_code network "$(root_text network)" >"$repo/main/roots/network/main.tf" &&
+    root_code app "$(root_text app)" >"$repo/main/roots/app/main.tf" &&
     echo main >"$repo/network-change/.base" &&
-    root_code network "the network of $EPIC_ID, changed" >"$repo/network-change/roots/network/main.tf" &&
+    root_code network "$(root_text network changed)" >"$repo/network-change/roots/network/main.tf" &&
     echo main >"$repo/network-app-change/.base" &&
-    root_code network "the network of $EPIC_ID, changed" >"$repo/network-app-change/roots/network/main.tf" &&
-    root_code app "the app of $EPIC_ID, changed" >"$repo/network-app-change/roots/app/main.tf"
+    root_code network "$(root_text network changed)" >"$repo/network-app-change/roots/network/main.tf" &&
+    root_code app "$(root_text app changed)" >"$repo/network-app-change/roots/app/main.tf"
 }
 
 # The number of PLATFORM_REPO's newest pull request from <branch>, whatever
@@ -144,7 +163,7 @@ roots_pull() { # branch
 # nothing, prints nothing and waits for nothing (a later start, once the
 # approver approved the config, opens them).
 roots_example() { # github-url
-  local SANDCASTLE_GITHUB_URL="$1" k pull branch number out id plan_set numbers=() opened=()
+  local SANDCASTLE_GITHUB_URL="$1" post="${ROOTS_POST:-curl -sS -X POST $1}" k pull branch number out id plan_set numbers=() opened=()
   if [[ "$UNAPPROVED" == 1 ]]; then
     echo "roots-example: SANDCASTLE_UNAPPROVED=1: the PRs of $PLATFORM_REPO are opened by a start once a config is approved" >&2
     return 0
@@ -186,26 +205,26 @@ roots_example() { # github-url
       }
       pause
     done
-    printf 'SANDCASTLE_ROOTS_%s_PAGE=%q\n' "$pull" "$1/$PLATFORM_REPO/pull/${numbers[k]}"
-    printf "SANDCASTLE_ROOTS_%s_STATUS='%s roots %s#%s'\n" "$pull" "$(script_path approver-cli)" "$PLATFORM_REPO" "${numbers[k]}"
+    printf "${ROOTS_ENV}_%s_PAGE=%q\n" "$pull" "$1/$PLATFORM_REPO/pull/${numbers[k]}"
+    printf "${ROOTS_ENV}_%s_STATUS='%s roots %s#%s'\n" "$pull" "$(script_path approver-cli)" "$PLATFORM_REPO" "${numbers[k]}"
     if roots_id "${numbers[k]}" 'the pull request is merged: the base branch `[^`]*` is at the merge commit `([0-9a-f]{40})`' >/dev/null; then
       continue
     fi
     plan_set="$(roots_id "${numbers[k]}" 'applies them with `sandcastle apply ([0-9a-f]{16})`')" || {
       plan_set="<plan-set-id>"
-      echo "# SANDCASTLE_ROOTS_${pull}_APPLY: no plan set yet, <plan-set-id> is taken from the PR's reply once its plan is shown"
+      echo "# ${ROOTS_ENV}_${pull}_APPLY: no plan set yet, <plan-set-id> is taken from the PR's reply once its plan is shown"
     }
-    printf "SANDCASTLE_ROOTS_%s_APPROVE='%s approve %s'\n" "$pull" "$(script_path approver-cli)" "$id"
-    printf "SANDCASTLE_ROOTS_%s_APPLY='%s apply %s'\n" "$pull" "$(script_path approver-cli)" "$plan_set"
-    printf "SANDCASTLE_ROOTS_%s_APPLY_COMMENT='sandcastle apply %s'\n" "$pull" "$plan_set"
-    printf "SANDCASTLE_ROOTS_%s_PUSH='curl -sS -X POST %s/_stand/repos/%s/pulls/%s/push'\n" \
-      "$pull" "$1" "$PLATFORM_REPO" "${numbers[k]}"
+    printf "${ROOTS_ENV}_%s_APPROVE='%s approve %s'\n" "$pull" "$(script_path approver-cli)" "$id"
+    printf "${ROOTS_ENV}_%s_APPLY='%s apply %s'\n" "$pull" "$(script_path approver-cli)" "$plan_set"
+    printf "${ROOTS_ENV}_%s_APPLY_COMMENT='sandcastle apply %s'\n" "$pull" "$plan_set"
+    printf "${ROOTS_ENV}_%s_PUSH='%s/_stand/repos/%s/pulls/%s/push'\n" "$pull" "$post" "$PLATFORM_REPO" "${numbers[k]}"
     out="$(github_api GET "/repos/$PLATFORM_REPO/pulls/${numbers[k]}")" || true
     [[ "$out" == *'"merged":true'* ]] ||
-      printf "SANDCASTLE_ROOTS_%s_HAND_MERGE='curl -sS -X POST %s/_stand/repos/%s/pulls/%s/merge -d merge_method=squash'\n" \
-        "$pull" "$1" "$PLATFORM_REPO" "${numbers[k]}"
-    printf "SANDCASTLE_ROOTS_%s_MOVE_BASE='%s commit'\n" "$pull" "$(script_path base-move)"
-    printf "SANDCASTLE_ROOTS_%s_MOVE_BASE_TO_HEAD='%s head %s'\n" "$pull" "$(script_path base-move)" "${numbers[k]}"
+      printf "${ROOTS_ENV}_%s_HAND_MERGE='%s/_stand/repos/%s/pulls/%s/merge -d merge_method=squash'\n" \
+        "$pull" "$post" "$PLATFORM_REPO" "${numbers[k]}"
+    [[ -z "$ROOTS_POST" ]] || continue # a move of the base: the local stand's alone
+    printf "${ROOTS_ENV}_%s_MOVE_BASE='%s commit'\n" "$pull" "$(script_path base-move)"
+    printf "${ROOTS_ENV}_%s_MOVE_BASE_TO_HEAD='%s head %s'\n" "$pull" "$(script_path base-move)" "${numbers[k]}"
   done
   roots_commands "${numbers[-1]}"
 }
@@ -223,27 +242,38 @@ roots_commands() { # number
   local root cli unlock
   cli="$(script_path approver-cli)"
   for root in network app; do
-    printf "SANDCASTLE_ROOTS_UNLOCK_%s='%s unlock-root %s %s'\n" "${root^^}" "$cli" "$PLATFORM_REPO" "$root"
-    printf "SANDCASTLE_ROOTS_UNLOCK_%s_COMMENT='sandcastle unlock-root %s %s'\n" "${root^^}" "$PLATFORM_REPO" "$root"
+    printf "${ROOTS_ENV}_UNLOCK_%s='%s unlock-root %s %s'\n" "${root^^}" "$cli" "$PLATFORM_REPO" "$root"
+    printf "${ROOTS_ENV}_UNLOCK_%s_COMMENT='sandcastle unlock-root %s %s'\n" "${root^^}" "$PLATFORM_REPO" "$root"
     unlock="\"$PLATFORM_REPO#$1\" \"sandcastle unlock-root $PLATFORM_REPO $root\""
-    echo "SANDCASTLE_ROOTS_UNLOCK_${root^^}_POST_COMMENT='$(script_path comment) $APPROVER $unlock'"
-    echo "SANDCASTLE_ROOTS_UNLOCK_${root^^}_POST_COMMENT_OUTSIDER='$(script_path comment) demo-outsider $unlock'"
-    echo "# SANDCASTLE_ROOTS_DRIFT_${root^^}: a plan set of $root made before the drift is stale"
-    printf "SANDCASTLE_ROOTS_DRIFT_%s='%s %s'\n" "${root^^}" "$(script_path roots-drift)" "$root"
+    echo "${ROOTS_ENV}_UNLOCK_${root^^}_POST_COMMENT='$(script_path comment) $APPROVER $unlock'"
+    echo "${ROOTS_ENV}_UNLOCK_${root^^}_POST_COMMENT_OUTSIDER='$(script_path comment) demo-outsider $unlock'"
+    echo "# ${ROOTS_ENV}_DRIFT_${root^^}: a plan set of $root made before the drift is stale"
+    printf "${ROOTS_ENV}_DRIFT_%s='%s %s'\n" "${root^^}" "$(script_path roots-drift)" "$root"
   done
-  echo "# SANDCASTLE_ROOTS_SLOW_APPLY: arm the slow apply first, then apply the plan set, then interrupt it; a set without changes is not slowed"
-  printf "SANDCASTLE_ROOTS_%s='%s'\n" \
+  echo "# ${ROOTS_ENV}_SLOW_APPLY: arm the slow apply first, then apply the plan set, then interrupt it; a set without changes is not slowed"
+  printf "${ROOTS_ENV}_%s='%s'\n" \
     SLOW_APPLY "$(script_path roots-slow)" \
     INTERRUPT "$(script_path roots-interrupt)" \
     DRIFT_PLAN "$cli drift-plan" \
     DRIFT_OUTPUT "$cli drift-plan <run> <root>"
 }
 
+# Arms the slow apply, or with <off> takes it back.
+roots_arm() { # [off]
+  if [[ -n "${1-}" ]]; then rm -f "$ROOTS_SLOW"; else : >"$ROOTS_SLOW"; fi
+}
+
 # roots-slow: the next apply that makes or replaces a root's resource waits
 # 5 minutes, so that it can be interrupted; the applies after it do not.
 roots_slow() {
-  : >"$ROOTS_SLOW"
+  roots_arm || return
   echo "roots-slow: armed: the next apply that changes a root of $PLATFORM_REPO takes 5 minutes; $(script_path roots-interrupt) interrupts it" >&2
+}
+
+# roots-interrupt's refusal while no apply run runs: what to run first.
+roots_nothing_runs() {
+  echo "roots-interrupt: no apply run of $EPIC_ID runs: first arm the slow apply ($(script_path roots-slow)), then apply a plan set that has changes ($(script_path approver-cli) apply <plan-set-id>, the id from the PR's reply), then interrupt it" >&2
+  return 1
 }
 
 # The processes <pid> started, and theirs.
@@ -264,10 +294,7 @@ descendants() { # pid
 # the run dead.
 roots_interrupt() {
   local pids tree pid until=$((SECONDS + 10))
-  pids="$(pgrep -f "${BIN_RE%'( |$)'} root-apply ")" || {
-    echo "roots-interrupt: no apply run of $EPIC_ID runs: first arm the slow apply ($(script_path roots-slow)), then apply a plan set that has changes ($(script_path approver-cli) apply <plan-set-id>, the id from the PR's reply), then interrupt it" >&2
-    return 1
-  }
+  pids="$(pgrep -f "${BIN_RE%'( |$)'} root-apply ")" || { roots_nothing_runs; return; }
   tree="$(for pid in $pids; do descendants "$pid"; done)"
   kill -KILL $pids 2>/dev/null || true
   [[ -z "$tree" ]] || kill -KILL $tree 2>/dev/null || true
@@ -280,13 +307,17 @@ roots_interrupt() {
       pause
     done
   done
-  rm -f "$ROOTS_SLOW" "$ROOTS_STATE_DIR"/.*.tfstate.lock.info
+  roots_arm off
+  rm -f "$ROOTS_STATE_DIR"/.*.tfstate.lock.info
   echo "roots-interrupt: the apply run of $EPIC_ID is killed; the next pass ($(script_path reconcile)) reads it interrupted" >&2
 }
 
+# tofu with access to the roots' states: in serve's tool environment.
+roots_tofu() { "$STACK_DIR/bin/tools" tofu "$@"; }
+
 # roots-drift: changes what the root <name> manages outside Sandcastle, as
-# someone applying other code from a laptop would: tofu, in serve's tool
-# environment, applies the root with another text on the same state. The
+# someone applying other code from a laptop would: tofu (roots_tofu) applies
+# the root with another text on the same state. The
 # root's code on the default branch is as it was, so its next plan there
 # shows the change.
 roots_drift() { # network | app
@@ -296,9 +327,9 @@ roots_drift() { # network | app
     return 2
   }
   dir="$(mktemp -d)" || return 1
-  root_code "$1" "the $1 of $EPIC_ID, changed by hand outside Sandcastle" "" >"$dir/main.tf" &&
-    "$STACK_DIR/bin/tools" tofu -chdir="$dir" init -input=false -no-color >&2 &&
-    "$STACK_DIR/bin/tools" tofu -chdir="$dir" apply -input=false -no-color -auto-approve >&2 || code=1
+  root_code "$1" "the $1 of $EPIC_ID, changed by hand outside Sandcastle" plain >"$dir/main.tf" &&
+    roots_tofu -chdir="$dir" init -input=false -no-color >&2 &&
+    roots_tofu -chdir="$dir" apply -input=false -no-color -auto-approve >&2 || code=1
   rm -rf "$dir"
   ((code == 0)) || {
     echo "roots-drift: $1 was not changed" >&2

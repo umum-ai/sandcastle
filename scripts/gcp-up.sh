@@ -20,7 +20,11 @@
 # Google Cloud's example stack, hello's build fetching the package it places
 # in the source bucket (GCP_PACKAGE), the stack reading the stand's shared
 # state, which it writes in a bucket of its own (gcp_shared_source) and the
-# bootstrap lists as read_state. It prints SANDCASTLE_GCP_APPROVE, the
+# bootstrap lists as read_state; its roots are the example's
+# (stack-lib/gcp-roots.sh), their states in a bucket of the stand, which the
+# bootstrap lists as root_states. Once the config is approved, it opens the
+# example's two pull requests and prints their lines, the scripts of the
+# roots and the approver's CLI (gcp_roots_env, roots_example). It prints SANDCASTLE_GCP_APPROVE, the
 # approver's step once the example's first staging waits for approval
 # (gcp_approve_step). Everything it creates is named from
 # GCP_PREFIX, carries GCP_LABEL from its creation (stack-lib/gcp.sh:
@@ -39,6 +43,7 @@ set -euo pipefail
 umask 077 # the credential and the tokens are under GCP_DIR
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
 source "$ROOT/scripts/stack-lib/gcp.sh"
+source "$ROOT/scripts/stack-lib/gcp-roots.sh"
 gcp_check
 gcp_spend_check gcp-up || exit
 cd "$ROOT"
@@ -76,12 +81,14 @@ done
   for login in demo-agent demo-outsider "$APPROVER" "$READER"; do echo "$login gho_$(random)"; done
   echo "$DEMO_BOT ghs_$(random)"
 } >"$S/github-tokens"
+bin="${SANDCASTLE_BIN:-}"
+if [[ -z "$bin" ]]; then
+  cargo build --locked -p sandcastle >&2 || die "could not build sandcastle"
+  bin="$ROOT/target/debug/sandcastle"
+fi
+# the approver's CLI runs this copy (gcp_scripts)
+mkdir -p "$SCRIPTS_DIR" && install -m 700 "$bin" "$SCRIPTS_DIR/sandcastle" || die "could not copy $bin"
 if [[ ! -s "$S/github-app-public-key" ]]; then
-  bin="${SANDCASTLE_BIN:-}"
-  if [[ -z "$bin" ]]; then
-    cargo build --locked -p sandcastle >&2 || die "could not build sandcastle"
-    bin="$ROOT/target/debug/sandcastle"
-  fi
   rm -f "$S/github-app-key"
   "$bin" app-key --data "$S" >"$S/github-app-public-key.partial" || die "could not make the App's key"
   mv "$S/github-app-public-key.partial" "$S/github-app-public-key"
@@ -195,23 +202,33 @@ fi
   die "the secret $GCP_ENV_SECRET of $GCP_PROJECT is not $EPIC_ID's (its $KEY label: ${owner:-none}); nothing written to it"
 gcloud secrets versions add "$GCP_ENV_SECRET" "${P[@]}" --data-file="$S/demo-secret" >&2 ||
   die "could not write the secret $GCP_ENV_SECRET"
+# A bucket of the stand's own, outside the bootstrap's state, labelled with
+# the key from its creation; one of that name labelled otherwise stops the
+# start, nothing written to it.
+own_bucket() { # name
+  local owner
+  if ! owner="$(gcloud storage buckets describe "gs://$1" "${P[@]}" --format="value(labels.$KEY)" 2>/dev/null)"; then
+    gcloud storage buckets create "gs://$1" "${P[@]}" --location="$GCP_REGION" --uniform-bucket-level-access \
+      --public-access-prevention --soft-delete-duration=0 --labels="$KEY=$EPIC_ID" >&2 || die "could not create the bucket $1"
+    owner="$EPIC_ID"
+  fi
+  [[ "$owner" == "$EPIC_ID" ]] ||
+    die "the bucket $1 of $GCP_PROJECT is not $EPIC_ID's (its $KEY label: ${owner:-none}); nothing written to it"
+}
 # The stand's shared state (gcp.sh: gcp_shared_source), which the
 # bootstrap grants serve and the deployer read on (read_state), so it
-# exists before it applies: a bucket of its own, labelled with the key from
-# its creation as the fake GitHub's state's is, and its object written anew,
+# exists before it applies: a bucket of its own, its object written anew,
 # only in a bucket of this key's (step 1 saw none of another while Cloud
 # Storage was off).
 shared_bucket="$(gcp_shared_bucket "$number")"
 shared="$(gcp_shared_source "$number")"
-if ! owner="$(gcloud storage buckets describe "gs://$shared_bucket" "${P[@]}" --format="value(labels.$KEY)" 2>/dev/null)"; then
-  gcloud storage buckets create "gs://$shared_bucket" "${P[@]}" --location="$GCP_REGION" --uniform-bucket-level-access \
-    --public-access-prevention --soft-delete-duration=0 --labels="$KEY=$EPIC_ID" >&2 || die "could not create the bucket $shared_bucket"
-  owner="$EPIC_ID"
-fi
-[[ "$owner" == "$EPIC_ID" ]] ||
-  die "the bucket $shared_bucket of $GCP_PROJECT is not $EPIC_ID's (its $KEY label: ${owner:-none}); nothing written to it"
+own_bucket "$shared_bucket"
 shared_state_json >"$S/shared-state" && gcloud storage cp "$S/shared-state" "$shared/default.tfstate" "${P[@]}" >&2 ||
   die "could not write the shared state $shared"
+# The long-lived roots' states (gcp-roots.sh: gcp_roots_bucket), which the
+# bootstrap opens to the roots identity (root_states), so it exists before too.
+SANDCASTLE_GCP_ROOTS_STATE_BUCKET="$(gcp_roots_bucket "$number")"
+own_bucket "$SANDCASTLE_GCP_ROOTS_STATE_BUCKET"
 cat >"$GCP_DIR/stand.tfvars.json" <<JSON
 {"project": $(j "$GCP_PROJECT"), "region": $(j "$GCP_REGION"), "prefix": $(j "$GCP_PREFIX"),
  "labels": {$(j "$KEY"): $(j "$EPIC_ID")},
@@ -222,7 +239,8 @@ cat >"$GCP_DIR/stand.tfvars.json" <<JSON
  "github_app_id": $(j "$APP_ID"), "github_app_key": $(j "$(cat "$S/github-app-key")"),
  "github_app_client_secret": $(j "$(cat "$S/github-app-client-secret")"),
  "github_webhook_secret": $(j "$(cat "$S/github-webhook-secret")"),
- "env_secrets": [$(j "$GCP_ENV_SECRET")], "read_state": [$(j "$shared")]$(gcp_size_vars)}
+ "env_secrets": [$(j "$GCP_ENV_SECRET")], "read_state": [$(j "$shared")],
+ "root_states": $(gcp_root_states "$SANDCASTLE_GCP_ROOTS_STATE_BUCKET")$(gcp_size_vars)}
 JSON
 tf() { tofu -chdir="$M" "$@"; }
 # A new API answers only after a while: a failed apply is tried again, each
@@ -240,14 +258,15 @@ serve_url="$(out public_url)" && [[ "$(out instance_repository)" == "$repo" ]] &
   deployer="$(out deployer_account)" && store="$(out store_bucket)" &&
   app_key_secret="$(out app_key_secret)" && runtime="$(out runtime_account)" && state="$(out state_bucket)" &&
   images="$(out images_repository)" && job="$(out converge_job)" && reconcile_job="$(out reconcile_job)" &&
-  scheduler_job="$(out scheduler_job)" && source_bucket="$(out source_bucket)" || die "could not read the bootstrap's outputs"
+  scheduler_job="$(out scheduler_job)" && source_bucket="$(out source_bucket)" &&
+  roots_job="$(out roots_job)" && roots_account="$(out roots_account)" || die "could not read the bootstrap's outputs"
 # The stand's package (gcp.sh: GCP_PACKAGE), placed in the source bucket the
 # bootstrap made, which the builder reads; it goes with the bucket.
 [[ -s "$S/package" ]] || random >"$S/package"
 gcloud storage cp "$S/package" "gs://$source_bucket/$GCP_PACKAGE" "${P[@]}" >&2 ||
   die "could not place the package in $source_bucket"
 # the module's sizes (GCP_<SIZE>, gcp_run_env), the fake GitHub's the stand's
-for size in "${GCP_SIZES[@]:0:6}"; do
+for size in "${GCP_SIZES[@]:0:8}"; do
   value="$(out "${size,,}")" || die "could not read the bootstrap's output ${size,,}"
   printf -v "GCP_$size" %s "$value"
 done
@@ -281,16 +300,19 @@ gcloud iam service-accounts describe "$account" "${P[@]}" >/dev/null 2>&1 ||
 gcp_control "$runtime" "$source_bucket" "$shared" >"$S/control" &&
   gcp_control_two_installations "$runtime" "$source_bucket" "$shared" >"$S/control-two-installations" ||
   die "could not write the control repository's configs"
-SECRETS=(stand-credential github-tokens github-app-public-key control control-two-installations github-app-client-secret github-webhook-secret)
-for f in "${SECRETS[@]:0:5}"; do
+# The roots example's repository, whose code names this stand's bucket and
+# fake GitHub, comes the same way (gcp-roots.sh: gcp_platform).
+SANDCASTLE_GCP_GITHUB_URL="$github_url"
+gcp_platform "$S" || die "could not write the code of $PLATFORM_REPO"
+SECRETS=(stand-credential github-tokens github-app-public-key control control-two-installations "${GCP_ROOTS_FILES[@]}")
+for f in "${SECRETS[@]}"; do
   gcloud secrets describe "$GCP_PREFIX-$f" "${P[@]}" >/dev/null 2>&1 ||
     gcloud secrets create "$GCP_PREFIX-$f" "${P[@]}" --replication-policy=automatic --labels="$KEY=$EPIC_ID" >&2 &&
     gcloud secrets versions add "$GCP_PREFIX-$f" "${P[@]}" --data-file="$S/$f" >&2 || die "could not write the secret $GCP_PREFIX-$f"
 done
+SECRETS+=(github-app-client-secret github-webhook-secret) # the bootstrap's
 github_state="$GITHUB-state-$number"
-gcloud storage buckets describe "gs://$github_state" "${P[@]}" >/dev/null 2>&1 ||
-  gcloud storage buckets create "gs://$github_state" "${P[@]}" --location="$GCP_REGION" --uniform-bucket-level-access \
-    --public-access-prevention --soft-delete-duration=0 --labels="$KEY=$EPIC_ID" >&2 || die "could not create the bucket $github_state"
+own_bucket "$github_state"
 gcp_retry 12 gcloud storage buckets add-iam-policy-binding "gs://$github_state" "${P[@]}" --member="serviceAccount:$account" \
   --role=roles/storage.objectUser >/dev/null || die "could not let $account keep its state in $github_state"
 for f in "${SECRETS[@]}"; do
@@ -308,8 +330,8 @@ metadata:
 spec:
   template:
     metadata:
-      # a new revision, which reads the control again, when it changes
-      labels: {$KEY: $(j "$EPIC_ID"), sandcastle-control: $(j "$(cat "$S/control" "$S/control-two-installations" | sha256sum | cut -c1-16)")}
+      # a new revision, which reads the control and the roots' code again, when they change
+      labels: {$KEY: $(j "$EPIC_ID"), sandcastle-control: $(j "$(cat "$S/control" "$S/control-two-installations" "${GCP_ROOTS_FILES[@]/#/$S/}" | sha256sum | cut -c1-16)")}
       annotations: {autoscaling.knative.dev/minScale: "1", autoscaling.knative.dev/maxScale: "1", run.googleapis.com/cpu-throttling: "false"}
     spec:
       serviceAccountName: $account
@@ -377,24 +399,37 @@ approved() {
 gcp_retry 30 approved || die "no config of $CONTROL_REPO was approved"
 agent_token="$(exchange_at "$(token_of demo-agent)")" || die "the exchange of demo-agent's GitHub token failed"
 
-# 9. The stand's own grant: its gcloud account impersonates the converge
-# identity (the attempt commands); it goes with that account.
+# 9. The stand's own grants: its gcloud account impersonates the converge
+# identity (the attempt commands) and the roots identity (roots-drift); each
+# goes with that account.
 me="$(gcloud config get account)" && [[ -n "$me" ]] || die "gcloud names no account"
 member="user:$me"
 [[ "$me" != *.gserviceaccount.com ]] || member="serviceAccount:$me"
-gcp_retry 6 gcloud iam service-accounts add-iam-policy-binding "$deployer" "${P[@]}" --member="$member" \
-  --role=roles/iam.serviceAccountTokenCreator --condition=None >/dev/null || die "could not let $me act as $deployer"
-# the attempts run as it once the grant has propagated (a minute or two)
-gcp_retry 18 gcloud auth print-access-token --impersonate-service-account="$deployer" >/dev/null 2>&1 ||
-  die "$me cannot act as $deployer yet"
+for identity in "$deployer" "$roots_account"; do
+  gcp_retry 6 gcloud iam service-accounts add-iam-policy-binding "$identity" "${P[@]}" --member="$member" \
+    --role=roles/iam.serviceAccountTokenCreator --condition=None >/dev/null || die "could not let $me act as $identity"
+done
+# they run as it once the grant has propagated (a minute or two)
+for identity in "$deployer" "$roots_account"; do
+  gcp_retry 18 gcloud auth print-access-token --impersonate-service-account="$identity" >/dev/null 2>&1 ||
+    die "$me cannot act as $identity yet"
+done
 
-# 10. What it prints.
+# 10. What it prints, once the example's pull requests are open, each with the
+# reply that shows its approval id (within 3 minutes). The config is approved
+# here whatever SANDCASTLE_UNAPPROVED says to the local stand.
+gcp_scripts "$serve_url" || die "could not write the stand's scripts"
 gcp_env "$serve_url" "$github_url" "$(cat "$S/stand-credential")" "$(token_of demo-agent)" "$agent_token" \
   "$(token_of "$APPROVER")" "$approver_token" "$deployer" "$store" "$app_key_secret" "$state" "$images" "$job" >"$GCP_DIR/gcp.env" &&
   gcp_spend_env >>"$GCP_DIR/gcp.env" &&
-  gcp_run_env "$reconcile_job" "$scheduler_job" "$image" "$built" "$build_id" "$waited" >>"$GCP_DIR/gcp.env" ||
+  gcp_run_env "$reconcile_job" "$scheduler_job" "$image" "$built" "$build_id" "$waited" >>"$GCP_DIR/gcp.env" &&
+  gcp_roots_env "$roots_job" "$roots_account" "$SANDCASTLE_GCP_ROOTS_STATE_BUCKET" >>"$GCP_DIR/gcp.env" ||
   die "could not write $GCP_DIR/gcp.env"
+gcp_stand
+UNAPPROVED="" deadline=$((SECONDS + 180))
+roots="$(roots_example "$github_url")" || die "the roots' example did not start"
+echo "$roots" >>"$GCP_DIR/gcp.env"
 cat "$GCP_DIR/gcp.env"
-say "sizes: serve $GCP_SERVE_CPU vCPU / $GCP_SERVE_MEMORY, the reconcile job $GCP_RECONCILE_CPU / $GCP_RECONCILE_MEMORY, the converge job $GCP_CONVERGE_CPU / $GCP_CONVERGE_MEMORY, the fake GitHub $GCP_GITHUB_CPU / $GCP_GITHUB_MEMORY"
+say "sizes: serve $GCP_SERVE_CPU vCPU / $GCP_SERVE_MEMORY, the reconcile job $GCP_RECONCILE_CPU / $GCP_RECONCILE_MEMORY, the converge job $GCP_CONVERGE_CPU / $GCP_CONVERGE_MEMORY, the roots job $GCP_ROOTS_CPU / $GCP_ROOTS_MEMORY, the fake GitHub $GCP_GITHUB_CPU / $GCP_GITHUB_MEMORY"
 say "the Google Cloud stand of $EPIC_ID is up at $serve_url; $scheduler_job runs $reconcile_job every 5 minutes"
 say "once the example's first staging waits for approval (awaiting_approval), $APPROVER approves it, <id> its approval.id: $(gcp_approve_step "$serve_url")"

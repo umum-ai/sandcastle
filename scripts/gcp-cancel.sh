@@ -28,6 +28,7 @@
 # exits 2. The seconds are those it slept, not the clock's.
 set -euo pipefail
 export CLOUDSDK_CORE_DISABLE_PROMPTS=1 # gcloud never asks
+source "$(dirname "${BASH_SOURCE[0]}")/stack-lib/gcp-running.sh"
 say() { echo "gcp-cancel: $*" >&2; }
 usage() {
   say "$*"
@@ -58,10 +59,7 @@ since="$(date -u +%FT%TZ)"
 # The one execution of the converge job running for the staging (stdout).
 running() {
   local names
-  names="$(gcloud run jobs executions list --job="$SANDCASTLE_GCP_CONVERGE_JOB" "${G[@]}" --format=json |
-    jq -r --arg n "\"--name\",\"$name\"" '.[]
-      | select((.status.completionTime // .completionTime) == null and (tostring | contains($n)))
-      | .metadata.name // .name | split("/") | last')" || return 1
+  names="$(gcp_running "$SANDCASTLE_GCP_CONVERGE_JOB" "\"--name\",\"$name\"")" || return 1
   [[ -n "$names" && "$names" != *$'\n'* ]] && echo "$names"
 }
 

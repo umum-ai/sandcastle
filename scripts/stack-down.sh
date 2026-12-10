@@ -63,10 +63,7 @@ ids="$(stand_docker volume ls -q --filter "label=$INSTANCE_LABEL")"
 ids="$(stand_docker network ls -q --filter "label=$INSTANCE_LABEL")"
 [[ -z "$ids" ]] || stand_docker network rm $ids >/dev/null
 
-for name in $STAND_SCRIPTS; do
-  link="$(script_path "$name")"
-  [[ "$link" == "$STACK_DIR/$name" ]] || rm -f "$link"
-done
+unlink_scripts $STAND_SCRIPTS
 shared_state_down # read-only by mode: its write bit back first
 rm -rf "$STACK_DIR"
 echo "stack-down: $EPIC_ID removed" >&2

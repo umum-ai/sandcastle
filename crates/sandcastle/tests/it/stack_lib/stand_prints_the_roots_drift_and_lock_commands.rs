@@ -4,7 +4,7 @@
 //! the CLI and by comment, the drift plan run now and the reading of a
 //! root's output in it, and the stand's scripts that make an apply slow,
 //! interrupt one and make a root drift. The PRs are found by their branches,
-//! whatever numbers were taken before them. `gcp-up` prints none of it.
+//! whatever numbers were taken before them.
 
 use std::{os::unix::fs::PermissionsExt, sync::Arc};
 
@@ -106,10 +106,6 @@ fn stand_prints_the_roots_drift_and_lock_commands() {
     for name in ["roots-slow", "roots-interrupt", "roots-drift"] {
         let mode = std::fs::metadata(s.dir().join(name)).unwrap().permissions();
         assert_eq!(mode.mode() & 0o100, 0o100, "{name}");
-    }
-    let gcp_up = std::fs::read_to_string(format!("{ROOT}/scripts/gcp-up.sh")).unwrap();
-    for roots in ["ROOTS_", "roots_env", "roots_example", "roots_commands"] {
-        assert!(!gcp_up.contains(roots), "{roots}");
     }
 }
 
