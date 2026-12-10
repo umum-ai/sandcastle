@@ -1,0 +1,7 @@
+contract: commit 6b55ddf102c675b34557acf452c92c99f68336c5
+contract: project fixmate-r0, region europe-west1, run 6b1b0029, points contract_stale_etag
+verdict contract_stale_etag: true
+  jobs.run: 200 and the operation succeeded; executions made: 1
+  the service's delete: 409 {"error":{"code":409,"message":"Conflict for resource 'sc-contract-service': version '1796931692497113' was specified but current version is '1796931705474830'.","status":"ABORTED"}}; its get then: 200 OK
+contract: removed job projects/fixmate-r0/locations/europe-west1/jobs/sc-contract-etag
+contract: removed service projects/fixmate-r0/locations/europe-west1/services/sc-contract-service
