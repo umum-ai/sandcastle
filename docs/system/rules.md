@@ -40,8 +40,9 @@ session needs.
   printed (MCP, REST, the CLI, commands by comment, a staging's pages), with
   the stand's own logins. Behind the product it holds no access: what it is
   to do there, it does by a script the stand's start names (decision 24).
-- GitHub's `ci` runs the same gate and is no second one: a run red there
-  where `./scripts/ci.sh` is green is an anomaly to repair.
+- GitHub's `ci` runs the same gate, on a budget of time of its own, and is no
+  second one: a run red there where `./scripts/ci.sh` is green is an anomaly
+  to repair.
 - A test of recovery stops an execution at a named fault-injection point and
   starts the next one itself. The points exist only in test builds; the
   binary `stack-up` builds has none.
@@ -50,8 +51,11 @@ session needs.
 
 - One test takes at most `TEST_BUDGET_SECONDS` (default 20) and a whole run,
   of `ci` or of a test task, its compilation included, at most
-  `CI_BUDGET_SECONDS` (default 300). Set them in `[env]` of `mise.toml` only
-  to depart from the defaults. A test or a run that reaches its budget is
+  `CI_BUDGET_SECONDS`. The defaults, 20 and 300, are the local machine's. On
+  GitHub, whose runner is weaker, a whole run gets 15 minutes, set by its
+  workflow (`.github/workflows/ci.yml`), and one test the same 20 seconds
+  (decision 28). Locally, set them in `[env]` of `mise.toml` only to depart
+  from the defaults. A test or a run that reaches its budget is
   killed and fails, locally and on GitHub: the test tasks run through the
   gate's entry and runner, each test its own process (decision 19).
 - What does not fit runs in the gate, `./scripts/ci.sh`, which the review
