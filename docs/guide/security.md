@@ -151,10 +151,20 @@ Known, and left as they are in this version. Weigh them before you install.
 
 ## If something leaked
 
+An account has access while `allow` or the approvers name it, so a leaked token
+is stopped by **shutting the account out of both**:
+
+1. If it is an approver, take it out of the approvers first (name another if it
+   is the only one): on Google Cloud the variable `approvers` and
+   `tofu -chdir=bootstrap/gcp apply`, on the local adapter
+   `SANDCASTLE_APPROVERS` and a restart of `serve`. Until then the token can
+   still approve, also from outside `allow`.
+2. Take it out of `allow`, and have another approver approve that config.
+
 | What | Do |
 |---|---|
-| an access token | take the account out of `allow` and approve that config; an hour later the token is dead and the account may come back |
-| a refresh token | the same, but keep the account out for the token's 30 days: it works again once the account is back, and a new signing key does not end it |
+| an access token | shut the account out, as above; an hour later the token is dead and the account may come back to both |
+| a refresh token | the same, but keep the account out of both for the token's 30 days: it works again once the account is back in either, and a new signing key does not end it |
 | the key that signs tokens | replace it and restart `serve`: every access token ends |
 | the App's private key | make a new one in the App's settings on GitHub, put it in its place, delete the old one, restart `serve` |
 | a link to full output | on the local adapter, set a link password and restart `serve` |

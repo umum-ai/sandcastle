@@ -23,6 +23,19 @@ directory. Replace what stands in `<…>`.
 sandcastle --version
 ```
 
+You also need the repositories a staging is made of, on GitHub, before the App
+is installed on them. For your own project they are there already: write its
+[stack](stack.md) and its [config](configuration.md). To try Sandcastle first
+with the example this guide goes through, make three repositories in one account
+or organisation, `acme` below, and push each directory's contents, hidden files
+too, to the root of the default branch:
+
+| Repository | Contents | What it is |
+|---|---|---|
+| `acme/infra` | [demo/repos/demo/infra-gcp/main](../../demo/repos/demo/infra-gcp/main) | the stack; the config joins it in step 5 |
+| `acme/hello` | [demo/repos/demo/hello/main](../../demo/repos/demo/hello/main) | a service built as an image |
+| `acme/site` | [demo/repos/demo/site/main](../../demo/repos/demo/site/main) | a static site |
+
 ## 1. Cloud account and billing
 
 Choose a project with billing on, in which you are an owner, a region and a
@@ -63,7 +76,8 @@ it. Nothing has to be copied by hand.
 
 Open the installation page the command names at its end and install the App on
 every repository Sandcastle is to read and on the control repository, the one
-that will hold the [config](configuration.md). All of them belong to the one
+that will hold the [config](configuration.md): for the example `acme/infra`,
+which is both, `acme/hello` and `acme/site`. All of them belong to the one
 account or organisation: an instance on Google Cloud uses one installation.
 
 If the command ends with an error it says what to do; a half-made App is deleted
@@ -79,7 +93,19 @@ no other right in Sandcastle. Choose also who may create stagings: that list is
 ## 4. Apply the bootstrap
 
 `bootstrap/gcp` creates the instance in your project, in two applies with the
-image copied between them. Write `bootstrap/gcp/instance.auto.tfvars`:
+image copied between them.
+
+It gives the instance access to the secrets your stack and builds need, but
+makes none: each must exist in Secret Manager, with an enabled version, before
+the first apply. The example's stack needs one, `demo-secret`, of any value:
+
+```sh
+gcloud services enable secretmanager.googleapis.com --project=<project>
+printf '%s' "$(openssl rand -hex 16)" |
+  gcloud secrets create demo-secret --project=<project> --replication-policy=automatic --data-file=-
+```
+
+Write `bootstrap/gcp/instance.auto.tfvars`:
 
 ```hcl
 project      = "acme-staging"
@@ -88,10 +114,13 @@ prefix       = "sandcastle"
 control_repo = "acme/infra"        # holds the config
 control_path = "sandcastle.yaml"   # the config's path in it
 approvers    = "alice bob"
+env_secrets  = ["demo-secret"]     # the secrets the config's env_secrets names
 ```
 
-Add `env_secrets`, `build_secrets`, `read_state` and `root_states` when your
-stack needs them; `bootstrap/gcp/variables.tf` describes each. tofu keeps its
+A secret the config names and this file does not list makes the config
+impossible to approve. Leave `env_secrets` out when your stack needs none; add
+`build_secrets`, `read_state` and `root_states` when it needs them:
+`bootstrap/gcp/variables.tf` describes each. tofu keeps its
 state, the App's key in it, in this directory unless you add a backend: keep it
 as private as the key, and do not lose it.
 
@@ -132,7 +161,9 @@ The config says who may create stagings, which repositories take part and where
 your stack is. Start from [sandcastle.yaml](sandcastle.yaml), the config of the
 [example stack](../../demo/repos/demo/infra-gcp/main/README.md), or write your
 own ([configuration reference](configuration.md), [writing a
-stack](stack.md)). The example takes these values from the bootstrap:
+stack](stack.md)). In the example put your own accounts in `allow`, your
+repositories' names, and under `env` the project, the region, the prefix (as
+`TF_VAR_instance`) and, as `TF_VAR_service_account`, what this prints:
 
 ```sh
 tofu -chdir=bootstrap/gcp output -raw runtime_account
@@ -145,7 +176,8 @@ of each service's that has a `module`):
 sandcastle validate --config docs/guide/sandcastle.yaml --checkout acme/infra=demo/repos/demo/infra-gcp/main
 ```
 
-Merge it to the default branch of the control repository. Sandcastle looks every
+Merge it to the default branch of the control repository, at the path you gave
+as `control_path`. Sandcastle looks every
 5 minutes; then, as an approver:
 
 ```sh
@@ -191,8 +223,9 @@ Your instance works. Next: [commands and results](commands.md),
 
 The local adapter runs the same product on a host with Docker: stagings are
 containers there, with the rights of the account that runs `sandcastle serve`.
-It suits a trial or a trusted team's own host. The steps are the same, and the
-fourth one is this:
+It suits a trial or a trusted team's own host. The example above is for Google
+Cloud alone; here the [stack](stack.md) deploys containers. The steps are the
+same, and the fourth one is this:
 
 1. Start a registry for asset bundles:
 

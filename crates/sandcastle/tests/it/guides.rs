@@ -2,6 +2,7 @@
 //! code takes: their links, the commands by comment, the configs, the reference's keys and the order
 //! of a human's steps. The commands for a shell are the binary's tests' (`src/main.rs`).
 
+mod install;
 mod links;
 mod reference;
 mod text;

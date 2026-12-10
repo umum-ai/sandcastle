@@ -272,7 +272,8 @@ back. Each step's answer is the input of the next.
    (the [install guide](https://github.com/umum-ai/sandcastle/blob/main/docs/guide/install.md) has the commands), giving
    it the project, region and prefix, the control repository and the config's
    path in it, the approvers, the ids of the secrets the stacks need as
-   `env_secrets`, those the builds need as `build_secrets`, the shared states
+   `env_secrets`, those the builds need as `build_secrets` (each made by them
+   before the first apply, with an enabled version), the shared states
    the stacks read as `read_state` and the long-lived roots' states as
    `root_states`; to grant its output `roots_account` what those roots manage;
    then to give you the outputs `public_url`, which must be the URL of step 1,
