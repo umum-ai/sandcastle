@@ -154,11 +154,10 @@ async fn run(
     let env = container.env.into_iter().map(|v| (v.name, v.value));
     if let Some(Pause::Lost { created, then }) = pause {
         let unavailable = (then > 0).then_some((StatusCode::SERVICE_UNAVAILABLE, then));
-        let mut state = google.run.state.lock().unwrap();
-        state.fail = unavailable;
+        google.run.state.lock().unwrap().fail = unavailable;
         if !created {
-            state.lost = Some((job, container.args, env.collect()));
-            drop(state);
+            let lost = (job, container.args, env.collect());
+            google.run.state.lock().unwrap().lost = Some(lost);
             broken();
         }
     }

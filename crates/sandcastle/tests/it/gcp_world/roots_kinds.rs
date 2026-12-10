@@ -32,26 +32,20 @@ impl Kind {
 pub struct Due {
     pub kind: Kind,
     pub roots: Roots,
-    /// The PR; none for a drift plan.
+    /// The PR; 0 for a drift plan.
     pub n: u64,
 }
 
 impl Due {
     pub async fn new(kind: Kind) -> Self {
-        let (mut due, roots) = match kind {
-            Kind::Drift => {
-                let roots = Roots::new().await;
-                return Self { kind, roots, n: 0 };
-            }
-            Kind::Plan | Kind::Apply => (0, Roots::quiet().await),
-        };
-        due += roots.open(NETWORK).await;
-        roots.approve(due).await;
-        let due = Self {
-            kind,
-            roots,
-            n: due,
-        };
+        if kind == Kind::Drift {
+            let roots = Roots::new().await;
+            return Self { kind, roots, n: 0 };
+        }
+        let roots = Roots::quiet().await;
+        let n = roots.open(NETWORK).await;
+        roots.approve(n).await;
+        let due = Self { kind, roots, n };
         if kind == Kind::Apply {
             due.roots.pass().await;
             let [plan] = due.roots.executions("root-run").try_into().unwrap();
