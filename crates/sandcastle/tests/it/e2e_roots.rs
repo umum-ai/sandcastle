@@ -11,6 +11,7 @@ mod restore;
 
 use std::{
     collections::BTreeMap,
+    future::ready,
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -70,14 +71,14 @@ struct Held<'a> {
 }
 
 impl Sandcastle for Held<'_> {
-    async fn status(&self, number: u64) -> anyhow::Result<Option<Value>> {
+    fn status(&self, number: u64) -> impl Future<Output = anyhow::Result<Option<Value>>> + Send {
         let hold = self.hold.lock().unwrap().as_ref().map(|h| h.number);
-        Ok((hold == Some(number)).then(|| {
+        ready(Ok((hold == Some(number)).then(|| {
             json!({"roots": [
                 {"root": "network", "holder": format!("{REPO}#{number}")},
                 {"root": "app", "holder": null},
             ]})
-        }))
+        })))
     }
 
     async fn release(&self, root: &str) -> anyhow::Result<()> {
@@ -99,8 +100,8 @@ impl Sandcastle for Roots {
         Ok((status == 200).then_some(body))
     }
 
-    async fn release(&self, root: &str) -> anyhow::Result<()> {
-        panic!("{root} is someone else's")
+    fn release(&self, root: &str) -> impl Future<Output = anyhow::Result<()>> + Send {
+        ready(Err(anyhow::anyhow!("{root} was to be released")))
     }
 }
 
