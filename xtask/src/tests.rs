@@ -3,8 +3,9 @@
 
 use super::*;
 use std::cell::Cell;
+use std::fs;
 
-use crate::supervise::Proc;
+use crate::supervise::{CAPTURES, Group, Proc, capture_file, supervise};
 
 /// Time is controlled by the test: `sleep` only advances `now`.
 struct FakeClock(Cell<Duration>);

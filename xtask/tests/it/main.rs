@@ -43,7 +43,7 @@ fn git_double(dir: &Path) {
         dir,
         "git",
         &format!(
-            "case \"$1\" in rev-parse) echo {SHA} ;; status) ;; ls-files) cat \"$TRACKED\" ;; *) exit 1 ;; esac\n"
+            "case \"$1\" in rev-parse) echo {SHA} ;; status) ;; ls-files) cat \"$TRACKED\" ;; diff) cat \"$DIFF\" ;; *) exit 1 ;; esac\n"
         ),
     );
 }
@@ -246,10 +246,11 @@ fn lines(root: &Path, path: &str, n: usize) {
 }
 
 /// The built xtask's `ci` in the workspace at `root`, whose members `a` and `b` take the
-/// workspace's lints, with doubles for `git` (it lists `tracked` as the repository's files) and
-/// `cargo` (it answers the members query with their metadata, and fails every other call): its
-/// output and the calls of `cargo`.
-fn xtask_ci(root: &Path, tracked: &[&str]) -> (Output, String) {
+/// workspace's lints, with doubles for `git` (it lists `tracked` as the repository's files, and
+/// its diff is the file `diff`), `prek` (it passes) and `cargo` (it does `cargo` first, then
+/// answers the members query with their metadata and fails every other call): its output and the
+/// calls of `prek` and `cargo`.
+fn xtask_ci(root: &Path, tracked: &[&str], cargo: &str) -> (Output, String) {
     let bin = root.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let mut packages = Vec::new();
@@ -266,11 +267,15 @@ fn xtask_ci(root: &Path, tracked: &[&str]) -> (Output, String) {
     let listed: String = tracked.iter().flat_map(|p| [*p, "\0"]).collect();
     fs::write(root.join("tracked"), listed).unwrap();
     let log = root.join("log");
+    fs::write(root.join("diff"), "").unwrap();
     script(
         &bin,
         "cargo",
-        "echo \"cargo $*\" >> \"$LOG\"\n[ \"$1\" = metadata ] && cat \"$METADATA\"\n",
+        &format!(
+            "echo \"cargo $*\" >> \"$LOG\"\n{cargo}\n[ \"$1\" = metadata ] && cat \"$METADATA\"\n"
+        ),
     );
+    script(&bin, "prek", "echo \"prek $*\" >> \"$LOG\"\n");
     git_double(&bin);
     let out = output(
         Command::new(env!("CARGO_BIN_EXE_xtask"))
@@ -284,12 +289,15 @@ fn xtask_ci(root: &Path, tracked: &[&str]) -> (Output, String) {
             .env("LOG", &log)
             .env("METADATA", root.join("metadata.json"))
             .env("TRACKED", root.join("tracked"))
+            .env("DIFF", root.join("diff"))
             .env_remove("SANDCASTLE_CI_START")
             .env_remove("CI_BUDGET_SECONDS")
             .env_remove("TEST_BUDGET_SECONDS"),
     );
     (out, fs::read_to_string(&log).unwrap())
 }
+
+const CLIPPY: &str = "clippy --quiet --workspace --all-targets --locked";
 
 #[test]
 fn the_runner_refuses_every_tracked_file_over_500_lines_before_any_check() {
@@ -300,7 +308,7 @@ fn the_runner_refuses_every_tracked_file_over_500_lines_before_any_check() {
     lines(root, "docs/long.md", 700);
     lines(root, "target/untracked.log", 900);
     let tracked = ["a/src/lib.rs", "scripts/stack.sh", "docs/long.md"];
-    let (out, log) = xtask_ci(root, &tracked);
+    let (out, log) = xtask_ci(root, &tracked, "");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{stdout}");
     assert_eq!(
@@ -320,20 +328,46 @@ fn the_runner_refuses_every_tracked_file_over_500_lines_before_any_check() {
 }
 
 #[test]
-fn the_runner_passes_500_lines_the_exceptions_and_untracked_files_on_to_fmt() {
+fn the_runner_passes_500_lines_the_exceptions_and_untracked_files_on_to_the_hooks() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     lines(root, "a/src/lib.rs", 500);
     lines(root, "Cargo.lock", 4000);
     lines(root, "docs/PRD.md", 912);
     lines(root, "b/README.md", 900);
-    let (out, log) = xtask_ci(root, &["a/src/lib.rs", "Cargo.lock", "docs/PRD.md"]);
+    let (out, log) = xtask_ci(root, &["a/src/lib.rs", "Cargo.lock", "docs/PRD.md"], "");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(!stdout.contains("over the limit"), "{stdout}");
-    // the double's fmt fails: the run got past the length check to it, and stopped there
+    // the run got past the length check to the hooks and clippy, whose check and fixes fail
     assert_eq!(
         log,
-        "cargo metadata --format-version 1 --no-deps --locked\ncargo fmt --all --check\n"
+        format!(
+            "cargo metadata --format-version 1 --no-deps --locked\nprek run --all-files\n\
+             cargo {CLIPPY} -- -D warnings\n\
+             cargo {CLIPPY} --message-format short --fix --allow-dirty --allow-staged\n"
+        )
+    );
+}
+
+#[test]
+fn clippy_fixes_what_it_can_by_itself_and_the_run_fails_with_its_findings() {
+    let dir = tempfile::tempdir().unwrap();
+    let clippy = "[ \"$1\" = clippy ] && case \"$*\" in *--fix*) echo '+fix' >> \"$DIFF\"; echo 'b/src/lib.rs:1:1: warning: a finding in b' >&2; exit 0 ;; \
+                  *) echo 'warning: a finding in a'; exit 101 ;; esac";
+    let (out, log) = xtask_ci(dir.path(), &[], clippy);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert_eq!(
+        stdout,
+        format!(
+            "b/src/lib.rs:1:1: warning: a finding in b\nci: clippy fixed what it could by itself; its fixes are to be committed\n\
+             ci: clippy found the warnings above\nci: commit {SHA}, exit 1\n"
+        )
+    );
+    // no test ran after clippy
+    assert!(
+        log.ends_with("--fix --allow-dirty --allow-staged\n"),
+        "{log}"
     );
 }
 
@@ -429,16 +463,20 @@ fn the_acceptance_task_runs_the_tests_its_filter_names() {
 }
 
 #[test]
-fn the_acceptance_task_without_a_filter_is_refused() {
-    for args in [&[][..], &[""]] {
-        let (out, log) = task("test:acceptance", args);
-        assert_eq!(out.status.code(), Some(2));
-        assert_eq!(
-            String::from_utf8_lossy(&out.stderr),
-            "xtask: test:acceptance needs a filter: the whole acceptance suite runs in the gate, ./scripts/ci.sh\n"
-        );
-        assert_eq!(out.stdout, b"");
-        // the xtask was built, and no test
-        assert_eq!(log, "cargo build -q --locked -p xtask\n");
+fn a_test_task_without_a_filter_is_refused() {
+    for name in ["test:unit", "test:acceptance"] {
+        for args in [&[][..], &[""]] {
+            let (out, log) = task(name, args);
+            assert_eq!(out.status.code(), Some(2));
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                format!(
+                    "xtask: {name} needs a filter: the whole suite runs in the gate, ./scripts/ci.sh\n"
+                )
+            );
+            assert_eq!(out.stdout, b"");
+            // the xtask was built, and no test
+            assert_eq!(log, "cargo build -q --locked -p xtask\n");
+        }
     }
 }

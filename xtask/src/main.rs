@@ -1,9 +1,9 @@
 //! `scripts/ci.sh` (the `ci` of t3.json and of the GitHub workflow) builds the xtask under a watchdog
 //! with the run budget, then runs `xtask ci`: the project's checks under two time budgets, the same
 //! locally and on GitHub. The test tasks of `mise.toml` run through the same script and budgets:
-//! `xtask test unit [<filter>]` and `xtask test acceptance <filter>`, cargo's selection of the task
-//! with the filter a substring of a test's name, as `cargo test` takes it. The acceptance suite as a
-//! whole runs only in the gate: `test acceptance` without a filter is refused (decision 19).
+//! `xtask test unit <filter>` and `xtask test acceptance <filter>`, cargo's selection of the task
+//! with the filter a substring of a test's name, as `cargo test` takes it. A whole suite runs only
+//! in the gate: a test task without a filter is refused (decisions 19 and 27).
 //!
 //! - one test runs at most `TEST_BUDGET_SECONDS` (default 20); a test that reaches it is killed and fails;
 //! - the whole run (compilation included) takes at most `CI_BUDGET_SECONDS` (default 300), counted from
@@ -25,8 +25,7 @@ mod members;
 mod supervise;
 
 use std::collections::VecDeque;
-use std::fs::{self, File};
-use std::io::{self, Read, Seek};
+use std::io;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -35,7 +34,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::supervise::{
-    Clock, Group, Outcome, RealClock, kill_groups_on_signals, supervise, test_deadline,
+    Capture, Clock, Outcome, RealClock, kill_groups_on_signals, run, test_deadline,
 };
 
 /// Time already spent when the xtask starts, from `SANDCASTLE_CI_START` (whole seconds since the epoch;
@@ -69,74 +68,9 @@ pub fn budget(var_value: Option<&str>, default: u64) -> Result<Duration, String>
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Capture {
-    None,
-    Stdout,
-    Both,
-}
-
-/// The number of the next name [`capture_file`] tries.
-static CAPTURES: AtomicUsize = AtomicUsize::new(0);
-
-/// A new file in `dir` for a child's output, unlinked at once: never one an earlier process of the
-/// same pid left (its name is skipped, its bytes untouched), read through its handle, and nothing
-/// of it outlives the run.
-fn capture_file(dir: &std::path::Path) -> io::Result<File> {
-    loop {
-        let path = dir.join(format!(
-            "xtask-{}-{}",
-            std::process::id(),
-            CAPTURES.fetch_add(1, SeqCst)
-        ));
-        let opened = File::options()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path);
-        match opened {
-            Ok(out) => {
-                fs::remove_file(&path)?;
-                return Ok(out);
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-    }
-}
-
-/// Runs `cmd` under `deadline`; captured output goes to a temp file, so a chatty child never blocks.
-fn run(
-    cmd: &mut Command,
-    capture: Capture,
-    deadline: Duration,
-    clock: &dyn Clock,
-) -> io::Result<(Outcome, String)> {
-    let file = if capture == Capture::None {
-        None
-    } else {
-        let out = capture_file(&std::env::temp_dir())?;
-        if capture == Capture::Both {
-            cmd.stderr(out.try_clone()?);
-        }
-        cmd.stdout(out.try_clone()?);
-        Some(out)
-    };
-    let mut group = Group::spawn(cmd)?;
-    let outcome = supervise(&mut group, deadline, clock, Duration::from_millis(20))?;
-    drop(group);
-    let mut out = Vec::new();
-    if let Some(mut file) = file {
-        file.seek(io::SeekFrom::Start(0))?;
-        file.read_to_end(&mut out)?;
-    }
-    Ok((outcome, String::from_utf8_lossy(&out).into_owned()))
-}
-
-/// The files the repository tracks, each path ended by a NUL.
-fn ls_files() -> Command {
+fn git(args: &[&str]) -> Command {
     let mut c = Command::new("git");
-    c.args(["ls-files", "-z"]);
+    c.args(args);
     c
 }
 
@@ -175,20 +109,21 @@ fn main() -> ExitCode {
         .collect::<Vec<_>>()[..]
     {
         ["ci"] => None,
-        ["test", "unit"] => Some((&["--lib", "--bins"], None)),
-        ["test", "unit", filter] => Some((&["--lib", "--bins"], Some(filter))),
+        ["test", "unit", filter] if !filter.is_empty() => {
+            Some((&["--lib", "--bins"], Some(filter)))
+        }
         ["test", "acceptance", filter] if !filter.is_empty() => {
             Some((&["--test", "it"], Some(filter)))
         }
-        ["test", "acceptance"] | ["test", "acceptance", _] => {
+        ["test", kind @ ("unit" | "acceptance")] | ["test", kind @ ("unit" | "acceptance"), _] => {
             eprintln!(
-                "xtask: test:acceptance needs a filter: the whole acceptance suite runs in the gate, ./scripts/ci.sh"
+                "xtask: test:{kind} needs a filter: the whole suite runs in the gate, ./scripts/ci.sh"
             );
             return ExitCode::from(2);
         }
         _ => {
             eprintln!(
-                "usage: xtask ci | xtask test unit [<filter>] | xtask test acceptance <filter> (run it through scripts/ci.sh)"
+                "usage: xtask ci | xtask test unit <filter> | xtask test acceptance <filter> (run it through scripts/ci.sh)"
             );
             return ExitCode::from(2);
         }
@@ -266,7 +201,12 @@ macro_rules! check {
 fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<bool> {
     let metadata = check!(cargo(&members::QUERY), Capture::Stdout, ci_deadline, clock);
     let mut refused = refused_members(&metadata)?;
-    let tracked = check!(ls_files(), Capture::Stdout, ci_deadline, clock);
+    let tracked = check!(
+        git(&["ls-files", "-z"]),
+        Capture::Stdout,
+        ci_deadline,
+        clock
+    );
     let root = std::env::current_dir()?;
     refused.extend(lengths::over_limit(&tracked, &root).map_err(io::Error::other)?);
     if !refused.is_empty() {
@@ -275,27 +215,57 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
         }
         return Ok(false);
     }
+    // The commit hooks over every file: a fixer that changes one fails the run, and the review loop
+    // commits its fix.
     check!(
-        cargo(&["fmt", "--all", "--check"]),
-        Capture::None,
+        Command::new("prek").args(["run", "--all-files"]),
+        Capture::Both,
         ci_deadline,
         clock
     );
-    check!(
-        cargo(&[
-            "clippy",
-            "--quiet",
-            "--workspace",
-            "--all-targets",
-            "--locked",
-            "--",
-            "-D",
-            "warnings"
-        ]),
-        Capture::None,
+    let clippy = [
+        "clippy",
+        "--quiet",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+    ];
+    // Clippy's check, quiet when it passes. On a finding it runs again to fix what it can by itself
+    // (a fix checks every crate again, so only then), for the review loop to commit; that run goes
+    // through every crate, where `-D warnings` stops at the first that fails, and what it prints is
+    // the whole list for the next round.
+    match run(
+        cargo(&clippy).args(["--", "-D", "warnings"]),
+        Capture::Both,
         ci_deadline,
-        clock
-    );
+        clock,
+    )?
+    .0
+    {
+        Outcome::Passed => {}
+        Outcome::TimedOut => return Ok(stopped(ci_deadline)),
+        Outcome::Failed => {
+            let before = check!(git(&["diff"]), Capture::Stdout, ci_deadline, clock);
+            let list = check!(
+                cargo(&clippy).args([
+                    "--message-format",
+                    "short",
+                    "--fix",
+                    "--allow-dirty",
+                    "--allow-staged"
+                ]),
+                Capture::Both,
+                ci_deadline,
+                clock
+            );
+            print!("{list}");
+            if check!(git(&["diff"]), Capture::Stdout, ci_deadline, clock) != before {
+                println!("ci: clippy fixed what it could by itself; its fixes are to be committed");
+            }
+            println!("ci: clippy found the warnings above");
+            return Ok(false);
+        }
+    }
     suite(clock, test_b, ci_deadline, &[], None)
 }
 

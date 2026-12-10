@@ -55,21 +55,29 @@ session needs.
   killed and fails, locally and on GitHub: the test tasks run through the
   gate's entry and runner, each test its own process (decision 19).
 - What does not fit runs in the gate, `./scripts/ci.sh`, which the review
-  loop runs between agent sessions. The acceptance suite as a whole runs only
-  there: `test:acceptance` without a filter is refused, and no agent waits
-  for it.
+  loop runs between agent sessions. A whole suite runs only there:
+  `test:unit` and `test:acceptance` without a filter are refused, and no
+  agent waits for it (decision 27).
 
 ## Toolchain
 
 - Rust edition 2024, `rust-version = "1.92"`; tools pinned in `mise.toml`.
   Docker and those tools are all a machine needs.
-- `ci` (`./scripts/ci.sh`) is clean: `cargo fmt --check`, clippy with
-  `-D warnings`, the tests. Its own result is the gate, not raw `cargo test`
-  or `cargo clippy`: a change is checked by running the script itself.
-  Its evidence is `./scripts/ci.sh` run on the committed state after the
-  last change, with its exit status and its log kept beside the commit it
-  ran on; a run of raw Cargo, or of the script on a tree with uncommitted
+- `ci` (`./scripts/ci.sh`) is clean: the commit hooks over every file,
+  clippy with `-D warnings`, the tests. On a finding of clippy it applies
+  the fixes clippy makes by itself, for the review loop to commit, and
+  fails with the findings. Its own result is
+  the gate, not raw `cargo test` or `cargo clippy`. Its evidence is the
+  script run on the committed state after the last change, with its exit
+  status and its log beside the commit it ran on; in the review loop that
+  is the loop's own CI step, which no session runs again or asks for in
+  `checks`. A run of raw Cargo, or of the script on a tree with uncommitted
   changes, is no evidence.
+- Formatting is the commit hooks' (`.pre-commit-config.yaml`): `rustfmt`
+  and the file fixers add their fixes to the commit being made. Commit with
+  `git add` and `git commit`, never `git commit -a` or with paths, which
+  keep the fixes out. You run no linter: what clippy finds and cannot fix
+  by itself comes back as a list in the gate's result (decision 27).
 - A warning of a linter is fixed in the code, never silenced: an `allow`
   stays only where no code could satisfy the lint, with its reason
   (decision 14).
