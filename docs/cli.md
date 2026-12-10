@@ -2,8 +2,8 @@
 
 The client commands of the `sandcastle` binary (PRD §6.4): the REST call
 behind each, their output and exit codes, the instance, `login` and the token
-store; and `validate`, which checks a config and the code it points to
-offline.
+store; `create-app`, which creates an instance's GitHub App; and `validate`,
+which checks a config and the code it points to offline.
 
 The client commands talk to an instance only over [REST](rest.md) under `/v1`
 and its OAuth endpoints. Each is the REST call of the same operation, with its
@@ -162,6 +162,41 @@ approval judges reach anew), `stale_config` (pending once, no
   `expires_at` to 0:
   `sed -i 's/"expires_at":[0-9]*/"expires_at":0/' "$SANDCASTLE_TOKEN_DIR"/*.json`
   (sed keeps the file's mode).
+
+## `create-app`
+
+`sandcastle create-app --url <instance URL> --name <name> [--org <login>]
+(--bootstrap <dir> | --data <dir>) [--github-api URL] [--github-web URL]`
+creates the GitHub App of an instance by GitHub's manifest flow
+([what it asks and where the values go](app.md#creating-the-app)). It calls
+no instance, which need not exist yet, and takes no token.
+
+- It prints the address of a page it serves on `127.0.0.1`, on a port the
+  system chooses and at a path of its own, and opens no browser. The person
+  opens it in a browser signed in to GitHub, goes on to GitHub, may change
+  the App's name there, and confirms; GitHub sends the browser back to the
+  command, which takes the App's values and writes them. It prints the App's
+  slug and bot, each file written and the page that installs the App, and
+  no code, key or secret.
+- `--url` is the instance's `public_url`: `https`, or `http` to a loopback
+  address, as are `--github-api` (`https://api.github.com`, the settings'
+  `github.url`) and `--github-web` (`https://github.com`, `github.web`).
+- `--org` makes an organisation the App's owner, else it is the account
+  signed in. The App is private: it is installed on its owner's
+  repositories alone.
+- Refused before GitHub is asked for anything: a file already at the
+  destination, a destination that takes no file, a URL or a login that is
+  none.
+- After that the App may exist and its values be lost, GitHub giving them
+  once, so each failure names its cause, the page where the App is deleted
+  and the way on, which is the command again: no browser back within an
+  hour, GitHub's limit; a return with another `state`, whose code is not
+  exchanged, or without a code; a code GitHub refuses (404, 422: used,
+  expired or unknown); no answer of GitHub within 10 s; an answer without
+  one of the values; a file that appeared meanwhile, which is kept. No file
+  of that run stays.
+
+The command on the stand: [demo/app.md](../demo/app.md#creating-an-app).
 
 ## On the stand
 

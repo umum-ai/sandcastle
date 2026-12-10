@@ -198,6 +198,12 @@ CLI's path written out (demo-approver's login, `<id>` the result block's
 stack-up: once the example's first staging waits for approval (awaiting_approval), demo-approver approves it, <id> its approval.id: <SANDCASTLE_APPROVER_CLI> approve <id>
 ```
 
+`SANDCASTLE_CREATE_APP` is the command that creates another GitHub App of the
+instance on the fake GitHub, beside the stand's own, ready to copy; it is
+walked in [app.md](app.md#creating-an-app). With both stands up it is in the
+file `SANDCASTLE_STACK_ENV` names, as the Google Cloud stand's is in
+`SANDCASTLE_GCP_ENV`'s.
+
 Whether the stand is alive or `serve` is back up is judged without the printed
 token (it expires, and its account may be out of `allow`): a refused token
 never makes `stack-up` tear the stand down. `stack-down` removes the registry,

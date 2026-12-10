@@ -31,8 +31,9 @@ const WAIT: Duration = Duration::from_hours(1);
 /// What `create-app` is given.
 #[derive(Args, Debug)]
 pub struct CreateApp {
-    /// The instance's public URL, its settings' `public_url` (bootstrap/gcp:
-    /// the output `public_url`): https, or http to a loopback address.
+    /// The instance's public URL, its settings' `public_url`: https, or http to
+    /// a loopback address. Of bootstrap/gcp it is known before the apply:
+    /// `https://<prefix>-serve-<project number>.<region>.run.app`.
     #[arg(long)]
     url: String,
     /// The App's name, unique on GitHub, whose page lets it be changed.

@@ -4,7 +4,7 @@ The App authenticating as itself, failed deliveries and their redelivery,
 the newest command winning, replies published by `serve` and `sandcastle
 reconcile`, compare links, a pull request without its branch, `login` on
 GitHub's failure and the MCP skills, walked on the stand ([the
-stand](README.md)).
+stand](README.md)); and [an App created](#creating-an-app) on its fake GitHub.
 
 ## The GitHub App on the stand
 
@@ -289,3 +289,26 @@ done
 #     (PRD §15's order: the cloud account and billing, the bootstrap, the GitHub App, the approvers,
 #     the first config, the first IaC), what it does apart from what only a human can do
 ```
+
+## Creating an App
+
+`SANDCASTLE_CREATE_APP` is the command that creates another GitHub App of this
+instance on the stand's fake GitHub, ready to copy:
+[`sandcastle create-app`](../docs/cli.md#create-app) with the stand's
+addresses, its files going to `created-app` of the stand's directory. On the
+Google Cloud stand it is `SANDCASTLE_GCP_CREATE_APP` ([there](gcp.md#the-fake-github-in-a-browser)).
+
+```sh
+eval "$SANDCASTLE_CREATE_APP"   # prints "Open this URL in a browser, …" and an address, and waits; `eval "$SANDCASTLE_CREATE_APP --org demo"`: an App of that organisation
+# in a browser: the address, "Go on to …", a name (sandcastle-demo is proposed), "Create GitHub App"; the page then says
+#   the creation goes on in the terminal, where the command prints
+#   created the GitHub App sandcastle-demo, its bot sandcastle-demo[bot], the files, the settings' github lines, and where to install it
+ls -l "$SANDCASTLE_DATA_DIR/created-app"          # github-app-id, github-app-key, github-app-client-secret, github-webhook-secret: -rw-------
+head -1 "$SANDCASTLE_DATA_DIR/created-app/github-app-key"   # RSA PRIVATE KEY: as GitHub gives it
+eval "$SANDCASTLE_CREATE_APP"                     # refused: github-app-id is there already: nothing was asked of GitHub
+curl -sS "$SANDCASTLE_GITHUB_URL/settings/apps"   # the Apps created so, each with a button that deletes it
+rm -r "$SANDCASTLE_DATA_DIR/created-app"          # then the command runs again; its App needs another name, or the first one deleted
+```
+
+The stand's own App stays as it is: its sign-in, deliveries and tokens are
+untouched, and the new one is installed nowhere.

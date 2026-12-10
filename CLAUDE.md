@@ -33,7 +33,7 @@ an adopter to the documents written for adopters.
 | `docs/root-applies.md` | a change touches an approver's apply of a plan set, the live revision a pass reads, the apply run, an interrupted apply |
 | `docs/root-drift.md` | a change touches the status of a PR merged by hand, the drift issue, the daily drift plan or its output's read |
 | `docs/root-tests.md` | you add or change an acceptance test of long-lived roots: which helper builds which world, which double to script for which fault, where the scenarios are |
-| `docs/app.md` | a change touches the GitHub App: its credentials, webhook deliveries or replies |
+| `docs/app.md` | a change touches the GitHub App: its creation, its credentials, webhook deliveries or replies |
 | `docs/gcp.md` | a change touches the Google Cloud adapter, its credentials, identities or settings, or `bootstrap/gcp` |
 | `docs/gcp-passes.md` | a change touches who runs the reconciler on Google Cloud: `serve` without a loop, the tick, the passes launched at once by a request or a run's end, the passes of one execution |
 | `docs/gcp-tests.md` | a change touches how the Google Cloud adapter is tested: its doubles of Google's APIs, the contract suite against a real project |
@@ -53,7 +53,7 @@ an adopter to the documents written for adopters.
 | `demo/pulls.md` | you walk `#<PR>` refs or commands by comment on pull requests on the stand |
 | `demo/roots.md` | you walk long-lived roots on the stand: the example's two PRs, a lock between them, an interrupted apply and its unlock, a merge by hand, drift |
 | `demo/basis.md` | you walk a basis given over the CLI, REST or MCP on the stand |
-| `demo/app.md` | you walk the GitHub App on the stand: installation tokens, redelivery, the newest command, replies by `reconcile`, compare links, a PR without its branch, the MCP skills |
+| `demo/app.md` | you walk the GitHub App on the stand: installation tokens, redelivery, the newest command, replies by `reconcile`, compare links, a PR without its branch, the MCP skills, an App created on the fake GitHub |
 | `demo/gcp.md` | you walk the Google Cloud stand: `gcp-up`, `gcp-down`, what they print, the converge identity's attempts, the fake GitHub's credential, a staging from create to destroy |
 | `demo/gcp-roots.md` | you use long-lived roots on the Google Cloud stand: their bucket and repository, the lines the start prints, which access each script holds, the slow apply, the interrupt, drift, what the teardown removes |
 

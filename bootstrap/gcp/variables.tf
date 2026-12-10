@@ -137,7 +137,7 @@ variable "github_app_id" {
 }
 
 variable "github_app_key" {
-  description = "The GitHub App's private key, PKCS#8 PEM."
+  description = "The GitHub App's private key, RSA in PEM: PKCS#1, as GitHub gives it, or PKCS#8."
   type        = string
   sensitive   = true
 }

@@ -31,8 +31,9 @@ pub const GITHUB_WEBHOOK_SECRET: &str = "github-webhook-secret";
 pub const GITHUB_APP_ID: &str = "github-app-id";
 
 /// The file of the GitHub App's private key (RSA, PEM: PKCS#1 as GitHub
-/// gives it, or PKCS#8 as [`app_key`] makes it), which signs its JWTs: Sandcastle authenticates as the App with it, and acts on GitHub
-/// with the installation tokens those JWTs mint.
+/// gives it, or PKCS#8 as [`app_key`] makes it), which signs its JWTs:
+/// Sandcastle authenticates as the App with it, and acts on GitHub with the
+/// installation tokens those JWTs mint.
 pub const GITHUB_APP_KEY: &str = "github-app-key";
 
 /// The file of the optional password on links to full output (none: links

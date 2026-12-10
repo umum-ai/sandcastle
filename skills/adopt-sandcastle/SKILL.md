@@ -228,7 +228,9 @@ new approval.
 - Applying the bootstrap module of the adapter (`bootstrap/gcp`): it deploys the
   Sandcastle instance into their cloud. Sandcastle never manages its own
   infrastructure.
-- Creating the GitHub App (through the manifest flow) and installing it on the
+- Creating the GitHub App (`sandcastle create-app`, GitHub's manifest flow,
+  confirmed in their browser; its output holds no secret, the files it writes
+  do: never read them) and installing it on the
   repositories of `repos`.
 - Choosing the approvers: the accounts of the instance's `SANDCASTLE_APPROVERS`,
   set at install, not in the config.
@@ -247,13 +249,21 @@ back. Each step's answer is the input of the next.
 1. **Cloud account and billing**: ask for the project (name, region) and for
    confirmation that billing is on. You need them for the config's `cloud`.
 2. **Apply the bootstrap**: ask them to apply `bootstrap/gcp` (or the adapter's)
-   with the project (and the ids of the secrets the stacks need, as its
+   with the project, the GitHub App's variables (the file of step 3's
+   `create-app`, run first) (and the ids of the secrets the stacks need, as its
    variable `env_secrets`, those the builds need, as `build_secrets`, the
    shared states the stacks read, as `read_state`, and the long-lived roots'
    states, as `root_states`), to grant its `roots_account` what those roots
    manage, then to give you the instance URL (`public_url`).
-3. **Create and install the GitHub App**: ask them to create it through the
-   manifest flow and install it on every repository in `repos`. Its repository
+3. **Create and install the GitHub App**: ask them to run
+   `sandcastle create-app --url <public_url> --name <name>` (with `--org
+   <login>` when an organisation owns the repositories), which hands GitHub
+   the App's manifest, and to install the App on every repository in `repos`
+   and on the control repository. `--bootstrap <dir>` writes the variables
+   `github_*` of `bootstrap/gcp`, so on `gcp` it runs before step 2's apply,
+   in the directory of that apply; the URL is known by then,
+   `https://<prefix>-serve-<project number>.<region>.run.app`. `--data <dir>`
+   writes the local adapter's secret area. The App's repository
    permissions: `contents: write` (the merge of a PR whose roots are applied),
    `issues: write` (its replies, and the issue that lists the drift of the
    roots, opened, edited and pinned), `pull_requests: read` and

@@ -1,11 +1,11 @@
 # The App
 
 GitHub's side of [commands by comment](github.md) and of a pull request's
-[long-lived roots](roots.md): the App's credentials and the tokens
-Sandcastle acts on GitHub with, the webhook that delivers the commands and
-the pull requests' events to `serve`, the redelivery of the deliveries that
-failed, and the replies Sandcastle publishes on their basis (PRD §6.5,
-§7.5, §14).
+[long-lived roots](roots.md): how the App is created, its credentials and
+the tokens Sandcastle acts on GitHub with, the webhook that delivers the
+commands and the pull requests' events to `serve`, the redelivery of the
+deliveries that failed, and the replies Sandcastle publishes on their basis
+(PRD §6.5, §7.5, §14).
 
 ## The webhook and its signature
 
@@ -40,6 +40,51 @@ later pass. The selection reads the PR from GitHub as the App: `GET
 file's `previous_filename`; GitHub lists at most 3,000 files, so a list
 shorter than `changed_files` is cut) and `GET …/branches/{base}`, the PR
 and its base branch before the files and again after.
+
+## Creating the App
+
+[`sandcastle create-app`](cli.md#create-app) creates the App by GitHub's
+manifest flow: the person's browser posts the App's manifest from the
+command's local page to GitHub (`/settings/apps/new`, an organisation's
+`/organizations/<org>/settings/apps/new`), the person confirms, and GitHub
+sends the browser back to the command with a code, exchanged once within an
+hour (`POST /app-manifests/{code}/conversions`). The manifest is all the
+instance needs of GitHub:
+
+| Field | Value |
+|---|---|
+| `url` (the homepage) | the instance's `public_url` |
+| `hook_attributes.url` | `<public_url>/github/webhook` ([the webhook](#the-webhook-and-its-signature)) |
+| `callback_urls` | `<public_url>/oauth/callback`, where a person's sign-in returns ([authentication](auth.md)) |
+| `redirect_url` | the command's own address, for the code |
+| `default_events` | `issue_comment`, `pull_request` |
+| `default_permissions` | what the tokens ask, each at the highest level asked ([below](#the-apps-credentials)) |
+| `public` | `false` |
+
+GitHub answers with the App's id, slug, client id, client secret, webhook
+secret and private key, shown once. They go, mode 0600 and only where no
+file is, to
+
+- `--bootstrap <dir>`: `github-app.auto.tfvars.json`, every `github_*`
+  variable of `bootstrap/gcp`, which tofu reads by itself in the directory
+  it is applied from. `.gitignore` excludes `*.auto.tfvars.json`. The App
+  comes before the first apply, which takes its values: the instance's URL
+  is known by then (`https://<prefix>-serve-<project
+  number>.<region>.run.app`).
+- `--data <dir>`: the local adapter's secret area, `github-app-id`,
+  `github-app-key`, `github-app-client-secret` and `github-webhook-secret`;
+  the settings' `github` lines (`url`, `web`, `client_id`, `bot`) are
+  printed.
+
+The key is RSA in PEM: PKCS#1, as GitHub gives it, or PKCS#8; both sign the
+App's JWT. What is left to the person is to install the App on the
+repositories of the config and the control repository, at the page the
+command prints.
+
+The fake GitHub keeps the Apps created this way beside the stand's own,
+which alone is installed, signs users in and is delivered events; it knows
+such an App by its JWT (`GET /app`) and refuses a manifest without the
+homepage or the webhook's address (422).
 
 ## The App's credentials
 

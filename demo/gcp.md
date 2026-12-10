@@ -278,7 +278,8 @@ identity, the Store's bucket, the App key's secret; the state bucket
 (`SANDCASTLE_GCP_IMAGES_REPOSITORY`, `<region>-docker.pkg.dev/<project>/<prefix>-images`)
 and the converge job (`SANDCASTLE_GCP_CONVERGE_JOB`), beside the region
 and the prefix (`SANDCASTLE_GCP_REGION`, `SANDCASTLE_GCP_PREFIX`); the
-attempt commands `SANDCASTLE_GCP_ATTEMPT_*` (in `gcp.env` alone, not in
+attempt commands `SANDCASTLE_GCP_ATTEMPT_*` and `SANDCASTLE_GCP_CREATE_APP`,
+the command that [creates an App](#the-fake-github-in-a-browser) (in `gcp.env` alone, not in
 `stack-up`'s block); the spend: `SANDCASTLE_GCP_SPEND` (dollars, two
 decimals), `_SPEND_ESTIMATED` (the part of it that is an estimate),
 `_SPEND_SOURCE` (`billing`, `billing+estimate` or `estimate`) and
@@ -328,6 +329,19 @@ leaves the browser a cookie and goes on to the page without the credential;
 from then on that browser opens every page and sends every form, the sign-in
 of `sandcastle login` and an App's creation page included. Without the
 cookie or the credential a page answers 403 and no browser prompts.
+
+`SANDCASTLE_GCP_CREATE_APP` creates another GitHub App of this instance on
+that fake GitHub, as [on the local stand](app.md#creating-an-app), its values
+going to `github-app.auto.tfvars.json` in `created-app` of the stand's
+directory. Open a page link in the browser first: the command's page is
+another site, and GitHub's creation page opens to the form it posts only
+with the cookie.
+
+```sh
+set -a; . ./gcp.env; set +a
+eval "$SANDCASTLE_GCP_CREATE_APP"   # open SANDCASTLE_GCP_GITHUB_PAGE in a browser, then the address it prints in the same one
+jq keys ~/.local/state/sandcastle/gcp/*/"$SANDCASTLE_GCP_EPIC_ID"/created-app/github-app.auto.tfvars.json   # every github_* variable of bootstrap/gcp
+```
 
 ## The walk
 
