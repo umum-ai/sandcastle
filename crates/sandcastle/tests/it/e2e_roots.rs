@@ -32,14 +32,21 @@ use restore::{BRANCH, Example, REPO, Sandcastle, States, open, open_pull, push};
 const NETWORK: &str = "roots/network/main.tf";
 const APP: &str = "roots/app/main.tf";
 
-/// The fake GitHub serving the example as a stand writes it.
-async fn served(dir: &Path) -> GitHub {
+/// The fake GitHub serving the example as a stand writes it: `linked`, each
+/// file a link to one beside the repositories, as the Google Cloud stand's
+/// image links them to mounted secrets.
+async fn served(dir: &Path, linked: bool) -> GitHub {
     let repo = dir.join(REPO);
     for (branch, change) in [("main", ""), (BRANCH, ", changed")] {
         for file in [NETWORK, APP] {
+            let secret = dir.with_file_name(format!("{branch}-{}", file.replace('/', "-")));
             let file = repo.join(branch).join(file);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(&file, format!("a root{change}\n")).unwrap();
+            let written = if linked { &secret } else { &file };
+            std::fs::write(written, format!("a root{change}\n")).unwrap();
+            if linked {
+                std::os::unix::fs::symlink(&secret, &file).unwrap();
+            }
         }
     }
     std::fs::write(repo.join(BRANCH).join(".base"), "main\n").unwrap();
@@ -134,8 +141,14 @@ async fn pull(github: &GitHub, number: u64) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_roots_put_back_what_a_merge_changed() {
+    for linked in [false, true] {
+        puts_back_a_merge(linked).await;
+    }
+}
+
+async fn puts_back_a_merge(linked: bool) {
     let dir = tempfile::tempdir().unwrap();
-    let github = served(&dir.path().join("repos")).await;
+    let github = served(&dir.path().join("repos"), linked).await;
     let states = dir.path().join("states");
     std::fs::create_dir(&states).unwrap();
     std::fs::write(states.join("network.tfstate"), "applied before").unwrap();
@@ -178,7 +191,8 @@ async fn e2e_roots_put_back_what_a_merge_changed() {
     // a later run goes the same way on the same stand
     example.begin().await.unwrap();
     assert_eq!(changed(&github).await, next);
-    assert_eq!(pull(&github, next).await["mergeable"], true);
+    let again = pull(&github, next).await;
+    assert_eq!(again["mergeable"], true, "linked: {linked}");
     example.put_back().await.unwrap();
 
     // a slow apply someone armed is not the test's to take
@@ -191,7 +205,7 @@ async fn e2e_roots_put_back_what_a_merge_changed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_roots_put_back_what_a_failed_or_killed_run_changed() {
     let dir = tempfile::tempdir().unwrap();
-    let github = served(&dir.path().join("repos")).await;
+    let github = served(&dir.path().join("repos"), false).await;
     let google = Arc::new(Google::default());
     google.accept("ya29.e2e");
     google.bucket("states");

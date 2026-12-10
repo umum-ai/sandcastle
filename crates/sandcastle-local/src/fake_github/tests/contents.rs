@@ -319,6 +319,26 @@ async fn a_files_exec_bit_is_kept_in_its_commits_sha_and_its_tarball() {
     assert_eq!(files["Dockerfile"].0, 0o644);
 }
 
+/// A link's own mode (0777 on Linux) is none of the file's.
+#[tokio::test]
+async fn a_linked_file_has_the_mode_of_the_file_it_leads_to() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("repos/o/r/main");
+    std::fs::create_dir_all(&main).unwrap();
+    for (name, mode) in [("run.sh", 0o755), ("data.txt", 0o444)] {
+        let file = dir.path().join(name);
+        std::fs::write(&file, "x\n").unwrap();
+        std::fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+        symlink(&file, main.join(name)).unwrap();
+    }
+    let repos = Repos::load(&dir.path().join("repos")).unwrap();
+    let head = repos.resolve("o/r", "main").unwrap();
+    let files = tarball(router(repos), "o/r", &head).await;
+    assert_eq!(files["run.sh"].0, 0o755);
+    assert_eq!(files["data.txt"].0, 0o644);
+}
+
 #[tokio::test]
 async fn a_slow_build_ref_of_any_suffix_is_served_on_request_with_its_own_greeting_and_sha() {
     // One running fake, never reloaded.

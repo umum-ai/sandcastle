@@ -418,7 +418,8 @@ fn read_tree(dir: &Path, prefix: &str, files: &mut BTreeMap<String, File>) -> an
         } else {
             let exec = {
                 use std::os::unix::fs::PermissionsExt;
-                entry.metadata()?.permissions().mode() & 0o111 != 0
+                // through a link, to the file: a link's own mode is 0777
+                fs::metadata(entry.path())?.permissions().mode() & 0o111 != 0
             };
             let contents = fs::read(entry.path())?;
             files.insert(path, File { contents, exec });
