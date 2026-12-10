@@ -18,8 +18,13 @@ jobs:
           cache-directories: ~/.cache/prek
           key: ${{ hashFiles('.pre-commit-config.yaml') }}
       - name: ci
-        # scripts/ci.sh and the xtask enforce the budgets; this only guards against a hung runner.
-        timeout-minutes: 15
+        # scripts/ci.sh and the xtask enforce the budgets: a whole run has GitHub's here, 15 minutes,
+        # its runner being weaker than the local machine, whose 300 seconds are the default
+        # (decision 28); one test has the same 20 seconds in both places. The longer guard is only
+        # against a hung runner: the budget ends a run first, and the run says so.
+        env:
+          CI_BUDGET_SECONDS: 900
+        timeout-minutes: 20
         run: ./scripts/ci.sh
       # A run stopped before its tests were built keeps a cache without their dependencies, and no
       # later run replaces it: the key is the same.

@@ -297,7 +297,11 @@ takes the workspace's lints and that no file the repository tracks is over
 500 lines (but `Cargo.lock` and `docs/PRD.md`), then runs the commit hooks of
 `.pre-commit-config.yaml` over every file, clippy with warnings denied (on a
 finding, clippy's own fixes too, for the review loop to commit, and the whole
-list) and the tests, within the budget of time; the GitHub workflow runs the same.
+list) and the tests, within the budget of time; the GitHub workflow runs the same
+on a budget of its own. A whole run takes at most `CI_BUDGET_SECONDS`: 300, the
+default, is the local machine's, and GitHub's, 900, is set in
+`.github/workflows/ci.yml`, whose guard against a hung runner is longer. One
+test takes at most 20 seconds (`TEST_BUDGET_SECONDS`) in both places (decision 28).
 The test tasks of `mise.toml` run through the same script, runner and budgets
 (`./scripts/ci.sh test unit|acceptance <filter>`): only the tests cargo's
 selection of the task holds whose name holds the filter, without the checks

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The `ci` of t3.json and of the GitHub workflow. The run budget (CI_BUDGET_SECONDS, default 300)
-# counts from here. Nothing compiled can watch its own build, so this script builds the xtask under
+# The `ci` of t3.json and of the GitHub workflow. The run budget (CI_BUDGET_SECONDS: the
+# default, 300, is the local machine's; GitHub's, 900, is set by its workflow) counts from here. Nothing compiled can watch its own build, so this script builds the xtask under
 # a watchdog that kills the build's process group at the deadline; the xtask then runs the checks
 # under both budgets, counting from the same start (SANDCASTLE_CI_START). The last line of a run
 # names the commit it ran on and its exit status: the xtask's, or this script's when it stops first.

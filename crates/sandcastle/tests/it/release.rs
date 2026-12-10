@@ -184,6 +184,32 @@ fn the_rehearsal_builds_the_stands_image_on_the_released_one() {
     );
 }
 
+/// GitHub's budget of a whole run of the gate is its workflow's own (decision 28); the limit of one
+/// test is the local machine's, so the workflow sets none.
+#[test]
+fn githubs_ci_has_its_own_budget_and_a_longer_guard() {
+    let ci = workflow("ci");
+    let gates: Vec<_> = steps(&ci, "ci")
+        .iter()
+        .filter(|step| step["run"] == "./scripts/ci.sh")
+        .collect();
+    let [gate] = gates[..] else {
+        panic!("{gates:?}")
+    };
+    assert_eq!(gate["env"]["CI_BUDGET_SECONDS"], 900);
+    assert!(gate["timeout-minutes"].as_u64().unwrap() * 60 > 900);
+    assert!(!read(".github/workflows/ci.yml").contains("TEST_BUDGET_SECONDS"));
+    // the defaults, the local machine's
+    assert!(read("scripts/ci.sh").contains("${CI_BUDGET_SECONDS:-300}"));
+    let xtask = read("xtask/src/main.rs");
+    for default in [
+        r#"var("CI_BUDGET_SECONDS").as_deref(), 300"#,
+        r#"var("TEST_BUDGET_SECONDS").as_deref(), 20"#,
+    ] {
+        assert!(xtask.contains(default), "{default}");
+    }
+}
+
 #[test]
 fn the_archive_holds_what_an_adopter_needs() {
     let files = xtask::archive::files(Path::new(ROOT)).unwrap();

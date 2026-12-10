@@ -902,10 +902,12 @@ content is not fetched), and the stack contract (§9.1).
   - The GCP adapter's contract tests cost money: they run only on the owner's
     request, with `SANDCASTLE_GCP_TEST_PROJECT` set, never in `ci`.
 - Time is a budget: one test takes at most 20 seconds and the whole `ci` at
-  most 5 minutes. They are the environment variables `TEST_BUDGET_SECONDS` and
-  `CI_BUDGET_SECONDS` (`[env]` of `mise.toml`, set only to depart from those
-  defaults), read by the test runner, by `ci` and by the job on GitHub. A test
-  or a run that reaches its budget fails.
+  most 5 minutes on the local machine and 15 on GitHub, whose runner is
+  weaker. They are the environment variables `TEST_BUDGET_SECONDS` and
+  `CI_BUDGET_SECONDS`, read by the test runner and by `ci`. Their defaults are
+  the local machine's (`[env]` of `mise.toml` is set only to depart from
+  them); the workflow on GitHub sets its own budget of a run and leaves a
+  test's. A test or a run that reaches its budget fails.
 - Nothing is released before the first `v*` tag. Until then no data, journal
   format or binary of an earlier state of the build is a contract, and no code
   or test keeps compatibility with one: "the journal schema only grows" (§10)

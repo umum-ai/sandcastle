@@ -13,8 +13,9 @@ hadolint = "2.15.1"
 
 # The tests while you work, with a filter: `mise run test:unit -- <filter>`. They run through the
 # gate's entry and its budgets: each test killed and failed at TEST_BUDGET_SECONDS (default 20), the whole
-# task, its build included, stopped at CI_BUDGET_SECONDS (default 300). A whole suite runs only in the
-# gate, `./scripts/ci.sh`, so both tasks refuse to run without a filter.
+# task, its build included, stopped at CI_BUDGET_SECONDS (default 300, the local machine's; GitHub's
+# own, 900, is set in .github/workflows/ci.yml). A whole suite runs only in the gate,
+# `./scripts/ci.sh`, so both tasks refuse to run without a filter.
 # They build what the gate builds, so the build in target/ is reused; any other
 # selection (`-p`, features, a profile) is a second copy that nothing removes.
 [tasks."test:unit"]
