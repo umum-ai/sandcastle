@@ -118,7 +118,8 @@ product. Each is in force until what ends it, and its line goes then.
 The process:
 
 - Only `root`. The gate is `./scripts/ci.sh` (1,529 tests, budget 300 s); GitHub's `ci` runs the same on a budget of 900 s and is no gate ([rules](system/rules.md)).
-- Clippy's automatic fixes show only in the gate: 59 paid a second cold run on GitHub and a second rehearsal for them.
+- Clippy's automatic fixes show only in the gate, as a new commit: a release is rehearsed after a green gate, never before it (59 paid a second cold run on GitHub and a second rehearsal).
+- GitHub's `ci` was red once on 59's last commit (run 48575914783) and green on the same commit elsewhere: a test of overlapping passes counts the merge commits made, where the product promises one that counts. Repaired in 60.
 - Sessions ran out of context on 54 and 56–58: one item of the plan a round, split by subject. 57's `ci` stopped twice at lint before any test ran. A `stack-up` that fails (not exit 75) goes to a short loop of the root first: a gate test running the script as the stand does, then the fix.
 - A milestone's epic may stop short of its task (53, 54): a task lists the whole of what it asks, so that what is left out is named.
 - A milestone that changes what every create goes through makes every test and stand walk that creates a staging meet it: plan that churn.
@@ -128,7 +129,7 @@ The process:
 The stands:
 
 - `fixmate-r0` (decisions 4 and 18): nothing of the stand left after 58, and 59's start changed nothing there; spend $3.69 of the $10 on 2026-12-10, an estimate that may undercount (the billing export is unreadable to the account). The $10 is read as the program's whole spend there. The bucket `fixmate-r0-tfstate` is the owner's, never touched. A stand is never left running between milestones. A stand of 57's image or older goes by `gcp-down` before a new one (the fake GitHub's stored format changed).
-- A stand's image needs a GitHub credential that pushes `stand/**`, or the image published; without it the stand stops for the owner (decision 24), as 59's did: the push over HTTPS found no login. The host is `aarch64`, Cloud Run runs `amd64`.
+- A stand's image needs a GitHub credential that pushes `stand/**`, or the image published; without it the stand stops for the owner (decision 24), as 59's did. On this host git's login for GitHub is `GITHUB_TOKEN` in the environment of what starts the stand; with it the push is accepted (tried without pushing, 2026-12-10, after the owner's restart of the server). The host is `aarch64`, Cloud Run runs `amd64`.
 - On a fresh stand the first staging waits for the approval of its stack and module code; QA approves with the approver's login the start prints. Published ports are reached as `host.docker.internal`.
 - The local stand's fake GitHub keeps its PRs, pushes, tokens and delivery log in memory; the Google Cloud one in its bucket. It invents what GitHub does not document: the error types of a refused `updateRefs`, PRs sharing a head branch.
 - The only HTTPS to a real service on the local stand is the IaC binary's download; GitHub's own API stays unexercised: no real App in this program ([the owner's direction](#owners-directions)).
@@ -140,19 +141,21 @@ The product's known limits (those an operator meets are in [Operations](guide/op
 - A root keeps its state where its own code declares it.
 - Removal leaves Store tombstones, sweep records of hand-moved tags and empty registry repositories; a reclamation stops the local registry for seconds. `launches/` records are never removed.
 - `validate` checks nothing that needs the network. Import on the local adapter covers `docker_container` only.
-- Unproven against Google: the Scheduler's retries, Cloud Run's answers to a stale `etag` and a cancelled execution, whether an execution inherits its job's tag, whether a deleted tag key's name is free at once. The three contract tests written in 59 answer all but the first once they run ([the points](gcp-tests.md#the-contract-tests)).
+- Unproven against Google: the Scheduler's retries, Cloud Run's answers to a stale `etag` and a cancelled execution, whether an execution inherits its job's tag, whether a deleted tag key's name is free at once. The three contract tests written in 59 answer all but the first once they run, in 60 ([the points](gcp-tests.md#the-contract-tests)).
 - `v0.1.0`'s recorded data, its assets and its image never change: a fault found after it is repaired in a next version. Its archived install guide has wrong checksum instructions, repaired in 0.1.1, which is not released; the links of 0.1.1's skill open only once it is.
 - The commit tagged `v0.1.0` is in this branch's history: the branch goes into `main` by a merge commit, never a rebase or a squash.
-- Not checked: Cloud Run's start with and without the link password's mount, 0.1.1's macOS build, the checksum command on macOS. A browser's download of the unsigned macOS binary may be blocked.
+- Not checked: Cloud Run's start with and without the link password's mount (60's end-to-end set shows both), 0.1.1's macOS build, the checksum command on macOS. A browser's download of the unsigned macOS binary may be blocked.
 
 ## Ahead
 
-The owner stopped the program on 2026-12-10, after 59; nothing is being built. Once they start it again, one milestone is left, and one more only if the end-to-end set shows a fault of the product.
+The owner stopped the program on 2026-12-10, after 59, and started it again the same day. Forecast then: two milestones, and one more only if the end-to-end set shows faults too many for 60 itself.
 
-60. The owner's end-to-end set ([the directions](#owners-directions), [the tests](e2e.md)) run on a stand, which first needs the GitHub credential above; the faults it shows repaired. `v0.1.0` is out, so they go out as 0.1.1.
+60. The owner's end-to-end set ([the directions](#owners-directions), [the tests](e2e.md)), all twelve, run for the first time on a stand, the faults it shows repaired; before it the gate's one test that hung on timing, and a stand's image that a change of tests alone builds anew.
+61. The release `v0.1.1` (decision 26): the install guide repaired since `v0.1.0`, the skill's links that open only with it, and what 60 repaired.
 
 Open, asked and unanswered; the assumption stands until the owner says otherwise:
 
+- 61: whether `v0.1.1` is released within this program (asked with 60; assumed yes, since the guide in 0.1.0's archive has wrong checksum instructions).
 - Whether REST, the CLI, the config's keys and the variables of `bootstrap/gcp` are a contract from one release to the next (asked with 59; assumed not: the next release reads the last one's records and destroys its stagings, no more).
 - Whether a changed or removed link password on Google Cloud has to reach the service by `tofu apply` alone (asked with 59; assumed not: the guide gives the operator's steps).
 - Whether the deployer may go on reading a roots execution's GitHub read token (asked with 57; assumed yes, as it reads converge's).
