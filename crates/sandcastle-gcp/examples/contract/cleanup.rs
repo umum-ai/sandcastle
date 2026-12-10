@@ -10,8 +10,7 @@
 use std::time::Duration;
 
 use anyhow::bail;
-use reqwest::Method;
-use serde_json::Value;
+use reqwest::{Method, StatusCode};
 
 use super::{
     api::{Api, Bases, escape},
@@ -47,19 +46,32 @@ async fn names(api: &Api, url: &str, field: &str, prefix: &str) -> anyhow::Resul
         .collect())
 }
 
+/// Whether `url` still answers a get. Resource Manager refuses what is not
+/// there with 403, not 404 ("or it may not exist").
+async fn there(api: &Api, url: &str) -> anyhow::Result<bool> {
+    let (status, answer) = api.send(Method::GET, url, None).await?;
+    match status {
+        StatusCode::NOT_FOUND | StatusCode::FORBIDDEN => Ok(false),
+        s if s.is_success() => Ok(true),
+        s => bail!("GET {url}: {s}: {answer}"),
+    }
+}
+
 /// The project's tag keys (`tagKeys/<id>`) whose short name is under the
-/// prefix.
+/// prefix, each read by itself: the list names a deleted one for a while.
 async fn keys(scope: &Scope<'_>) -> anyhow::Result<Vec<String>> {
-    let url = format!(
-        "{}/v3/tagKeys?parent=projects/{}",
-        scope.bases.resources,
-        escape(scope.project)
-    );
-    let keys = scope.api.list(&url, "tagKeys").await?;
-    let under = |k: &&Value| (k["shortName"].as_str()).is_some_and(|n| n.starts_with(scope.prefix));
-    Ok((keys.iter().filter(under))
-        .filter_map(|k| k["name"].as_str().map(String::from))
-        .collect())
+    let base = format!("{}/v3", scope.bases.resources);
+    let url = format!("{base}/tagKeys?parent=projects/{}", escape(scope.project));
+    let mut keys = Vec::new();
+    for key in scope.api.list(&url, "tagKeys").await? {
+        let under = (key["shortName"].as_str()).is_some_and(|n| n.starts_with(scope.prefix));
+        if let Some(name) = key["name"].as_str().filter(|_| under)
+            && there(scope.api, &format!("{base}/{name}")).await?
+        {
+            keys.push(name.to_owned());
+        }
+    }
+    Ok(keys)
 }
 
 /// Removes the tag key `key` with its values and what they are bound to in
@@ -86,7 +98,7 @@ async fn gone(scope: &Scope<'_>, base: &str, version: &str, name: &str) -> anyho
     let mut refused = String::new();
     for _ in 0..24 {
         let (status, answer) = scope.api.send(Method::DELETE, &url, None).await?;
-        if status == reqwest::StatusCode::NOT_FOUND {
+        if status == StatusCode::NOT_FOUND {
             return Ok(());
         }
         if status.is_success() {
@@ -96,6 +108,9 @@ async fn gone(scope: &Scope<'_>, base: &str, version: &str, name: &str) -> anyho
             }
         } else {
             refused = format!("{status}: {answer}");
+            if !there(scope.api, &url).await? {
+                return Ok(());
+            }
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
@@ -113,7 +128,8 @@ pub async fn sweep(scope: &Scope<'_>) -> anyhow::Result<Vec<String>> {
         prefix,
     } = scope;
     let parent = format!("projects/{project}/locations/{region}");
-    let mut removed = Vec::new();
+    // first: what a removal that breaks leaves behind holds no rights
+    let mut removed = grants::revoke(scope).await?;
 
     for (kind, kinds) in RUN {
         let url = format!("{}/v2/{parent}/{kinds}", bases.run);
@@ -129,7 +145,6 @@ pub async fn sweep(scope: &Scope<'_>) -> anyhow::Result<Vec<String>> {
         untag(scope, &key).await?;
         removed.push(format!("tag key {key}"));
     }
-    removed.extend(grants::revoke(scope).await?);
 
     let url = format!("{}/v1/{parent}/repositories", bases.artifacts);
     for name in api

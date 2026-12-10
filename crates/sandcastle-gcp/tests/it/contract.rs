@@ -18,6 +18,7 @@ use std::{
 use axum::{
     Json, Router,
     extract::{Path, State},
+    http::{Method, StatusCode},
     routing::{delete, get},
 };
 use sandcastle_core::clock::ManualClock;
@@ -28,6 +29,10 @@ use api::{Api, Bases};
 use cleanup::Scope;
 
 const PARENT: &str = "projects/p/locations/europe-west1";
+
+/// A tag key deleted before, which the list still names: its get and its
+/// delete are refused.
+const DELETED: &str = "tagKeys/4";
 
 /// Resource Manager and IAM as the sweep meets them.
 struct Project {
@@ -51,14 +56,21 @@ async fn serve(project: Shared) -> String {
             .collect();
         Json(json!({kind: of_kind}))
     }
-    async fn remove(
+    async fn tag(
         State(project): State<Shared>,
+        method: Method,
         Path((kind, id)): Path<(String, String)>,
-    ) -> Json<Value> {
-        let name = format!("{kind}/{id} ");
-        let tags = &mut project.lock().unwrap().tags;
-        tags.retain(|t| !t.starts_with(&name));
-        Json(json!({"done": true}))
+    ) -> (StatusCode, Json<Value>) {
+        let name = format!("{kind}/{id}");
+        if name == DELETED {
+            let error = json!({"code": 403, "status": "PERMISSION_DENIED"});
+            return (StatusCode::FORBIDDEN, Json(json!({"error": error})));
+        }
+        if method == Method::DELETE {
+            let tags = &mut project.lock().unwrap().tags;
+            tags.retain(|t| !t.starts_with(&format!("{name} ")));
+        }
+        (StatusCode::OK, Json(json!({"name": name, "done": true})))
     }
     async fn policy(
         State(project): State<Shared>,
@@ -89,7 +101,7 @@ async fn serve(project: Shared) -> String {
     }
     let app = Router::new()
         .route("/v3/{kind}", get(list))
-        .route("/v3/{kind}/{id}", delete(remove).post(policy))
+        .route("/v3/{kind}/{id}", get(tag).delete(tag).post(policy))
         .route("/v1/projects/p/serviceAccounts", get(accounts))
         .route("/v1/projects/p/serviceAccounts/{email}", delete(dismiss))
         .with_state(project);
@@ -121,6 +133,7 @@ async fn the_sweep_removes_what_carries_the_prefix_and_nothing_else() {
             "tagKeys/1 sc-contract-tag",
             "tagValues/2 own",
             "tagKeys/3 sandcastle-instance",
+            "tagKeys/4 sc-contract-tag",
         ],
         accounts: vec!["sc-contract-1@p", "sandcastle-deployer@p"],
         policy: json!({"version": 3, "etag": "read", "bindings": [
@@ -170,11 +183,11 @@ async fn the_sweep_removes_what_carries_the_prefix_and_nothing_else() {
     assert_eq!(
         removed,
         [
+            "grants in p".to_owned(),
+            "service account projects/p/serviceAccounts/sc-contract-1@p".to_owned(),
             format!("job {PARENT}/jobs/sc-contract-job"),
             format!("service {PARENT}/services/sc-contract-service"),
             "tag key tagKeys/1".to_owned(),
-            "grants in p".to_owned(),
-            "service account projects/p/serviceAccounts/sc-contract-1@p".to_owned(),
             format!("repository {PARENT}/repositories/sc-contract-images"),
             "bucket sc-contract-p".to_owned(),
         ]
@@ -188,7 +201,8 @@ async fn the_sweep_removes_what_carries_the_prefix_and_nothing_else() {
 
     {
         let project = project.lock().unwrap();
-        assert_eq!(project.tags, ["tagKeys/3 sandcastle-instance"]);
+        let left = ["tagKeys/3 sandcastle-instance", "tagKeys/4 sc-contract-tag"];
+        assert_eq!(project.tags, left);
         assert_eq!(project.accounts, ["sandcastle-deployer@p"]);
         let owner = json!({"role": "roles/owner", "members": ["user:someone@p"]});
         assert_eq!(project.policy["bindings"], json!([kept, owner]));
