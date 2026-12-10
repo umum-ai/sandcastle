@@ -6,8 +6,9 @@ needs, not everything.
 
 ## The documents
 
-Each document has its row here, and no other file lists them: a new document
-gets its row in the change that brings it.
+Each document has its row here, and no other file lists them all: a new
+document gets its row in the change that brings it. The README alone leads
+an adopter to the documents written for adopters.
 
 | Document | Read it when |
 |---|---|

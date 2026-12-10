@@ -124,8 +124,8 @@ stagings.
   resumes, restarts, expires, sweeps, removes and reclaims
   ([architecture](../architecture.md#the-reconciler)).
 - **recorded data** (of a version): what that version writes into the Store
-  and its bundles, kept in the repository so that the gate shows the current
-  code reads it ([rules](rules.md#no-compatibility-before-a-release)).
+  and its bundles, kept in the repository
+  ([rules](rules.md#no-compatibility-before-a-release)).
 - **refresh token**: a rotating token of the browser flow, 30 days, kept in
   the Store as a hash ([auth](../auth.md#refresh-tokens)).
 - **registry gate**: the docker-held object that excludes a collection of the

@@ -100,8 +100,7 @@ session needs.
 - Nothing is released before the first `v*` tag: no data, record format,
   interface or binary of an earlier state of the build is a contract. Change
   them freely; write no migration or compatibility code for them.
-- What a version writes into the Store and its bundles is kept in the
-  repository as that version's recorded data, which the gate reads with the
-  current code. Until the version's tag is pushed its recording follows the
-  code: the change that alters a record makes it again. Once released it is
-  never rewritten, and the next release reads it (PRD §16, scenario 6).
+- What a version writes into the Store and its bundles is kept as that
+  version's recorded data. Until its release the recording follows the code;
+  once released it is never rewritten, and the next release reads it (PRD
+  §16, scenario 6).
