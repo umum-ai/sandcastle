@@ -118,7 +118,7 @@ agent_login() {
 # Logs the approver's CLI (approver-cli) in by exchanging the approver's
 # GitHub token, given on its standard input, and says whom it logged in.
 approver_login() {
-  printf %s "$GITHUB_TOKEN_APPROVER" | "$(script_path approver-cli)" login --github-token "$@" || return
+  printf %s "$GITHUB_TOKEN_APPROVER" | "$SCRIPTS_DIR/approver-cli" login --github-token "$@" || return
   echo "approver-login: logged in as $APPROVER"
 }
 

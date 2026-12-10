@@ -311,9 +311,10 @@
 //! comments and deliveries, the PRs created, the issues opened and pinned,
 //! the issues' and PRs' states, the commit statuses, the commits pushed,
 //! merged and created, the branches moved, the moved default branches, the
-//! slow apply armed and the resources that asked of it, the user and installation tokens with their requests and revocations, the
-//! armed revocation, the switches, the App's delivery log) is one record of
-//! a Store, and each change a transaction on it (`persist`).
+//! slow apply armed and the resources that asked of it, the user and
+//! installation tokens with their requests and revocations, the armed
+//! revocation, the switches, the App's delivery log) is one record of a
+//! Store, and each change a transaction on it (`persist`).
 //!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
 //!
