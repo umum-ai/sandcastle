@@ -26,13 +26,13 @@ async fn gcp_roots_tick_goes_on_after_each_lost_pass_and_overlaps_once() {
         [] as [sandcastle_gcp::double::run::Ran; 0]
     );
     roots.lose_the_next_pass();
-    roots.two_ticks().await;
+    roots.two_ticks(Some("plan")).await;
     assert_eq!(roots.executions("root-run").len(), 1);
     assert_eq!(
         roots.record(n).approved.unwrap().sets,
         [] as [sandcastle_core::roots::PlanSet; 0]
     );
-    roots.two_ticks().await;
+    roots.two_ticks(None).await;
     let set = roots.set(n);
     roots.lose_the_next_pass();
     roots.apply(&set).await;
@@ -42,10 +42,10 @@ async fn gcp_roots_tick_goes_on_after_each_lost_pass_and_overlaps_once() {
         [] as [sandcastle_gcp::double::run::Ran; 0]
     );
     roots.lose_the_next_pass();
-    roots.two_ticks().await;
+    roots.two_ticks(Some("apply")).await;
     assert_eq!(roots.executions("root-apply").len(), 1);
     assert!(!roots.record(n).approved.unwrap().merged);
-    roots.two_ticks().await;
+    roots.two_ticks(None).await;
     assert!(roots.record(n).approved.unwrap().merged);
     assert_eq!(roots.passes().len(), passes, "every launch was lost");
     assert_eq!(roots.executions("root-run").len(), 1);

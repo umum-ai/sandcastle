@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     ApplyState, RootPr, Unmerged,
-    admission::{admission_of, interrupted},
+    admission::{admission_of, stopped},
     apply::apply_read,
     lock::{RootLocks, locks_read},
     put, read,
@@ -109,7 +109,7 @@ fn late(store: &dyn Store, pr: &RootPr, locks: &RootLocks) -> Result<Vec<Unmerge
 impl Ops {
     /// Shows on `basis`'s record what an apply voided by a push or a moved
     /// base recorded since the PR's selection was taken: a root it applied
-    /// reads `applied_unmerged`. A root it applied or left interrupted that
+    /// reads `applied_unmerged`. A root it applied, failed or left interrupted that
     /// the selection left out is selected again with the PR's own.
     pub(super) async fn late_outcomes(&self, basis: &Basis) -> Result<Vec<String>, OpError> {
         let Some((generation, mut pr)) = read(&*self.store, basis)? else {
@@ -117,7 +117,7 @@ impl Ops {
         };
         let (_, locks) = locks_read(&*self.store, &basis.repo)?;
         let late = late(&*self.store, &pr, &locks)?;
-        let held = interrupted(&*self.store, &pr.basis, &locks)?;
+        let held = stopped(&*self.store, &pr.basis, &locks)?;
         let Some(config) = self.current()? else {
             return Ok(Vec::new());
         };

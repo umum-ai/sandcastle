@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use crate::{ops::OpError, providers::PULL_FILES_LIMIT, replies::yaml};
 
 use super::{
-    RootApproval, RootPr,
+    ApplyState, RootApproval, RootPr,
     lock::{RootLocks, waits},
 };
 
@@ -75,7 +75,7 @@ fn render(pr: &RootPr, repo: &str, locks: &RootLocks, cap: usize) -> String {
         }
         sets::unmerged(&mut text, pr);
         let waits = waits(pr, locks);
-        approval_text(&mut text, pr, cap, &waits);
+        approval_text(&mut text, pr, cap, &waits, locks);
         holds::text(&mut text, pr, locks, &waits);
     }
     if !pr.void.is_empty() {
@@ -104,7 +104,7 @@ fn render(pr: &RootPr, repo: &str, locks: &RootLocks, cap: usize) -> String {
 /// The part of the reply that says where the PR's approval id stands:
 /// waiting for an approver; approved, its merge commit to be made; made,
 /// the roots waiting for their plan; or the PR unmergeable.
-fn approval_text(text: &mut String, pr: &RootPr, cap: usize, waits: &Waits) {
+fn approval_text(text: &mut String, pr: &RootPr, cap: usize, waits: &Waits, locks: &RootLocks) {
     let Some(id) = &pr.approval else { return };
     let base = format!("`{}` at `{}`", pr.base, pr.base_sha);
     let _ = match &pr.approved {
@@ -137,7 +137,7 @@ fn approval_text(text: &mut String, pr: &RootPr, cap: usize, waits: &Waits) {
                      commit is made.",
                     a.by, pr.head
                 );
-                planned(text, pr, a, cap, waits)
+                planned(text, pr, a, cap, waits, locks)
             }
             Some(merge) => {
                 // once the advance is recorded, the merged sentence of the sets says where the base is
@@ -152,7 +152,7 @@ fn approval_text(text: &mut String, pr: &RootPr, cap: usize, waits: &Waits) {
                      {base}{moved}.",
                     a.by, pr.head
                 );
-                planned(text, pr, a, cap, waits)
+                planned(text, pr, a, cap, waits, locks)
             }
         },
     };
@@ -166,6 +166,7 @@ fn planned(
     a: &RootApproval,
     cap: usize,
     waits: &Waits,
+    locks: &RootLocks,
 ) -> std::fmt::Result {
     if a.sets.is_empty() && pr.roots.iter().all(|r| waits.contains_key(r)) {
         // what they wait for follows
@@ -176,8 +177,16 @@ fn planned(
             "\nThe roots wait for their plan: a root run plans them on the merge commit."
         )
     } else {
-        sets::text(text, pr, a, cap, waits);
+        sets::text(text, pr, a, cap, waits, locks);
         Ok(())
+    }
+}
+
+/// How an apply that ended without applying its root reads.
+pub(super) const fn stopped(state: ApplyState) -> &'static str {
+    match state {
+        ApplyState::Failed => "failed",
+        _ => "interrupted",
     }
 }
 

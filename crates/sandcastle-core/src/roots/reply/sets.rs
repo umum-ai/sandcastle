@@ -5,7 +5,9 @@
 use std::fmt::Write as _;
 
 use super::{fence, shorten};
-use crate::roots::{ApplyState, PlanSet, RootApproval, RootPr, Unmerged, run::waiting};
+use crate::roots::{
+    ApplyState, PlanSet, RootApproval, RootPr, Unmerged, lock::RootLocks, run::waiting,
+};
 
 /// How many excerpts the sets of `pr` show: the budget is shared by them.
 pub(super) fn excerpts(pr: &RootPr) -> usize {
@@ -26,10 +28,13 @@ pub(super) fn text(
     approved: &RootApproval,
     cap: usize,
     waits: &super::Waits,
+    locks: &RootLocks,
 ) {
     let last = approved.sets.len().saturating_sub(1);
     for (i, set) in approved.sets.iter().enumerate() {
-        set_text(text, set, cap, i < last);
+        set_text(text, set, cap, i < last, &|root| {
+            way_on(pr, locks, &set.id, root)
+        });
     }
     // a root waiting for another PR's hold is told so apart
     for (root, upstream) in waiting(pr)
@@ -95,9 +100,33 @@ pub(super) fn unmerged(text: &mut String, pr: &RootPr) {
     }
 }
 
+/// How an approver goes on with `root`, whose apply from the set `set`
+/// stopped, while the PR holds it since: the command as it is typed.
+fn way_on(pr: &RootPr, locks: &RootLocks, set: &str, root: &str) -> String {
+    if !(locks.hold(root)).is_some_and(|h| h.pr == pr.basis && h.set == set) {
+        return String::new();
+    }
+    let repo = pr.basis.split('#').next().unwrap_or_default();
+    let does = if pr.closed.is_some() {
+        "releases it"
+    } else {
+        "plans it again"
+    };
+    format!(
+        ": held, it keeps this pull request from merging until an approver's `sandcastle unlock-root \
+         {repo} {root}` {does}"
+    )
+}
+
 /// One set: each root, its state and links, the excerpts of its plan and
 /// apply in fenced blocks at the top level, and what the set waits for.
-fn set_text(text: &mut String, set: &PlanSet, cap: usize, void: bool) {
+fn set_text(
+    text: &mut String,
+    set: &PlanSet,
+    cap: usize,
+    void: bool,
+    way_on: &dyn Fn(&str) -> String,
+) {
     let _ = if void {
         writeln!(
             text,
@@ -118,15 +147,11 @@ fn set_text(text: &mut String, set: &PlanSet, cap: usize, void: bool) {
             .flat_map(|v| &v.roots)
             .find(|r| r.root == root.root);
         let status = match (root.ok, applied.map(|r| r.state)) {
-            (false, _) => "**plan failed**",
-            (true, None) => "planned",
-            (true, Some(ApplyState::Pending | ApplyState::Applying)) => "applying",
-            (true, Some(ApplyState::Applied)) => "applied",
-            (true, Some(ApplyState::Failed)) => "**apply failed**",
-            (true, Some(ApplyState::Interrupted)) => {
-                "**apply interrupted**: held, it keeps this pull request from merging until an approver's \
-                 `unlock-root` plans it again"
-            }
+            (false, _) => "**plan failed**".to_owned(),
+            (true, None) => "planned".to_owned(),
+            (true, Some(ApplyState::Pending | ApplyState::Applying)) => "applying".to_owned(),
+            (true, Some(ApplyState::Applied)) => "applied".to_owned(),
+            (true, Some(how)) => format!("**apply {}**{}", super::stopped(how), way_on(&root.root)),
         };
         let apply_link = applied
             .filter(|r| !r.link.is_empty())
@@ -164,7 +189,7 @@ fn set_text(text: &mut String, set: &PlanSet, cap: usize, void: bool) {
                 text,
                 "Applied by `{by}`: its apply run was interrupted, and its roots without an outcome wait \
                  for an approver; nothing is applied again by itself, and this pull request is not merged \
-                 until an approver's `sandcastle unlock-root <owner/repo> <root>` of each plans it again."
+                 until an approver's `unlock-root` of each."
             )
         } else {
             writeln!(text, "Applied by `{by}`.")

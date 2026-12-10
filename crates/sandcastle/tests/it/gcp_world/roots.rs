@@ -51,6 +51,7 @@ pub const STATES: &str = "platform-states";
 pub const NETWORK: &str = "network";
 pub const NETWORK_DNS: &str = "network-dns";
 pub const NETWORK_APP: &str = "network-app";
+pub const NETWORK_DNS_APP: &str = "network-dns-app";
 
 /// The code of `root` (its `main.tf`), which `text` tells from another.
 pub fn code(root: &str, text: &str) -> String {
@@ -71,7 +72,7 @@ pub fn platform(repos: &Path) {
         write("main", root, "as it was");
     }
     super::roots_locks::branches(repos);
-    for branch in [NETWORK, NETWORK_DNS, NETWORK_APP] {
+    for branch in [NETWORK, NETWORK_DNS, NETWORK_APP, NETWORK_DNS_APP] {
         for root in branch.split('-') {
             write(branch, root, "changed");
         }

@@ -106,6 +106,8 @@ pub enum ApplyState {
     /// Its apply begun.
     Applying,
     Applied,
+    /// The tool's error, or its saved plan gone stale: it waits for an
+    /// approver.
     Failed,
     /// Its run died before its outcome: it waits for an approver.
     Interrupted,
@@ -116,6 +118,13 @@ impl ApplyState {
     #[must_use]
     pub const fn unsettled(self) -> bool {
         matches!(self, Self::Pending | Self::Applying)
+    }
+
+    /// Its apply ended without applying it, failed or interrupted: what it
+    /// changed is unknown, and only an approver's unlock plans it again.
+    #[must_use]
+    pub const fn stopped(self) -> bool {
+        matches!(self, Self::Failed | Self::Interrupted)
     }
 }
 

@@ -13,7 +13,7 @@ use crate::{
 
 use super::{
     RootPr,
-    admission::interrupted,
+    admission::stopped,
     approval_id,
     drift::drift_read,
     lock::{RootLocks, locks_read, waits},
@@ -194,10 +194,10 @@ impl Ops {
         let unmerged = unmerged.transpose()?.unwrap_or_default();
         let mut names: std::collections::BTreeSet<String> =
             unmerged.iter().map(|u| u.root.clone()).collect();
-        // and so are those it holds whose apply was interrupted, which keep
+        // and so are those it holds whose apply failed or was interrupted, which keep
         // it from merging until their unlock
         let shown = format!("{}#{}", basis.repo, basis.number);
-        names.extend(interrupted(&*self.store, &shown, &locks)?.into_keys());
+        names.extend(stopped(&*self.store, &shown, &locks)?.into_keys());
         names.extend(config.roots.select(&basis.repo, &paths, cut));
         let roots = config.roots.ordered(&names);
         let defined = (roots.iter())

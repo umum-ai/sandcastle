@@ -89,8 +89,8 @@ pub struct RootUnlocked {
     /// The approver, and when.
     pub by: String,
     pub at: String,
-    /// The PR is open and its apply of the root was interrupted, or it
-    /// reads `applied_unmerged`: the root is planned again for it, the
+    /// The PR is open and its apply of the root failed or was interrupted,
+    /// or it reads `applied_unmerged`: the root is planned again for it, the
     /// unlock being the approver's authority.
     pub replanned: bool,
     /// The PR's approval id when it was released: an approval of an
@@ -208,8 +208,8 @@ pub(super) fn release(store: &dyn Store, repo: &str, pr: &str) -> Result<bool, S
 }
 
 /// The selected roots of `pr` an approver's unlock released from it to be
-/// planned again: its last apply of each was interrupted (the latest set
-/// with an apply holding it reads so) and the unlock came after.
+/// planned again: its last apply of each failed or was interrupted (the
+/// latest set with an apply holding it reads so) and the unlock came after.
 #[must_use]
 pub fn reopened(pr: &RootPr, locks: &RootLocks) -> Vec<String> {
     let sets = pr.approved.iter().flat_map(|a| &a.sets);
@@ -227,7 +227,7 @@ pub fn reopened(pr: &RootPr, locks: &RootLocks) -> Vec<String> {
                 && lock
                     .and_then(|l| l.hold.as_ref())
                     .is_none_or(|h| h.pr != pr.basis)
-                && last_apply(r) == Some(ApplyState::Interrupted)
+                && last_apply(r).is_some_and(ApplyState::stopped)
         })
         .cloned()
         .collect()

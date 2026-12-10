@@ -27,7 +27,7 @@ use crate::{
 
 use super::{
     PlanSet, ROOT_PRS, RootPr,
-    admission::{admission_of, interrupted},
+    admission::{admission_of, stopped},
     advance::due as every_root_applied,
     apply::{Admission, admission_put, apply_read},
     event::unavailable,
@@ -53,9 +53,9 @@ pub(super) type Due = (String, Vec<Root>, Vec<u64>, bool);
 /// `stale` (another admission took a root of it since its plan), or it is
 /// the last, `open` (no apply of it admitted) and a root it does not hold
 /// is ready now (a hold ended, or an unlock released a root of the PR's
-/// interrupted apply to be planned again, [`reopened`]): its roots are
-/// planned again, with those. A root whose apply was interrupted is never
-/// due before its own unlock, under whatever approval ([`interrupted`]).
+/// failed or interrupted apply to be planned again, [`reopened`]): its roots
+/// are planned again, with those. A root whose apply stopped so is never due
+/// before its own unlock, under whatever approval ([`stopped`]).
 pub(super) fn due(
     store: &dyn Store,
     pr: &RootPr,
@@ -64,7 +64,7 @@ pub(super) fn due(
     locks: &RootLocks,
 ) -> Result<Option<Due>, StoreError> {
     let (stale, open) = (stale(store, pr, locks)?, open(store, pr)?);
-    let interrupted = interrupted(store, &pr.basis, locks)?;
+    let stopped = stopped(store, &pr.basis, locks)?;
     let sets: Vec<&PlanSet> = pr.approved.iter().flat_map(|a| &a.sets).collect();
     let last = sets.len().saturating_sub(1);
     let reopened = reopened(pr, locks);
@@ -82,7 +82,7 @@ pub(super) fn due(
     let ready = |r: &Root| {
         upstream_applied(pr, r)
             && !waiting.contains_key(&r.name)
-            && !interrupted.contains_key(&r.name)
+            && !stopped.contains_key(&r.name)
             && !planned_by(&earlier, r)
     };
     let mut standing = earlier.clone();

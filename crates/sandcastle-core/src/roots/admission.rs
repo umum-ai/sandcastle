@@ -166,27 +166,27 @@ pub(super) fn admission_of(
 }
 
 /// The roots the PR `pr` (`owner/repo#N`) holds whose apply, the one that
-/// took the hold, was interrupted, each with that apply's plan set: none is
-/// planned again, whatever its approval is now, until an approver unlocks
-/// it.
+/// took the hold, failed or was interrupted, each with that apply's plan
+/// set and its state: none is planned again, whatever its approval is now,
+/// until an approver unlocks it.
 ///
 /// # Errors
 ///
 /// When the Store fails or a record does not parse.
-pub(super) fn interrupted(
+pub(super) fn stopped(
     store: &dyn Store,
     pr: &str,
     locks: &RootLocks,
-) -> Result<BTreeMap<String, String>, StoreError> {
+) -> Result<BTreeMap<String, (String, ApplyState)>, StoreError> {
     let mut found = BTreeMap::new();
     for (root, lock) in &locks.roots {
         let Some(hold) = lock.hold.as_ref().filter(|h| h.pr == pr) else {
             continue;
         };
         if let Some((_, apply)) = admission_of(store, &hold.set)?
-            && (apply.roots.iter()).any(|r| r.root == *root && r.state == ApplyState::Interrupted)
+            && let Some(r) = (apply.roots.iter()).find(|r| r.root == *root && r.state.stopped())
         {
-            found.insert(root.clone(), hold.set.clone());
+            found.insert(root.clone(), (hold.set.clone(), r.state));
         }
     }
     Ok(found)

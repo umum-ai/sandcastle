@@ -125,8 +125,11 @@ on, published by a pass or not (`roots/outcomes.rs`): a selection taken again
 `applied_unmerged` with its set and merge commit, and a hand merge reports
 only the roots not applied. A root such an apply applies after its approval
 went void is shown so by the next pass. A failure does
-not stop the set's other roots. A root whose apply failed shows its
-failure and link, and nothing more runs for it in this milestone; a root
+not stop the set's other roots. A root whose apply failed (the
+tool's error, or a saved plan gone stale) shows its failure, its link and
+the command that goes on: an approver's `unlock-root` plans it again, with
+no push, as it does after an interrupted apply ([root
+locks](root-locks.md#unlock)). Nothing runs for it before that; a root
 following it waits; an apply of the same set again is refused
 `plan_set_applied`.
 

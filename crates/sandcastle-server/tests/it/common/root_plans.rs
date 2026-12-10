@@ -71,6 +71,9 @@ pub struct FakePlans {
     pub outputs: Mutex<Vec<(String, String)>>,
     pub fails: Mutex<Vec<String>>,
     pub apply_fails: Mutex<Vec<String>>,
+    /// Each root changed outside Sandcastle, with how many plans were made
+    /// before: an apply of one of those is refused as stale.
+    changed: Mutex<Vec<(String, usize)>>,
     /// The drift plans asked, each with the files of its directory; those
     /// of a directory ending in a path of `drifted` show changes. The
     /// output names the root, and is the same for the same changes.
@@ -91,6 +94,13 @@ impl FakePlans {
         let (release, wait) = oneshot::channel();
         *self.hold.lock().unwrap() = Some(wait);
         release
+    }
+
+    /// Someone changes the root at `path` outside Sandcastle now: its plans
+    /// so far are stale.
+    pub fn change(&self, path: &str) {
+        let made = self.plans.lock().unwrap().len();
+        self.changed.lock().unwrap().push((path.to_owned(), made));
     }
 
     /// The plans asked, in order.
@@ -221,6 +231,14 @@ impl IacRunner for FakePlans {
             return Err(tool_failed(
                 &format!("{} apply failed", request.iac),
                 output,
+            ));
+        }
+        let made = plan.split(' ').nth(1).and_then(|n| n.parse().ok());
+        let stale = |(path, before): &(String, usize)| ends(path) && made <= Some(*before);
+        if self.changed.lock().unwrap().iter().any(stale) {
+            return Err(tool_failed(
+                &format!("{} apply failed", request.iac),
+                format!("{output}Error: Saved plan is stale\n"),
             ));
         }
         Ok(Logged { value: (), output })

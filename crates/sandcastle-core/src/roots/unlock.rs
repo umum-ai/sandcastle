@@ -6,7 +6,7 @@
 //! command, a refusal's too, so the command replayed answers it again and
 //! changes nothing.
 //!
-//! When the PR that held it is open and its apply of the root was
+//! When the PR that held it is open and its apply of the root failed or was
 //! interrupted, or it reads `applied_unmerged`, the release marks the root
 //! to be planned again for that PR ([`super::lock::reopened`]): a pass plans
 //! it on the PR's current merge commit, its approval carried by the unlock
@@ -114,9 +114,9 @@ impl Ops {
                 .ok()
                 .and_then(|b| read(&*self.store, &b).ok().flatten())
                 .map(|(_, pr)| pr);
-            let interrupted = apply.as_ref().and_then(state) == Some(ApplyState::Interrupted);
+            let stopped = (apply.as_ref().and_then(state)).is_some_and(ApplyState::stopped);
             let replanned = pr.as_ref().is_some_and(|pr| {
-                pr.closed.is_none() && (interrupted || pr.unmerged.iter().any(|u| u.root == root))
+                pr.closed.is_none() && (stopped || pr.unmerged.iter().any(|u| u.root == root))
             });
             let unlocked = RootUnlocked {
                 repo: repo.into(),

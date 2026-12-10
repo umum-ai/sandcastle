@@ -62,14 +62,21 @@ impl Roots {
         lines
     }
 
-    /// Two ticks at once, each a process of its own, and what they start.
-    pub async fn two_ticks(&self) {
+    /// Two ticks at once, each a process of its own, and what they start:
+    /// the run whose tool is `starts`, if any, ends after both, so that
+    /// neither finds its end.
+    pub async fn two_ticks(&self, starts: Option<&str>) {
+        let held = starts.map(|verb| self.tofu().hold(verb));
         let tick = || {
             let stand = self.stand.clone();
             tokio::spawn(async move { stand.reconcile_container().await.1 })
         };
         let (one, two) = (tick(), tick());
         assert_eq!((one.await.unwrap(), two.await.unwrap()), (Ok(()), Ok(())));
+        if let Some(held) = held {
+            held.reached.await.unwrap();
+            held.release.send(()).unwrap();
+        }
         self.settled().await;
     }
 

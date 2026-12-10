@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     ApplyState, PlanSet, RootPr,
-    admission::interrupted,
+    admission::stopped,
     lock::{locks_read, waits},
     read,
     run::upstream_applied,
@@ -119,7 +119,7 @@ impl Ops {
         let sets: &[PlanSet] = current.map_or(&[], |a| &a.sets);
         let last = sets.len().saturating_sub(1);
         let waiting = waits(&pr, &locks);
-        let interrupted = interrupted(&*self.store, &pr.basis, &locks)?;
+        let stopped = stopped(&*self.store, &pr.basis, &locks)?;
         let failed = super::recovery::failed_run(&*self.store, &pr)?.map(|(_, r)| r);
         let mut shown_sets: Vec<SetState> = (sets.iter().enumerate())
             .map(|(i, s)| SetState {
@@ -150,8 +150,8 @@ impl Ops {
                     {
                         (state.state, state.cause) = ("failed", run.failed.clone());
                     }
-                    if let Some(set) = interrupted.get(r).filter(|_| state.state != "applied") {
-                        state.state = "apply_interrupted";
+                    if let Some((set, how)) = stopped.get(r).filter(|_| state.state != "applied") {
+                        state.state = apply_state(*how);
                         state.set = Some(set.clone());
                     }
                     state
@@ -177,6 +177,15 @@ impl Ops {
     /// (`github.web`, else `github.url`).
     pub(super) fn pull_url(&self, pr: &str) -> String {
         self.web(&pr.replacen('#', "/pull/", 1))
+    }
+}
+
+const fn apply_state(state: ApplyState) -> &'static str {
+    match state {
+        ApplyState::Pending | ApplyState::Applying => "applying",
+        ApplyState::Applied => "applied",
+        ApplyState::Failed => "failed",
+        ApplyState::Interrupted => "apply_interrupted",
     }
 }
 
@@ -221,12 +230,10 @@ fn root_state(pr: &RootPr, name: &str, sets: &[PlanSet]) -> RootState {
             .iter()
             .flat_map(|v| &v.roots)
             .find(|r| r.root == name);
-        let shown = match (ok, applied.map(|r| r.state)) {
-            (false, _) | (true, Some(ApplyState::Failed)) => "failed",
+        let shown = match (ok, applied) {
+            (false, _) => "failed",
             (true, None) => "planned",
-            (true, Some(ApplyState::Pending | ApplyState::Applying)) => "applying",
-            (true, Some(ApplyState::Applied)) => "applied",
-            (true, Some(ApplyState::Interrupted)) => "apply_interrupted",
+            (true, Some(r)) => apply_state(r.state),
         };
         let output = if ok {
             applied.map(|r| &r.excerpt)

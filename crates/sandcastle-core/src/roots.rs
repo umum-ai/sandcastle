@@ -323,15 +323,16 @@ pub(crate) fn owe_reply(
 pub fn reply_body(store: &dyn Store, pr: &RootPr, repo: &str) -> Result<String, StoreError> {
     let (_, locks) = locks_read(store, repo)?;
     let mut body = body(pr, repo, &locks);
-    for (root, set) in admission::interrupted(store, &pr.basis, &locks)? {
+    for (root, (set, how)) in admission::stopped(store, &pr.basis, &locks)? {
         // a set of the current approval shows its own
         let shown = (pr.approved.iter().flat_map(|a| &a.sets)).any(|s| s.id == set);
         if !shown && pr.roots.contains(&root) {
             let _ = std::fmt::Write::write_fmt(
                 &mut body,
                 format_args!(
-                    "\n`{root}`: **apply interrupted** (plan set `{set}`): it is not planned again, and \
-                     keeps this pull request from merging, until an approver unlocks it.\n"
+                    "\n`{root}`: **apply {}** (plan set `{set}`): it is not planned again, and keeps this \
+                     pull request from merging, until an approver's `sandcastle unlock-root {repo} {root}`.\n",
+                    reply::stopped(how)
                 ),
             );
         }

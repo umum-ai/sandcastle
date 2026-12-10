@@ -31,6 +31,7 @@ mod dependents;
 mod drift;
 mod drift_lost;
 mod drift_plan;
+mod failed;
 mod fake;
 mod flow;
 mod flow_drift;

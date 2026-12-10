@@ -12,7 +12,7 @@ PR's base branch to that commit once every root is applied: [root
 runs](root-runs.md); an approver's apply of a plan set by an apply run:
 [root applies](root-applies.md); the hold of a root by the PR whose apply
 of it was admitted, and a PR waiting for it: [root locks](root-locks.md).
-An interrupted
+A failed or an interrupted
 apply is planned again by an approver's unlock ([root
 locks](root-locks.md#unlock)); a PR merged by hand before its roots were
 applied, and the daily plan that finds drift: [root drift](root-drift.md).
@@ -218,8 +218,10 @@ then each plan set, with its id and merge commit (an older one struck
 through: "void: a newer plan set was published", its roots' states kept)
 and, for each root of it, its directory and its
 state: `planned`, `plan failed`, `applying`, `applied`, `apply failed` or
-`apply interrupted: held, it keeps this pull request from merging until an
-approver's unlock-root plans it again`; then each root waiting for
+`apply interrupted`, each while the PR holds the root with `: held, it keeps
+this pull request from merging until an approver's sandcastle unlock-root
+<owner/repo> <root> plans it again`, the command as it is typed (`releases
+it` once the PR is closed); then each root waiting for
 another PR's hold, naming that PR, the roots this PR holds itself, each
 root an approver's unlock released from it (by whom, when, and whether it is
 planned again), that it was closed without merging, and an approval carried

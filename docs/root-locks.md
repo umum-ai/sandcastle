@@ -46,7 +46,7 @@ runs](root-runs.md#the-base-advanced-and-the-pr-merged) records). Each pass
 releases the holds of a PR whose current approval reads merged, so a pass
 stopped between the merge's record and the release leaves it to the next.
 Nothing else releases a hold: a PR closed without merging, a PR whose apply
-was interrupted and a PR left `applied_unmerged` keep theirs until an
+failed or was interrupted and a PR left `applied_unmerged` keep theirs until an
 approver unlocks them, and their
 replies say so ("Held by this pull request …").
 
@@ -133,28 +133,31 @@ whether the root is planned again for that PR, and that PR's approval id
 then. The holding PR's reply shows each root an unlock released from it, by
 whom and when.
 
-When the holding PR is open and its apply of the root was interrupted, or
-it reads `applied_unmerged`, the unlock plans that root again for that PR
+When the holding PR is open and its apply of the root failed (the tool's
+error, or a saved plan gone stale because the root was changed outside
+Sandcastle) or was interrupted, or it reads `applied_unmerged`, the unlock plans that root again for that PR
 (`replanned`), with no other command, the unlock being the approver's
 authority:
 
-- an interrupted root of the PR's current approval is planned again on its
+- a failed or interrupted root of the PR's current approval is planned again on its
   current merge commit: a pass plans it in a new set, with every root of
   the PR's last set if that set was not applied yet (a root unlocked before,
   a wave waiting for its apply), which the new set voids; a root already
-  applied is not planned again. The set's id differs from the interrupted
+  applied is not planned again. The set's id differs from the earlier
   set's, whose roots, approval and merge commit it may share, since the
   unlock counted `taken` up;
 - when the base moved since the PR's last approval (`applied_unmerged`, or
-  an interrupted apply followed by a moved base), the approval of the
+  a failed or interrupted apply followed by a moved base), the approval of the
   earlier selection is carried to the current id by the unlock if the head
   is still the approved one and the selection holds no root it did not
   (`unlocked` on the approval, by the unlocking approver); after a push the
   PR needs an approval as any. The merge commit is then made and the roots
   planned as after any approval.
 
-A root left `apply interrupted` without its unlock keeps the PR from
-merging, and the reply says so; so it stays when a moved base or a push
+A root left `apply failed` or `apply interrupted` without its unlock keeps
+the PR from merging: what its apply changed is unknown, and the reply names
+at the root the command that goes on, `sandcastle unlock-root <owner/repo>
+<root>` as it is typed. So it stays when a moved base or a push
 selects the PR's roots again: the root stays selected, and no approval
 plans it before its own unlock. An apply admitted whose approval was voided
 before its run started never starts, and a pass ends it as interrupted (as

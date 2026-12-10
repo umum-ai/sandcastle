@@ -83,6 +83,8 @@ pub struct RootsTofu {
     /// Counts the lock files and plans made: no two have the same bytes.
     made: Mutex<u64>,
     held: Mutex<Option<Hold>>,
+    /// The roots whose applies fail.
+    fails: Mutex<Vec<String>>,
 }
 
 const LOCK_FILE: &str = ".terraform.lock.hcl";
@@ -176,7 +178,13 @@ impl RootsTofu {
             unprepared: Mutex::default(),
             made: Mutex::default(),
             held: Mutex::default(),
+            fails: Mutex::default(),
         }
+    }
+
+    /// The applies of `root` fail from now on, or no root's.
+    pub fn fails(&self, root: Option<&str>) {
+        *self.fails.lock().unwrap() = root.map(str::to_owned).into_iter().collect();
     }
 
     /// Every command run in a root's directory so far, in order.
@@ -314,9 +322,15 @@ impl RootsTofu {
         };
         self.midway(verb, ran.root()).await;
         let state = at.state(&self.google).unwrap();
+        let fails = (self.fails.lock().unwrap()).contains(&ran.root().to_owned());
         let mut done = plan.map_or_else(
             || self.plan(&args, &code, &state),
-            |plan| self.apply(&plan, &at, &state),
+            |plan| {
+                if fails {
+                    return exit(1, String::new(), "Error: Error creating Network: 403\n");
+                }
+                self.apply(&plan, &at, &state)
+            },
         );
         if let Some(lock) = lock {
             at.unlock(&self.google, lock);

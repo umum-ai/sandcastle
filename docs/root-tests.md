@@ -44,7 +44,7 @@ apply or a drift run, for a scenario that holds for each of `Kind::ALL`.
 
 | Fault | Double |
 |---|---|
-| a plan, an apply or a drift plan that fails, a root that drifted, a tool held midway | `FakePlans` (`common/root_plans.rs`): `fails`, `apply_fails`, `drifted`, `hold`; what it was given: `planned`, `applies` |
+| a plan, an apply or a drift plan that fails, a root that drifted, a tool held midway | `FakePlans` (`common/root_plans.rs`): `fails`, `apply_fails`, `change` (a saved plan gone stale), `drifted`, `hold`; what it was given: `planned`, `applies` |
 | an execution or a process killed, a launch whose answer is lost | `FakeExecutor` (`common/executor.rs`): `kill`, `lose`; what was started: its `roots`, `applies`, `drifts` |
 | on Google Cloud: a launcher killed in a pass; a container killed at a point, or run late whatever Cloud Run reports | `Roots::passing`; `Roots::killed_at`, `Stand::root_container` (`gcp_world/roots.rs`) |
 | on Google Cloud: an answer of `jobs.run` lost, an execution made late | the Cloud Run double's `Pause::Lost`, `Runs::land` (`sandcastle-gcp/src/double/run`) |
@@ -63,7 +63,7 @@ In `roots/`, by subject: selection and pushes `pushes`, `stale`, `moves`,
 `config`, `fake`; approvals `approvals`, `refusals`; the merge commit
 `merges`; plans `plan`, `dependents`, `void_sets`, and a dead plan run
 `recovery`; applies `apply`, `apply_once`, `apply_void`, `apply_faults`, and
-what counts as applied `admission`; holds `lock`, `unlock`; the base
+what counts as applied `admission`, a failed one planned again `failed`; holds `lock`, `unlock`; the base
 `merge_advance`, `moved_base`, `overlaps`; drift `drift`, `drift_lost`,
 `drift_plan`; the flow with no command `flow`, `flow_*`; tokens `tokens`;
 status `status`; a run replaced while its tool ran `replaced`. Google Cloud's

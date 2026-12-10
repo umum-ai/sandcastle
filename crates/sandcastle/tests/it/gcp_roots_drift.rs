@@ -28,7 +28,7 @@ async fn gcp_roots_drift_is_planned_once_a_day_by_the_first_pass() {
     let roots = Roots::flowing().await;
     for day in 1..=2 {
         for _ in 0..2 {
-            roots.two_ticks().await;
+            roots.two_ticks(None).await;
             roots.settled().await;
         }
         assert_eq!(roots.executions("drift-run").len(), day);
