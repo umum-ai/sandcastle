@@ -21,3 +21,9 @@ jobs:
         # scripts/ci.sh and the xtask enforce the budgets; this only guards against a hung runner.
         timeout-minutes: 15
         run: ./scripts/ci.sh
+      # A run stopped before its tests were built keeps a cache without their dependencies, and no
+      # later run replaces it: the key is the same.
+      - name: the dependencies a failed run leaves the next
+        if: failure()
+        timeout-minutes: 15
+        run: cargo test --workspace --locked --no-run
