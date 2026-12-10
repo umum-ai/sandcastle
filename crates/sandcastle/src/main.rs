@@ -452,3 +452,21 @@ async fn drift(settings: &Path, run: &str, launch: String) -> anyhow::Result<()>
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `sandcastle --version` prints the version of the code, the one
+    /// `/v1/health` answers.
+    #[test]
+    fn version_is_the_codes() {
+        let asked = Cli::try_parse_from(["sandcastle", "--version"]);
+        let shown = asked.err().unwrap();
+        assert_eq!(shown.kind(), clap::error::ErrorKind::DisplayVersion);
+        assert_eq!(
+            shown.to_string(),
+            concat!("sandcastle ", env!("CARGO_PKG_VERSION"), "\n")
+        );
+    }
+}

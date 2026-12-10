@@ -61,6 +61,7 @@ gcp_stand() {
   local login token
   source "$GCP_DIR/gcp.env"
   SANDCASTLE_GITHUB_URL="$SANDCASTLE_GCP_GITHUB_URL"
+  ROOTS_ENTRY="?stand=$SANDCASTLE_GCP_GITHUB_CREDENTIAL"
   while read -r login token; do
     case "$login" in
       demo-agent) GITHUB_TOKEN_ALLOWED="$token" ;;

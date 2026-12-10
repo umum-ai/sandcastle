@@ -135,6 +135,7 @@ fn it_prints_the_stand_and_the_attempts_as_the_converge_identity() {
             "SANDCASTLE_GCP_ATTEMPT_APP_KEY",
             "SANDCASTLE_GCP_ATTEMPT_STORE",
             "SANDCASTLE_GCP_APPROVE",
+            "SANDCASTLE_GCP_GITHUB_PAGE",
         ]
     );
     // eval-able, and each attempt runs gcloud as the converge identity
@@ -226,6 +227,7 @@ fn the_block_of_both_stands_is_bounded() {
         "SANDCASTLE_GCP_APPROVER_TOKEN",
         "SANDCASTLE_GCP_GITHUB_URL",
         "SANDCASTLE_GCP_GITHUB_CREDENTIAL",
+        "SANDCASTLE_GCP_GITHUB_PAGE",
         "SANDCASTLE_GCP_SPEND",
         "SANDCASTLE_GCP_SPEND_LIMIT",
         "SANDCASTLE_GCP_SCHEDULER_JOB",

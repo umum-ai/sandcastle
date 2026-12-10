@@ -300,10 +300,11 @@
 //! - with a [`Stand`] (the Google Cloud stand's mode, [`router_with_stand`]):
 //!   the demo accounts' and bots' tokens are the stand's in place of the
 //!   fixed ones, and the `/_stand/` routes, the sign-in form
-//!   (`/login/oauth/authorize`) and the issues' and PRs' pages require the
-//!   stand's credential as the password of HTTP Basic (any user name), else
-//!   401 with `WWW-Authenticate: Basic realm="sandcastle-stand"`; the API
-//!   routes are as above
+//!   (`/login/oauth/authorize`), an App's creation page and the issues' and
+//!   PRs' pages require the stand's credential, else 403 with no challenge: a
+//!   script's as the password of HTTP Basic (any user name), a browser's as
+//!   `?stand=<credential>` of any of those pages, which leaves a cookie and
+//!   goes on to the page itself; the API routes are as above
 //!
 //! What the fake records lives in memory, and a restart forgets it, unless
 //! it keeps a state ([`Repos::with_state`]; `fake-github --state-dir` or

@@ -32,6 +32,9 @@ ROOTS_ENV=SANDCASTLE_ROOTS
 # The command that POSTs to a path of the fake GitHub's, which follows it (the
 # Google Cloud stand's holds the stand's credential); unset: curl of its URL.
 ROOTS_POST=""
+# What follows the address of a page of the fake GitHub's, to open it in a
+# browser (the Google Cloud stand's: its credential, stand.rs's ENTRY).
+ROOTS_ENTRY=""
 
 # The config's roots (stack_control prints them).
 roots_config() {
@@ -206,7 +209,8 @@ roots_example() { # github-url
       }
       pause
     done
-    printf "${ROOTS_ENV}_%s_PAGE=%q\n" "$pull" "$1/$PLATFORM_REPO/pull/${numbers[k]}"
+    # quoted, not escaped as %q would: a person copies it into a browser
+    printf "${ROOTS_ENV}_%s_PAGE=%s\n" "$pull" "${ROOTS_ENTRY:+\'}$1/$PLATFORM_REPO/pull/${numbers[k]}$ROOTS_ENTRY${ROOTS_ENTRY:+\'}"
     printf "${ROOTS_ENV}_%s_STATUS='%s roots %s#%s'\n" "$pull" "$(script_path approver-cli)" "$PLATFORM_REPO" "${numbers[k]}"
     if roots_id "${numbers[k]}" 'the pull request is merged: the base branch `[^`]*` is at the merge commit `([0-9a-f]{40})`' >/dev/null; then
       continue

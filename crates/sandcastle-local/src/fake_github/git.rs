@@ -99,7 +99,7 @@ pub(super) struct Git {
     holds: BTreeMap<(String, u64), Hold>,
 }
 
-fn hex(hash: impl AsRef<[u8]>) -> String {
+pub(super) fn hex(hash: impl AsRef<[u8]>) -> String {
     hash.as_ref().iter().fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");
         s

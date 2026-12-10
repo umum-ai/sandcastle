@@ -161,7 +161,10 @@ async fn without_a_valid_token_every_v1_path_but_health_gets_the_challenge() {
     let health = send_as(&h.router, None, "GET", "/v1/health", &[], "").await;
     assert_eq!(
         (health.status, health.json()),
-        (200, json!({"status": "ok"}))
+        (
+            200,
+            json!({"status": "ok", "version": env!("CARGO_PKG_VERSION")})
+        )
     );
 }
 

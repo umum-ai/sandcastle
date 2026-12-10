@@ -42,6 +42,7 @@ async fn the_stands_controls_and_forms_require_its_credential() {
             "client_id=Iv23.x&redirect_uri=http%3A%2F%2Fx%2Fcb&login=demo-agent",
             StatusCode::FOUND,
         ),
+        ("GET", "/demo/hello/issues", "", StatusCode::OK),
         ("GET", "/demo/hello/issues/1", "", StatusCode::OK),
         (
             "POST",
@@ -62,13 +63,8 @@ async fn the_stands_controls_and_forms_require_its_credential() {
                 .oneshot(refused.body(Body::from(form)).unwrap())
                 .await
                 .unwrap();
-            assert_eq!(
-                response.status(),
-                StatusCode::UNAUTHORIZED,
-                "{method} {path}"
-            );
-            let challenge = response.headers().get(header::WWW_AUTHENTICATE).unwrap();
-            assert_eq!(challenge, r#"Basic realm="sandcastle-stand""#);
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
+            assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
         }
         let with = request().header(
             header::AUTHORIZATION,
@@ -79,6 +75,54 @@ async fn the_stands_controls_and_forms_require_its_credential() {
     }
     let (status, _) = get_from(router, "/repos/demo/hello").await;
     assert_eq!(status, StatusCode::OK);
+}
+
+/// The link the stand's start prints lets a browser in: the page's address
+/// without the credential and a cookie, sent from another site's form too
+/// (the App's creation page), which opens the pages it follows and their
+/// forms; a wrong link and a made-up cookie open nothing.
+#[tokio::test]
+async fn a_browser_comes_in_by_the_printed_link_and_stays_in() {
+    let router = on_stand();
+    let link = "/demo/hello/issues/1?stand=the%20stand%27s%20credential&a=b%26c";
+    let get = |path: &str| {
+        let request = post(path).method("GET").body(Body::empty()).unwrap();
+        router.clone().oneshot(request)
+    };
+    let response = get(link).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let headers = response.headers();
+    assert_eq!(headers[header::LOCATION], "/demo/hello/issues/1?a=b%26c");
+    let set = headers[header::SET_COOKIE].to_str().unwrap();
+    let (cookie, attributes) = set.split_once("; ").unwrap();
+    assert_eq!(attributes, "Path=/; Secure; HttpOnly; SameSite=None");
+    assert!(!set.contains("credential"), "{set}");
+    let with = |cookie: &str| {
+        let (router, cookie) = (router.clone(), format!("other=1; {cookie}"));
+        async move {
+            let mut answers = vec![];
+            for (method, path, form) in [
+                ("GET", "/demo/hello/issues", ""),
+                ("GET", "/demo/hello/issues/1", ""),
+                ("POST", "/demo/hello/issues/1", "login=demo-agent&body=hi"),
+                ("GET", "/_stand/api-reads", ""),
+            ] {
+                let request = post(path).method(method).header(header::COOKIE, &cookie);
+                answers.push(call(&router, request, form).await.0.as_u16());
+            }
+            answers
+        }
+    };
+    assert_eq!(with(cookie).await, [200, 200, 303, 200]);
+    assert_eq!(with("stand=").await, [403; 4]);
+    assert_eq!(with("stand=the stand's credential").await, [403; 4]);
+    for wrong in ["", "?stand=", "?stand=other", "?stand=other&stand=x"] {
+        let response = get(&format!("/demo/hello/issues/1{wrong}")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{wrong}");
+        let headers = response.headers();
+        assert!(!headers.contains_key(header::WWW_AUTHENTICATE));
+        assert!(!headers.contains_key(header::SET_COOKIE));
+    }
 }
 
 /// On the stand, a demo account's token is the tokens file's: it
@@ -123,7 +167,7 @@ async fn the_stand_moves_a_default_branch_to_a_changed_local_module() {
         async move { call(&router, request, &form).await }
     };
     let (status, ..) = move_to("demo/infra-gcp", "module-change", None).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(status, StatusCode::FORBIDDEN);
     let auth = || Some(basic(&format!("stand:{CREDENTIAL}")));
     let (status, _, body) = move_to("demo/infra-gcp", "module-change", auth()).await;
     assert_eq!(status, StatusCode::OK, "{body}");

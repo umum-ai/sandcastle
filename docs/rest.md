@@ -5,7 +5,9 @@ idempotency and the one table of its error codes.
 
 REST is under `/v1`, over the same core operations as the MCP tools, each call
 doing what its tool does and answering the same content as JSON (PRD §6.2).
-Every route but `/v1/health` needs `Authorization: Bearer <Sandcastle access
+`GET /v1/health` answers `{"status": "ok", "version": "0.1.0"}`, the version
+of the `serve` that answers, with no token.
+Every other route needs `Authorization: Bearer <Sandcastle access
 token>` (of either flow; never a GitHub token), and that check comes first:
 without a valid token any path, method or body under `/v1`, known or not, gets
 401 with the same `WWW-Authenticate: Bearer resource_metadata=…` challenge as

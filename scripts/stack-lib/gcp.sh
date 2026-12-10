@@ -312,6 +312,9 @@ gcp_env() { # url github-url github-credential agent-github-token agent-token ap
     SANDCASTLE_GCP_ATTEMPT_APP_KEY "$(gcp_read_as "$8" "${10}")" \
     SANDCASTLE_GCP_ATTEMPT_STORE "$(gcp_write_as "$8" "$9" attempts/converge)" \
     SANDCASTLE_GCP_APPROVE "$(gcp_approve_step "$1")"
+  # the link that lets a browser into the fake GitHub's pages (stand.rs's
+  # ENTRY), quoted, not escaped as %q would: a person copies it
+  printf "SANDCASTLE_GCP_GITHUB_PAGE='%s/demo/hello/issues?stand=%s'\n" "$2" "$3"
 }
 
 # The approver's step on a staging that waits for approval, REST's
@@ -352,7 +355,8 @@ gcp_run_env() { # reconcile-job scheduler-job image built|reused build-url waite
 # stack-up's stdout with both stands: what QA needs of the local one (its
 # URLs, the tokens of the allowed account and the approver, the fake
 # GitHub's URL and tokens, a reconciler pass, the roots example's lines) and gcp.env but its attempt commands
-# (SANDCASTLE_GCP_ATTEMPT_*, 47's walk), all but the roots examples' lines
+# (SANDCASTLE_GCP_ATTEMPT_*, 47's walk) and the identity and the key they
+# try, all but the roots examples' lines
 # (stack-lib/roots.sh) small enough for the tail a runner
 # keeps; SANDCASTLE_STACK_ENV and SANDCASTLE_GCP_ENV name the files of all
 # the lines.
@@ -379,7 +383,7 @@ gcp_block() { # stack.env gcp.env
       SANDCASTLE_STACK_ENV "$1" \
       SANDCASTLE_GCP_ENV "$2"
   )
-  grep -Ev '^(# )?SANDCASTLE_GCP_(ATTEMPT|ROOTS)_' "$2"
+  grep -Ev '^(# )?SANDCASTLE_GCP_(ATTEMPT_|ROOTS_|CONVERGE_IDENTITY=|APP_KEY_SECRET=)' "$2"
 }
 
 # stack-up.sh's start of both stands: one measure of the spend decides for

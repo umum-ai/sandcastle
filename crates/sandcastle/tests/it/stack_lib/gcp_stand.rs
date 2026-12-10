@@ -103,7 +103,7 @@ fn gcp_up_brings_the_stand_up_and_prints_it() {
     let (code, again, err) = gcp_up(&shims, A);
     assert_eq!(code, 0, "{err}");
     // beside the values, 5 notes of the roots example
-    assert_eq!(again.lines().count(), 86);
+    assert_eq!(again.lines().count(), 87);
     assert_eq!(shims.log("git").matches("push ").count(), 1);
     // its first step keeps the image serve runs
     let tofu = shims.log("tofu");
@@ -153,6 +153,10 @@ fn printed(dir: &std::path::Path, out: &str) -> (String, String) {
         ("SANDCASTLE_GCP_URL", output("public_url")),
         ("SANDCASTLE_GCP_GITHUB_URL", GITHUB_URL),
         ("SANDCASTLE_GCP_GITHUB_CREDENTIAL", &credential),
+        (
+            "SANDCASTLE_GCP_GITHUB_PAGE",
+            &format!("'{GITHUB_URL}/demo/hello/issues?stand={credential}'"),
+        ),
         ("SANDCASTLE_GCP_GITHUB_TOKEN", agent),
         ("SANDCASTLE_GCP_TOKEN", &format!("sc-{agent}")),
         ("SANDCASTLE_GCP_APPROVER_GITHUB_TOKEN", approver),
@@ -175,7 +179,7 @@ fn printed(dir: &std::path::Path, out: &str) -> (String, String) {
     }
     assert!(env["SANDCASTLE_GCP_ATTEMPT_TRUST"].contains(output("deployer_account")));
     // 28 of them the roots example's
-    assert_eq!(env.len(), 81);
+    assert_eq!(env.len(), 82);
     (agent.clone(), approver.clone())
 }
 

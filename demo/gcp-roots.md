@@ -55,7 +55,7 @@ Per pull request (`<PR>` is `NETWORK` or `BOTH`):
 
 | line | what it is |
 |---|---|
-| `SANDCASTLE_GCP_ROOTS_<PR>_PAGE` | its page on the fake GitHub, which asks for the stand's credential: any user name and the password `SANDCASTLE_GCP_GITHUB_CREDENTIAL` |
+| `SANDCASTLE_GCP_ROOTS_<PR>_PAGE` | its page on the fake GitHub, as a browser opens it: the link carries the stand's credential, which [lets the browser in](gcp.md#the-fake-github-in-a-browser) |
 | `SANDCASTLE_GCP_ROOTS_<PR>_STATUS` | the approver's CLI reading its roots |
 | `SANDCASTLE_GCP_ROOTS_<PR>_APPROVE` | the approver's CLI approving the id its reply shows now |
 | `SANDCASTLE_GCP_ROOTS_<PR>_APPLY`, `…_APPLY_COMMENT` | the approver's CLI command and the comment that apply the plan set its reply offers; `<plan-set-id>`, beside a note, while it offers none: take the id from the reply |

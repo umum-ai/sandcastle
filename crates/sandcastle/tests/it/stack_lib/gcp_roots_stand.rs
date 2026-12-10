@@ -277,12 +277,17 @@ fn lines(w: &Roots, out: &str) {
     .into_iter()
     .map(|(key, value)| (key.to_owned(), value))
     .collect();
+    let secrets = w.shims.stand("fixmate-r0", A).join("secrets");
+    let credential = std::fs::read_to_string(secrets.join("stand-credential")).unwrap();
     for (n, stem) in [(1, "NETWORK"), (2, "BOTH")] {
         let stand = format!("{post} /_stand/repos/{REPO}/pulls/{n}");
         let id = w.record(n).approval.expect("an approval id");
         expected.extend(
             [
-                ("PAGE", format!("{GITHUB}/{REPO}/pull/{n}")),
+                (
+                    "PAGE",
+                    format!("'{GITHUB}/{REPO}/pull/{n}?stand={credential}'"),
+                ),
                 ("STATUS", format!("{cli} roots {REPO}#{n}")),
                 ("APPROVE", format!("{cli} approve {id}")),
                 ("APPLY", format!("{cli} apply <plan-set-id>")),
@@ -328,7 +333,9 @@ fn lines(w: &Roots, out: &str) {
         .filter(|(key, _)| of_roots(key))
         .collect();
     assert_eq!(shown, expected);
-    for value in shown.values() {
+    // the scripts hold the credential themselves; a page's link carries it
+    let scripts = shown.iter().filter(|(key, _)| !key.ends_with("_PAGE"));
+    for (_, value) in scripts {
         assert!(
             !value.contains(CREDENTIAL) && !value.contains("gho_"),
             "{value}"

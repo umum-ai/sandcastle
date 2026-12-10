@@ -268,7 +268,9 @@ cannot measure fails it.
 Cloud Run URL) with `_MCP_URL`, `_REST_URL` and `_HEALTH_URL`;
 `SANDCASTLE_GCP_GITHUB_URL` and `SANDCASTLE_GCP_GITHUB_CREDENTIAL` (the
 password of HTTP Basic, any user name, on the fake GitHub's `/_stand/`
-routes, its sign-in form and its issue and PR pages); the GitHub and
+routes, its sign-in form, its issue and PR pages and an App's creation
+page); `SANDCASTLE_GCP_GITHUB_PAGE`, the link that lets
+[a browser](#the-fake-github-in-a-browser) into them; the GitHub and
 Sandcastle tokens of demo-agent (`_GITHUB_TOKEN`, `_TOKEN`) and of the
 approver (`_APPROVER_GITHUB_TOKEN`, `_APPROVER_TOKEN`); the converge
 identity, the Store's bucket, the App key's secret; the state bucket
@@ -317,11 +319,21 @@ cancels or deletes that execution with `gcloud` and prints it; it reads
 `gcp.env`'s variables (its head says the rest). Both are fixtures for
 provoking a fault, not timers of the stand.
 
+## The fake GitHub in a browser
+
+Open a link the start prints, `SANDCASTLE_GCP_GITHUB_PAGE` (the issues of
+`demo/hello`) or a pull request's `SANDCASTLE_GCP_ROOTS_<PR>_PAGE`: it ends
+with `?stand=<credential>`, which any of the fake's pages takes. The fake
+leaves the browser a cookie and goes on to the page without the credential;
+from then on that browser opens every page and sends every form, the sign-in
+of `sandcastle login` and an App's creation page included. Without the
+cookie or the credential a page answers 403 and no browser prompts.
+
 ## The walk
 
 ```sh
 set -a; . ./gcp.env; set +a
-curl -sS "$SANDCASTLE_GCP_HEALTH_URL"                                   # {"status":"ok"}
+curl -sS "$SANDCASTLE_GCP_HEALTH_URL"                                   # {"status":"ok","version":"0.1.0"}
 curl -sS "$SANDCASTLE_GCP_REST_URL/config" -H "Authorization: Bearer $SANDCASTLE_GCP_TOKEN" | jq -c .current   # {"id":…,"commit":…}
 mcp() { curl -sS -o /dev/null -w '%{http_code}\n' "$SANDCASTLE_GCP_MCP_URL" -H 'content-type: application/json' \
   -H 'accept: application/json, text/event-stream' -H 'mcp-protocol-version: 2026-07-28' -H 'mcp-method: tools/list' "$@" \
@@ -335,13 +347,13 @@ eval "$SANDCASTLE_GCP_ATTEMPT_APP_KEY"; echo $?                         # nonzer
 eval "$SANDCASTLE_GCP_ATTEMPT_STORE"; echo $?                           # 0
 gcloud storage buckets get-iam-policy "gs://$SANDCASTLE_GCP_STORE_BUCKET" --format=json | jq '.bindings[] | select(.condition)'   # the deployer's objectAdmin, excluding trust/ and config/
 gcloud secrets get-iam-policy "$SANDCASTLE_GCP_APP_KEY_SECRET" --project "$SANDCASTLE_GCP_PROJECT"   # the service identity alone
-# the fake GitHub's controls and forms: 401 without the credential, 200 with it
+# the fake GitHub's controls and forms: 403 without the credential, 200 with it
 # (the sign-in form as serve's sign-in asks for it: the App's client id, serve's callback)
 signin="/login/oauth/authorize?client_id=Iv23.sandcastle-stand&redirect_uri=$(jq -rn --arg u "$SANDCASTLE_GCP_URL/oauth/callback" '$u|@uri')"
 for p in /_stand/api-reads "$signin" /demo/hello/issues/1; do
   curl -sS -o /dev/null -w "$p %{http_code} " "$SANDCASTLE_GCP_GITHUB_URL$p"
   curl -sS -o /dev/null -w "%{http_code}\n" -u "stand:$SANDCASTLE_GCP_GITHUB_CREDENTIAL" "$SANDCASTLE_GCP_GITHUB_URL$p"
-done                                                                    # 401 200, three times
+done                                                                    # 403 200, three times
 ```
 
 The Sandcastle tokens live an hour; a new one is a token exchange of the
