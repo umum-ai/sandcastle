@@ -17,11 +17,23 @@ use crate::gcp_world::{
 /// writes nothing.
 async fn fenced(due: &Due, ran: &Ran) {
     let roots = &due.roots;
-    let before = (roots.touched(), roots.tofu().ran().len());
+    let before = (
+        roots.touched(),
+        roots.tofu().ran().len(),
+        roots.launched().len(),
+    );
     let returned = roots.stand.root_container(ran).await;
     assert_eq!(returned, Ok(false), "{:?}", due.kind);
-    let after = (roots.touched(), roots.tofu().ran().len());
-    assert_eq!(after, before, "{:?}: the late container wrote", due.kind);
+    let after = (
+        roots.touched(),
+        roots.tofu().ran().len(),
+        roots.launched().len(),
+    );
+    assert_eq!(
+        after, before,
+        "{:?}: the late container wrote, ran or launched a pass",
+        due.kind
+    );
 }
 
 /// Reported cancelled, the container starts before any pass saw it: its
