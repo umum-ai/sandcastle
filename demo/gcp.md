@@ -85,7 +85,7 @@ same config
 (and finds its image). Each size is `SANDCASTLE_GCP_<SIZE>`, unset for its
 default: `SERVE_CPU` / `SERVE_MEMORY` (1 / 512Mi), `RECONCILE_CPU` /
 `RECONCILE_MEMORY` (1 / 512Mi), `CONVERGE_CPU` / `CONVERGE_MEMORY` (1 /
-1Gi), `GITHUB_CPU` / `GITHUB_MEMORY` (1 / 512Mi, the fake GitHub); to
+1Gi), `ROOTS_CPU` / `ROOTS_MEMORY` (1 / 512Mi, the roots job), `GITHUB_CPU` / `GITHUB_MEMORY` (1 / 512Mi, the fake GitHub); to
 raise one, e.g. `SANDCASTLE_GCP_CONVERGE_MEMORY=2Gi`, start with it set.
 A malformed value (a CPU not like `1`, `0.5` or `1000m`, a memory not like
 `512Mi` or `1Gi`, an empty one) is refused before anything starts, exit 2;
@@ -124,13 +124,16 @@ of format version 4 whose one output, `greeting`, is `hello from the
 shared state of <key>`; the source `gs://<prefix>-shared-state-<number>/shared`
 is the module's variable `read_state` (`cloud.gcp.read_state` of the
 settings) and the config's `read_state`, and the example stack shows the
-greeting on the site's page `shared.html`; copies the image into the instance's
+greeting on the site's page `shared.html`; before that step too, makes the
+bucket of the long-lived roots' states, the module's `root_states`
+([gcp-roots.md](gcp-roots.md#the-states-and-the-repository)); copies the image into the instance's
 repository by its digest from ghcr (skipped when the repository
 holds the image of the same inputs); deploys the fake
 GitHub on Cloud Run (`<prefix>-github`, its own account and secrets, the
 control repository's config among them (the secret `<prefix>-control`,
 which the image's `/stand/control/demo/control/main/sandcastle.yaml` links
-to, so that two keys starting at once each serve their own),
+to, so that two keys starting at once each serve their own, and the code of
+`demo/platform`'s roots, linked the same way),
 and its state in a bucket of its own, `<prefix>-github-state-<number>`
 (`fake-github --state-bucket`), which only its account reads and writes:
 Cloud Run replaces its instance at will, and the replacement reads it back,
@@ -141,8 +144,10 @@ and waits for it (`gcloud run jobs execute … --wait`: `serve` runs no
 reconciler on `gcp`, and that pass finds the seeded config rather than the
 first tick); approves the seeded config as
 the approver; grants the host's `gcloud` account Token Creator on the
-converge identity (the stand's grant, outside the module) and waits until
-it can act as it; and prints `gcp.env`, `SANDCASTLE_GCP_APPROVE` among it:
+converge identity and on the roots identity (the stand's grants, outside the
+module) and waits until it can act as each; opens the roots example's two pull
+requests and waits for their replies ([gcp-roots.md](gcp-roots.md#what-the-start-prints));
+and prints `gcp.env`, `SANDCASTLE_GCP_APPROVE` among it:
 the approver's step on a staging that waits for approval, the first
 staging of the example among them, REST's equivalent of the local
 stand's, `curl -sS -X POST --data-binary '' "<serve>/v1/approvals/<id>" -H
@@ -151,7 +156,8 @@ token, `<id>` the result block's `approval.id`), which its last line on
 stderr says too. Everything it makes carries the
 label `sandcastle-stand=<key>` (a service account: its description).
 
-The control repository's config (`main`, `gcp_control`) stages two
+The control repository's config (`main`, `gcp_control`) lists `demo/platform`
+among `repos` and its two roots as `roots`, and stages two
 services with Google Cloud's example stack, `stack/` of `demo/infra-gcp`
 (its `env_secrets` maps the stack's variable `demo_secret`, by
 `TF_VAR_demo_secret`, to that secret, and the site service also serves a
@@ -234,7 +240,7 @@ jobs (so no execution makes a service after the services are listed) and service
 version, the Artifact Registry repositories, the secrets, the instance's Cloud Logging
 view (`views`, of the `_Default` bucket; its description is the owner), the project
 bindings of its service accounts (their `deleted:` forms too), the accounts
-(the stand's grant goes with the converge identity); then the stand's
+(the stand's grants go with the converge and the roots identity); then the stand's
 directory. The env secret goes with the secrets (the key's label selects it)
 and is counted in the inventory's `secrets`. What the stagings made goes with them: their services by the
 key's label, their IaC states and locks with the state bucket, their build
@@ -245,8 +251,8 @@ keeps its directory when something stays. Then it lists each kind again,
 and that inventory decides: anything the key still owns, or a kind it could
 not list again, fails it (exit 1) and keeps its directory. It
 prints, `eval`-able, `SANDCASTLE_GCP_INVENTORY` (`<kind>=<count>` of what
-the key still owns: `schedules`, the Scheduler job, `jobs`, the converge
-and reconcile jobs, `tags`, the instance's tag key, and `views`, its log view, among them; each
+the key still owns: `schedules`, the Scheduler job, `jobs`, the converge,
+reconcile and roots jobs, `tags`, the instance's tag key, and `views`, its log view, among them; each
 one left is named on stderr; then `shared-state=<count>`, the stand's
 shared state's bucket among the `buckets`: the only shared state it
 removes, never another bucket such as the owner's `fixmate-r0-tfstate`),
@@ -285,8 +291,10 @@ by hand) and
 `reused`: the instance's repository or ghcr held it), `_IMAGE_BUILD_ID` and
 `_IMAGE_BUILD_DURATION` (the URL of the Actions run that built it for this
 start and how long the start waited for it in seconds, such as `431s`;
-each `unknown` when reused or no run was found); and the deployed sizes
-`SANDCASTLE_GCP_<SIZE>` of each name above. Its stderr says the spend
+each `unknown` when reused or no run was found); the deployed sizes
+`SANDCASTLE_GCP_<SIZE>` of each name above; and the approver's CLI and its login,
+the script of one pass and the long-lived roots' lines
+([gcp-roots.md](gcp-roots.md#what-the-start-prints)). Its stderr says the spend
 first, then the image's build and the sizes.
 
 The fake GitHub moves `demo/infra-gcp`'s default branch to `module-change`,

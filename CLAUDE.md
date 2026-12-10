@@ -54,5 +54,6 @@ gets its row in the change that brings it.
 | `demo/basis.md` | you walk a basis given over the CLI, REST or MCP on the stand |
 | `demo/app.md` | you walk the GitHub App on the stand: installation tokens, redelivery, the newest command, replies by `reconcile`, compare links, a PR without its branch, the MCP skills |
 | `demo/gcp.md` | you walk the Google Cloud stand: `gcp-up`, `gcp-down`, what they print, the converge identity's attempts, the fake GitHub's credential, a staging from create to destroy |
+| `demo/gcp-roots.md` | you use long-lived roots on the Google Cloud stand: their bucket and repository, the lines the start prints, which access each script holds, the slow apply, the interrupt, drift, what the teardown removes |
 
 A big reference is read by section: `grep -n '^##' <file>`, then that section.

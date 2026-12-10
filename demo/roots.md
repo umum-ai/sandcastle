@@ -104,7 +104,8 @@ For the repository the start prints:
 
 With both stands up, stack-up's block starts with these lines, so that a
 runner's tail drops them before any other: all are in the file
-`SANDCASTLE_STACK_ENV`. The Google Cloud stand refuses roots and prints none.
+`SANDCASTLE_STACK_ENV`. The Google Cloud stand has the same example, its lines
+named `SANDCASTLE_GCP_ROOTS_…` ([gcp-roots.md](gcp-roots.md)).
 
 The PRs, their comments and pushes live in the fake GitHub's memory: a
 restart of it forgets them. The next start opens them again, but `serve`

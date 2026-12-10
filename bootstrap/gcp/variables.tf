@@ -155,8 +155,8 @@ variable "github_webhook_secret" {
 }
 
 # The sizes, as Cloud Run takes them (a CPU such as 1 or 1000m, a memory such
-# as 512Mi or 1Gi); the stand overrides each but the roots job's from
-# SANDCASTLE_GCP_<SIZE>.
+# as 512Mi or 1Gi); the stand overrides each from SANDCASTLE_GCP_<SIZE>, the
+# roots job's always.
 
 variable "serve_cpu" {
   description = "serve's vCPU."

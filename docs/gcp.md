@@ -452,8 +452,8 @@ Cloud Run takes it, `1` or `1000m`, a memory `512Mi` or `1Gi`): `serve_cpu` /
 `converge_cpu` / `converge_memory` (1 / 1Gi) and `roots_cpu` / `roots_memory`
 (null: the converge job's); each is an output of the same name, beside `reconcile_job` (`<prefix>-reconcile`, the Cloud Run job of
 `sandcastle reconcile`) and `scheduler_job` (`<prefix>-tick`, the Cloud
-Scheduler job that runs it every 5 minutes). The stand overrides a size but the roots' from
-`SANDCASTLE_GCP_<SIZE>` and prints what it deployed ([the
+Scheduler job that runs it every 5 minutes). The stand overrides a size from
+`SANDCASTLE_GCP_<SIZE>`, the roots job's always (1 / 512Mi), and prints what it deployed ([the
 stand](../demo/gcp.md#what-it-prints)).
 
 The stand's fake GitHub is no part of the module: `gcp-up.sh` deploys it beside
@@ -461,8 +461,8 @@ it, one instance with CPU always allocated. Cloud Run replaces an instance at
 will (48's first walk saw it twice in ten minutes) and a replacement starts
 empty, possibly while the old instance still serves. So the fake keeps what it
 records (PRs, issues, pins, comments, commit statuses, each commit pushed,
-merged or created with its tree, the branches moved, the tokens and their
-requests, the App's delivery log) in one record of a Store: a directory's
+merged or created with its tree, the branches moved, the [slow
+apply](../demo/gcp-roots.md#the-slow-apply) and the ids seen, the tokens and their requests, the App's delivery log) in one record of a Store: a directory's
 (`fake-github --state-dir`), here an object of a bucket of the stand,
 `<prefix>-github-state-<number>` (`fake-github --state-bucket`, through Cloud
 Storage's JSON API with the metadata server's token), which only the fake's own
