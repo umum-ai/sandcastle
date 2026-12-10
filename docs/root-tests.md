@@ -13,6 +13,7 @@ run test:acceptance -- <part of a name>`.
 | `RootsWorld::new(&[branches])` (`common/roots_world.rs`) | `serve`'s router and core on the in-memory Store and the test's clock, acting as the App on the fake GitHub served in the process; the roots `network`, `app` (following it) and `dns` of `demo/hello` (`PLATFORM`), `edge` of a second installation; a pass runs when the test calls `w.pass()` | a scenario step by step: nearly all |
 | `Flow::new(&[branches])`, `Flow::drifting` (`roots/flow_world.rs`) | a `RootsWorld` whose `serve` runs its own background loop; the test lets seconds of the clock go by (`seconds`, `follow`) and never calls a pass | that a step needs no command and no tick |
 | `harness_on(config)` (`roots.rs`) | the core on the GitHub double, no fake GitHub | selection, ids and the reply of a push |
+| `Roots::new()`, `Roots::quiet()` with the day's drift plan recorded already (`crates/sandcastle/tests/it/gcp_world/roots.rs`) | an instance on Google Cloud on the doubles of its APIs, the fake GitHub beside it; passes are `sandcastle reconcile`'s, the runs executions of the roots job, each in an empty directory | the runs, their marks, lease and recovery on Google Cloud |
 | `crates/sandcastle/tests/it/stack_lib/stand_walks_the_roots_example.rs` | the printed commands of the stand, on shims | what the stand prints |
 
 ## From a branch to a merge
@@ -32,12 +33,21 @@ Each step is a helper; a later one takes the steps before it.
 | a drift plan run | `drift_plan::ran`, `drift_plan::plan_now` |
 | the roots' status over REST | `status::status`, `status::states` |
 
+On Google Cloud the steps are methods of `Roots`: `open(NETWORK)`, `approve`,
+`apply`, `pass`, then `executions(verb)` and `run`; an execution stands idle
+until `run`, or at once under `stand.runs(Runs::Converge)`. `Due::new(kind)`
+(`gcp_world/roots_kinds.rs`) is a world whose next pass launches a plan, an
+apply or a drift run, for a scenario that holds for each of `Kind::ALL`.
+
 ## The doubles, by fault
 
 | Fault | Double |
 |---|---|
 | a plan, an apply or a drift plan that fails, a root that drifted, a tool held midway | `FakePlans` (`common/root_plans.rs`): `fails`, `apply_fails`, `drifted`, `hold`; what it was given: `planned`, `applies` |
 | an execution or a process killed, a launch whose answer is lost | `FakeExecutor` (`common/executor.rs`): `kill`, `lose`; what was started: its `roots`, `applies`, `drifts` |
+| on Google Cloud: a launcher killed in a pass; a container killed at a point, or run late whatever Cloud Run reports | `Roots::passing`; `Roots::killed_at`, `Stand::root_container` (`gcp_world/roots.rs`) |
+| on Google Cloud: an answer of `jobs.run` lost, an execution made late | the Cloud Run double's `Pause::Lost`, `Runs::land` (`sandcastle-gcp/src/double/run`) |
+| on Google Cloud: what each `tofu` was given, one held midway | `RootsTofu` (`gcp_world/roots_tofu.rs`): `ran`, `hold` |
 | an execution or a command stopped at a named point | `w.h.faults.arm(point)`, `.hold(point)`: the points are listed in `sandcastle-core/src/faults.rs` |
 | a write of the Store held, so that another comes first | `w.h.store.hold(\|key, value\| …)`; the keys: `sandcastle_core::roots::keys` |
 | GitHub down, slow, or an answer lost | `w.down(path)`, `w.gate.arm`, `w.gate.answer` then `w.land` |
@@ -52,5 +62,7 @@ In `roots/`, by subject: selection and pushes `pushes`, `stale`, `moves`,
 what counts as applied `admission`; holds `lock`, `unlock`; the base
 `merge_advance`, `moved_base`, `overlaps`; drift `drift`, `drift_lost`,
 `drift_plan`; the flow with no command `flow`, `flow_*`; tokens `tokens`;
-status `status`. The CLI's are `crates/sandcastle/tests/it/cli/roots*.rs`,
+status `status`; a run replaced while its tool ran `replaced`. Google Cloud's
+are `crates/sandcastle/tests/it/gcp_roots_*.rs`, the module's
+`bootstrap_gcp_roots` beside them. The CLI's are `crates/sandcastle/tests/it/cli/roots*.rs`,
 the stand's `crates/sandcastle/tests/it/stack_lib/stand_*roots*.rs`.
