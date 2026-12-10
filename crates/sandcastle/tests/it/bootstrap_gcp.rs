@@ -363,7 +363,7 @@ fn the_sizes_are_variables_with_their_defaults_and_outputs() {
     }
     assert_eq!(
         attr(block("output", "reconcile_job"), "value"),
-        "local.reconcile_job"
+        "local.gcp.reconcile_job"
     );
     assert_eq!(
         attr(block("output", "scheduler_job"), "value"),

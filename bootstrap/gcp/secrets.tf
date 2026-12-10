@@ -33,6 +33,7 @@ locals {
     instance           = var.prefix
     converge_job       = local.converge_job
     roots_job          = local.roots_job
+    reconcile_job      = local.reconcile_job
     service_account    = google_service_account.service.email
     deployer_account   = google_service_account.deployer.email
     builder_account    = google_service_account.builder.email

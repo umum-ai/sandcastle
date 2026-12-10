@@ -119,6 +119,9 @@ pub struct GcpCloud {
     /// The Cloud Run job whose executions run the long-lived roots' plans,
     /// applies and drift plans.
     pub roots_job: String,
+    /// The Cloud Run job whose executions run `sandcastle reconcile`: on
+    /// the tick, and when a pass is due at once.
+    pub reconcile_job: String,
     /// The identities of PRD §11.3, by email: `serve`'s, the converge
     /// job's, Cloud Build's, the stagings' services' and the roots job's.
     pub service_account: String,

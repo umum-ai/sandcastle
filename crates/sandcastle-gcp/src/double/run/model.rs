@@ -2,7 +2,11 @@
 //! resources in the proto3 JSON mapping (a count at 0 and an unset time
 //! left out).
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::http::StatusCode;
 use sandcastle_core::{clock::Clock, clock::SystemClock, staging::rfc3339};
@@ -14,6 +18,8 @@ use super::{End, Pause, Ran};
 pub(super) struct Inner {
     /// Each job by its full name.
     pub jobs: BTreeMap<String, Job>,
+    /// The jobs run without overrides alone ([`super::Runs::invoked_job`]).
+    pub invoked: BTreeSet<String>,
     /// In the order they were created.
     pub executions: Vec<Execution>,
     /// The next run request to hold, of any job or of this one.

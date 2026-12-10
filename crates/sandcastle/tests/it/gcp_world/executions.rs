@@ -3,12 +3,14 @@
 //! its first argument, `converge` (the staging's
 //! execution, told by [`Ended`]) or `remove` (the remover, told by
 //! [`Removed`]); one of the roots job the run of its arguments
-//! ([`Stand::root_container`], told with what it returned), each on settings whose secret area is empty and in the
+//! ([`Stand::root_container`], told with what it returned); one of the
+//! reconcile job the passes of `sandcastle reconcile`, a process of its own
+//! (its lines kept in `Stand::passed`). The first two run on settings whose secret area is empty and in the
 //! stand's world, stopping at the points `Stand::faults` arms. The test
 //! cancels one ([`Stand::cancel`]) or loses it ([`Stand::lose`]): its run
 //! stops where it is, as Cloud Run's would.
 
-use std::sync::Weak;
+use std::sync::{Arc, Mutex, Weak};
 
 use sandcastle::gcp::Execution;
 use sandcastle_core::{clock::Clock, ops::LEASE_LIVENESS, staging::ResultBlock};
@@ -17,13 +19,13 @@ use sandcastle_gcp::{
     executor::{REPOS_VAR, TOKEN_VAR},
 };
 
-use super::{JOB, Stand, roots::ROOTS_JOB};
+use super::{JOB, RECONCILE_JOB, Stand, roots::ROOTS_JOB};
 
-/// What an execution of the converge job or of the roots job does.
+/// What an execution of the converge, the roots or the reconcile job does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Runs {
     /// Runs what its arguments say (`converge` or `remove`; a run of the
-    /// roots), then ends as it did.
+    /// roots), or the passes of `sandcastle reconcile`, then ends as it did.
     Converge,
     /// Ends failed at once, as a crashed container.
     Die,
@@ -62,7 +64,7 @@ pub struct Removed {
 /// double as the execution is created.
 pub fn execution(stand: &Weak<Stand>, ran: Ran) {
     let Some(stand) = stand.upgrade() else { return };
-    if ran.job != JOB && ran.job != ROOTS_JOB {
+    if ![JOB, ROOTS_JOB, RECONCILE_JOB].contains(&ran.job.as_str()) {
         let _ = stand.migrated_tell.send(ran.clone());
         if *stand.migrations.lock().unwrap() == Migrations::Succeed {
             let job = ran.job.rsplit('/').next().unwrap();
@@ -77,13 +79,23 @@ pub fn execution(stand: &Weak<Stand>, ran: Ran) {
     match runs {
         Runs::Idle => {}
         Runs::Die => stand.google.run.end(&ran.name, End::Failed),
+        Runs::Converge if ran.job == RECONCILE_JOB => {
+            let (name, tasks) = (ran.name.clone(), stand.tasks.clone());
+            // held until the run is recorded: a cancel never misses it
+            let mut tasks = tasks.lock().unwrap();
+            let task = tokio::spawn(async move {
+                let passed = stand.reconcile_container().await;
+                stand.ended(&ran.name, ended(passed.is_ok()));
+            });
+            tasks.insert(name, task);
+        }
         Runs::Converge if ran.job == ROOTS_JOB => {
             let (name, tasks) = (ran.name.clone(), stand.tasks.clone());
             // held until the run is recorded: a cancel never misses it
             let mut tasks = tasks.lock().unwrap();
             let task = tokio::spawn(async move {
                 let returned = stand.root_container(&ran).await;
-                stand.google.run.end(&ran.name, ended(returned.is_ok()));
+                stand.ended(&ran.name, ended(returned.is_ok()));
                 let _ = stand.rooted_tell.send((ran, returned));
             });
             tasks.insert(name, task);
@@ -126,6 +138,42 @@ const fn ended(ok: bool) -> End {
 }
 
 impl Stand {
+    /// Reports the end of the execution `name`.
+    fn ended(&self, name: &str, end: End) {
+        self.google.run.end(name, end);
+        self.ended_one.notify_waiters();
+    }
+
+    /// The container of an execution of the reconcile job: `sandcastle
+    /// reconcile` with `serve`'s secrets.
+    async fn reconcile_container(&self) -> Result<(), String> {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let said = lines.clone();
+        let ops = self.start().reconciler().unwrap();
+        let ops = ops.saying(Arc::new(move |line| {
+            said.lock().unwrap().push(line.to_owned());
+        }));
+        let passed = sandcastle_server::passes(&ops).await;
+        let lines = std::mem::take(&mut *lines.lock().unwrap());
+        self.passed.lock().unwrap().push(lines);
+        passed
+    }
+
+    /// Returns once no execution of the roots' runs or of a pass runs, nor
+    /// will: each launches what follows it before it ends.
+    pub async fn settled(&self) {
+        let google = &self.google.run;
+        loop {
+            let one = self.ended_one.notified();
+            let of = |e: &Ran| [ROOTS_JOB, RECONCILE_JOB].contains(&e.job.as_str());
+            let all = google.executions().into_iter();
+            if !all.filter(of).any(|e| google.running(&e.name)) {
+                return;
+            }
+            one.await;
+        }
+    }
+
     /// The next execution of a migration job, once created.
     pub async fn migration(&self) -> Ran {
         self.migrated.lock().await.recv().await.unwrap()

@@ -13,7 +13,7 @@ use crate::{
     faults::Faults,
     providers::{
         Builder, Documents, Executor, GitHub, HookDeliveries, Images, IssueComments, NoDocuments,
-        NoSecrets, NoSharedStates, Registry, Remover, RepoTokens, Secrets, SharedStates,
+        NoSecrets, NoSharedStates, Passes, Registry, Remover, RepoTokens, Secrets, SharedStates,
         StateBackend,
     },
     store::Store,
@@ -26,6 +26,7 @@ pub use configs::Approval;
 pub use converge::{Converge, superseded};
 pub use errors::OpError;
 pub(crate) use journal::{read, release};
+pub use passes::{LAUNCH_ANSWER, PASSES, launch_pass};
 pub use reconcile::Pass;
 pub use remover::REMOVER;
 
@@ -42,6 +43,7 @@ mod errors;
 mod guards;
 mod journal;
 mod lease;
+mod passes;
 mod probe;
 mod reads;
 mod reconcile;
@@ -121,11 +123,13 @@ pub struct Ops {
     /// go on (an apply admitted, an unlock, a run ended, a step a pass
     /// made): the background loop runs a pass at once (one told during a
     /// pass runs another after it: the notification is kept until the loop
-    /// waits).
+    /// waits). Where no loop runs, a pass is launched ([`Ops::launch_due`]).
     pub(crate) merge_due: tokio::sync::Notify,
     /// The runs of roots a pass saw unfinished, whose ends the background
     /// loop follows ([`crate::roots::WATCH`]).
     pub(crate) followed: crate::roots::Followed,
+    /// The test merges the last pass found GitHub computing still.
+    pub(crate) lagging: crate::roots::Lagging,
     admitting: Admitting,
     launching: Launching,
     /// GitHub.s issue comments as the bot: `serve` reads permissions and
@@ -139,6 +143,9 @@ pub struct Ops {
     /// Launches the removal a pass finds owed ([`Ops::with_remover`]);
     /// none: the pass removes it itself.
     pub remover: Option<Arc<dyn Remover>>,
+    /// Launches the passes due at once ([`Ops::with_passes`]); none: the
+    /// background loop runs them.
+    pub passes: Option<Arc<dyn Passes>>,
     /// The GitHub App, asked for the installation of each repository of a
     /// config before it is approved ([`Ops::with_installations`]); none:
     /// not asked.
@@ -216,11 +223,13 @@ impl Ops {
             approved: tokio::sync::Notify::new(),
             merge_due: tokio::sync::Notify::new(),
             followed: crate::roots::Followed::default(),
+            lagging: crate::roots::Lagging::default(),
             admitting: Admitting::default(),
             launching: Launching::default(),
             comments: None,
             hooks: None,
             remover: None,
+            passes: None,
             installations: None,
             secrets: Arc::new(NoSecrets),
             states: Arc::new(NoSharedStates),

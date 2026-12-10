@@ -95,7 +95,7 @@ pub fn status(code: &str) -> StatusCode {
         | "superseded" => StatusCode::CONFLICT,
         "unresolved_ref" | "fork_pr" | "request_id_reused" | "config_problems"
         | "unknown_basis" => StatusCode::UNPROCESSABLE_ENTITY,
-        "github" => StatusCode::BAD_GATEWAY,
+        "github" | "github_unavailable" => StatusCode::BAD_GATEWAY,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }

@@ -20,7 +20,7 @@ use sandcastle_core::{
     config::Settings,
     faults::Faults,
     replies::marker,
-    roots::{RootPr, keys, reply_id},
+    roots::{RootPr, Run, keys, reply_id},
     webhook::signature,
 };
 use sandcastle_gcp::{
@@ -125,16 +125,26 @@ impl Stand {
         if ran.args[0] == "drift-run" {
             let tokens = serde_json::from_str(&ran.env[TOKENS_VAR]).unwrap();
             let drift = sandcastle::gcp::drift_run(&settings, &world, me, tokens);
-            return drift.map_err(text)?.run(&run).await.map_err(failed);
+            let returned = drift.map_err(text)?.run(&run).await.map_err(failed);
+            self.after(&world, Run::Drift, (&run, ran)).await;
+            return returned;
         }
         let token = ran.env[TOKEN_VAR].clone();
         let root = sandcastle::gcp::root_run(settings, &world, me, &run, token).map_err(text)?;
-        match ran.args[0].as_str() {
-            "root-run" => root.run(&run).await.map(|set| set.is_some()),
-            "root-apply" => root.apply(&run).await,
+        let (kind, returned) = match ran.args[0].as_str() {
+            "root-run" => (Run::Plan, root.run(&run).await.map(|set| set.is_some())),
+            "root-apply" => (Run::Apply, root.apply(&run).await),
             verb => panic!("the roots job runs no {verb}"),
-        }
-        .map_err(failed)
+        };
+        self.after(&world, kind, (&run, ran)).await;
+        returned.map_err(failed)
+    }
+
+    /// What the command does once its run is over, as `main` does.
+    async fn after(&self, world: &World, kind: Run, (run, ran): (&str, &Ran)) {
+        let settings = self.execution_settings();
+        let launched = sandcastle::gcp::after_run(&settings, world, kind, run, &ran.name);
+        launched.await.unwrap();
     }
 }
 

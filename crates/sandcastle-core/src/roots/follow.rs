@@ -19,12 +19,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ops::{OpError, Ops},
-    store::StoreError,
+    store::{Store, StoreError},
 };
 
 use super::{
     ROOT_PRS,
-    apply::apply_read,
+    apply::{apply_read, outcomes_read},
     drift_plan::drift_run_read,
     keys::{ROOT_DRIFT, ROOT_LOCKS},
     run::{run_read, saved_set},
@@ -50,6 +50,25 @@ enum Stands {
     Runs,
     Ended,
     Dead,
+}
+
+/// Whether the execution `me` took the lease of the run `id`.
+///
+/// So it ended with an outcome or a failure for a pass to see; a container
+/// that started too late took none.
+///
+/// # Errors
+///
+/// When the Store fails or the run's record does not parse.
+pub fn led(store: &dyn Store, run: Run, id: &str, me: &str) -> Result<bool, StoreError> {
+    let holder = match run {
+        Run::Plan => run_read(store, id)?.and_then(|(_, r)| r.execution),
+        Run::Apply => outcomes_read(store, id)?.1.and_then(|o| o.execution),
+        Run::Drift => (drift_run_read(store)?.1)
+            .filter(|r| r.id == id)
+            .and_then(|r| r.execution),
+    };
+    Ok(holder.as_deref() == Some(me))
 }
 
 impl Ops {

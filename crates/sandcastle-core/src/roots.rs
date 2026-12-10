@@ -81,12 +81,14 @@ pub use drift_output::{DriftOutput, KEPT};
 pub use drift_plan::{DriftPlanned, DriftRepo, DriftRun, drift_run_read};
 pub use drift_run::DriftExecution;
 pub(crate) use follow::Followed;
-pub use follow::{Run, WATCH};
+pub use follow::{Run, WATCH, led};
 pub use keys::{ROOT_APPLIES, ROOT_DRIFT, ROOT_LOCKS, ROOT_PRS, ROOT_RUNS};
 pub use lease::{Holder, LaunchMark};
 pub use lock::{
     Hold, RootLock, RootLocks, RootUnlocked, UnlockAnswer, locks_read, reopened, waits,
 };
+pub(crate) use merge::Lagging;
+pub use merge::{LAG, LAGS};
 pub use plan::RootRun;
 pub use reply::{COMMENT_LIMIT, body};
 pub use run::{PlanSet, RootPlan, RunRecord, STARTS, lock_key, plan_key, run_read, set_id};

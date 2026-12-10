@@ -9,11 +9,18 @@
 //! the PR's selection is taken again on the moved base. A mergeability not
 //! computed yet, or a test merge whose parents are not the approved base
 //! commit and head (GitHub lags behind a move), is waited for: a later pass
-//! takes the PR up again, and the pass goes on meanwhile. An unmergeable PR
+//! takes the PR up again, and the pass goes on meanwhile; on gcp, whose tick
+//! is far, its execution makes one every [`LAG`] for [`LAGS`] ([`Ops::goes_on`]). An unmergeable PR
 //! is recorded so. Else, the write token in hand and the PR's live head
 //! and base, then its record, read again unchanged after those reads,
 //! Sandcastle creates its own commit of the test merge's tree with those
 //! two parents and that token, and records its SHA: no branch moves.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use crate::{
     basis::Basis,
@@ -24,10 +31,23 @@ use crate::{
 
 use super::{ROOT_PRS, RootPr, event::unavailable, put, read};
 
+/// How soon, on gcp, a pass follows one that found GitHub computing a test
+/// merge.
+pub const LAG: Duration = Duration::from_secs(3);
+
+/// How long those passes follow for one approval, from the first such read.
+pub const LAGS: Duration = Duration::from_mins(1);
+
+/// The approval ids whose test merge the last pass found GitHub computing
+/// still, each with when a pass found it so first.
+pub type Lagging = Mutex<BTreeMap<String, Duration>>;
+
 /// What a pass did of one PR's approval.
 pub(super) enum Done {
     /// Nothing to do, or waiting on GitHub: a later pass looks again.
     Nothing,
+    /// Waiting for the test merge GitHub computes for this approval id.
+    Lags(String),
     Line(String),
 }
 
@@ -45,6 +65,7 @@ impl Ops {
             return Ok(());
         };
         let writable = writable(&config);
+        let mut lagging = BTreeMap::new();
         for key in keys {
             let pr = read_key(&*self.store, &key);
             let Some(basis) = pr.and_then(|pr| Basis::parse(&pr.basis).ok()) else {
@@ -53,10 +74,27 @@ impl Ops {
             match self.merge_commit(&config, &basis, &writable).await {
                 Ok(Done::Line(line)) => done.push(line),
                 Ok(Done::Nothing) => {}
+                Ok(Done::Lags(id)) => {
+                    let since = self.lagging().get(&id).copied();
+                    lagging.insert(id, since.unwrap_or_else(|| self.clock.now()));
+                }
                 Err(e) => eprintln!("the merge commit of {}#{}: {e}", basis.repo, basis.number),
             }
         }
+        *self.lagging() = lagging;
         Ok(())
+    }
+
+    fn lagging(&self) -> MutexGuard<'_, BTreeMap<String, Duration>> {
+        // each write of it is whole
+        (self.lagging.lock()).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the last pass found GitHub computing a test merge it has
+    /// waited for less than [`LAGS`].
+    pub(crate) fn lags(&self) -> bool {
+        let now = self.clock.now();
+        self.lagging().values().any(|since| now < *since + LAGS)
     }
 
     async fn merge_commit(
@@ -134,15 +172,15 @@ impl Ops {
                     .await;
             }
             (Some(true), Some(commit)) => commit,
-            // GitHub computes it: a later pass looks again
-            _ => return Ok(Done::Nothing),
+            // GitHub computes it
+            _ => return Ok(Done::Lags(id)),
         };
         let what = format!("the test merge commit {commit} of {shown}");
         let test = self.bounded(&what, self.github.git_commit(&basis.repo, &commit));
         let test = test.await.map_err(|e| unavailable(format!("{e:#}")))?;
         let Some(test) = test.filter(|t| t.parents == parents) else {
             // a test merge of an older base or head: GitHub lags behind
-            return Ok(Done::Nothing);
+            return Ok(Done::Lags(id));
         };
         // the write token first: its mint takes time too
         let what = format!("the write token of {shown}");

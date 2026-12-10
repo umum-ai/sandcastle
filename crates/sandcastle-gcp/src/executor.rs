@@ -31,7 +31,7 @@ use async_trait::async_trait;
 use reqwest::{Method, StatusCode};
 use sandcastle_core::{
     clock::Clock,
-    providers::{Executor, Launch, Remover, RepoTokens},
+    providers::{Executor, Launch, Passes, Remover, RepoTokens},
     roots::{LaunchMark, Run, keys::LAUNCHES},
     store::Store,
 };
@@ -56,6 +56,8 @@ pub struct CloudRun {
     pub job: String,
     /// The same of the roots job.
     pub roots_job: String,
+    /// The same of the reconcile job.
+    pub reconcile_job: String,
     /// The `--settings` path in the job's container.
     pub settings: String,
     pub credentials: Arc<Credentials>,
@@ -403,5 +405,17 @@ impl Remover for CloudRun {
     async fn launch(&self, key: &str) -> anyhow::Result<String> {
         let args = ["remove", "--settings", &self.settings, "--launch", key];
         self.converge(key, &args, None).await
+    }
+}
+
+/// A pass is an execution of the reconcile job as the scheduler launches it:
+/// no overrides, which the identities that launch it may not give.
+#[async_trait]
+impl Passes for CloudRun {
+    async fn launch(&self) -> anyhow::Result<()> {
+        let url = self.url(&self.reconcile_job, ":run");
+        self.call::<Operation>(Method::POST, &url, Some(&json!({})))
+            .await
+            .map(drop)
     }
 }

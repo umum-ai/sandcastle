@@ -65,6 +65,7 @@ pub const STATE: &str = "state";
 pub const SOURCE: &str = "source";
 pub const IMAGES: &str = "europe-west1-docker.pkg.dev/p/sc-images";
 pub const JOB: &str = "projects/p/locations/europe-west1/jobs/converge";
+pub const RECONCILE_JOB: &str = "projects/p/locations/europe-west1/jobs/reconcile";
 /// The shared state the instance settings list (`cloud.gcp.read_state`):
 /// the object `stand/default.tfstate` of the bucket `shared`.
 pub const SHARED_STATE: &str = "gs://shared/stand";
@@ -140,6 +141,10 @@ pub struct Stand {
     /// Each execution of the roots job that ran, and what it returned.
     rooted: tokio::sync::Mutex<mpsc::UnboundedReceiver<(Ran, roots::Returned)>>,
     rooted_tell: mpsc::UnboundedSender<(Ran, roots::Returned)>,
+    /// What each execution of the reconcile job said, once it ended.
+    pub passed: Mutex<Vec<Vec<String>>>,
+    /// Told of each end of an execution the stand ran.
+    ended_one: tokio::sync::Notify,
     migrated: tokio::sync::Mutex<mpsc::UnboundedReceiver<Ran>>,
     migrated_tell: mpsc::UnboundedSender<Ran>,
 }
@@ -194,6 +199,7 @@ impl Stand {
         google.accept_as(roots::ROOTS_TOKEN, roots::ROOTS_ACCOUNT);
         google.run.job(JOB);
         google.run.job(roots::ROOTS_JOB);
+        google.run.invoked_job(RECONCILE_JOB);
         google
             .logging
             .view(&sandcastle_gcp::jobs::view(PROJECT, INSTANCE));
@@ -231,6 +237,8 @@ impl Stand {
             removed_tell,
             rooted: tokio::sync::Mutex::new(rooted),
             rooted_tell,
+            passed: Mutex::default(),
+            ended_one: tokio::sync::Notify::new(),
             migrated: tokio::sync::Mutex::new(migrated),
             migrated_tell,
         });

@@ -288,7 +288,7 @@ impl Drop for Advancing<'_> {
 fn lines(done: Result<Done, OpError>) -> Result<Vec<String>, OpError> {
     Ok(match done? {
         Done::Line(line) => vec![line],
-        Done::Nothing => Vec::new(),
+        Done::Nothing | Done::Lags(_) => Vec::new(),
     })
 }
 

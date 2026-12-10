@@ -107,7 +107,7 @@ output "project_number" {
 
 output "reconcile_job" {
   description = "The Cloud Run job of `sandcastle reconcile`."
-  value       = local.reconcile_job
+  value       = local.gcp.reconcile_job
 }
 
 output "scheduler_job" {

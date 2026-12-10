@@ -108,6 +108,18 @@ impl Runs {
         self.labelled_job(name, &[], "", Duration::ZERO, 1);
     }
 
+    /// Creates the job `name` as [`Runs::job`] does, its callers invokers of
+    /// it alone: a run request with overrides, whatever they hold, is
+    /// answered 403.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn invoked_job(&self, name: &str) {
+        self.job(name);
+        self.state.lock().unwrap().invoked.insert(name.into());
+    }
+
     /// Makes the job `name` with `labels` and `tasks` tasks per execution,
     /// as `creator` at `at` since the epoch, or replaces it (its executions
     /// kept): its new `uid`.

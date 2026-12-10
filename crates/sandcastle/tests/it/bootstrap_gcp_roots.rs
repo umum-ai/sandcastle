@@ -107,6 +107,8 @@ fn bootstrap_gcp_roots_settings_name_the_job_and_the_identity() {
     let gcp = local(&blocks, "gcp");
     let gcp = object(&gcp);
     assert_eq!(value(gcp, "roots_job").to_string(), "local.roots_job");
+    let reconcile = value(gcp, "reconcile_job").to_string();
+    assert_eq!(reconcile, "local.reconcile_job");
     assert_eq!(
         value(gcp, "roots_account").to_string(),
         "google_service_account.roots.email"

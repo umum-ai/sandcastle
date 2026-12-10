@@ -83,6 +83,7 @@ pub async fn check(scope: &Scope<'_>) -> anyhow::Result<Checked> {
         base: bases.run.clone(),
         job: job.clone(),
         roots_job: String::new(),
+        reconcile_job: String::new(),
         settings: "/nowhere".into(),
         credentials: api.credentials.clone(),
         store,

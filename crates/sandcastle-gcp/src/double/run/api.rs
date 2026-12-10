@@ -34,7 +34,7 @@ pub(in crate::double) fn routes() -> Router<Arc<Google>> {
 #[serde(default, rename_all = "camelCase")]
 struct RunJobRequest {
     etag: Option<String>,
-    overrides: Overrides,
+    overrides: Option<Overrides>,
 }
 
 #[derive(Deserialize, Default)]
@@ -133,6 +133,12 @@ async fn run(
     }
     let pause = {
         let mut state = google.run.state.lock().unwrap();
+        if request.overrides.is_some() && state.invoked.contains(&job) {
+            return error(
+                StatusCode::FORBIDDEN,
+                &format!("Permission 'run.jobs.runWithOverrides' denied on resource '{job}'"),
+            );
+        }
         let current = state.jobs.get(&job).map(|j| j.etag.clone());
         if request.etag.is_some_and(|e| current.is_none_or(|c| c != e)) {
             return error(
@@ -149,7 +155,8 @@ async fn run(
     if pause == Some(Pause::Before) {
         google.run.hold().await;
     }
-    let container = request.overrides.container_overrides.into_iter().next();
+    let overrides = request.overrides.unwrap_or_default();
+    let container = overrides.container_overrides.into_iter().next();
     let container = container.unwrap_or_default();
     let env = container.env.into_iter().map(|v| (v.name, v.value));
     if let Some(Pause::Lost { created, then }) = pause {

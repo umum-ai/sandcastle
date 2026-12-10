@@ -6,6 +6,8 @@
 //! images repository alone and never touches the instance's own service
 //! and jobs.
 
+use sandcastle_core::ops::PASSES;
+
 use crate::bootstrap_gcp::{attr, blocks, grants, local, nested, resource};
 
 /// An expression's text without its layout's whitespace.
@@ -117,6 +119,8 @@ fn a_refused_tick_and_a_failed_pass_are_retried_within_the_period() {
     assert!(retries >= 1, "{retries}");
     let timeout = seconds(&attr(task, "timeout"));
     assert!(timeout * 3 <= PERIOD * 2, "{timeout}");
+    // the last pass of an execution begins with half of it left
+    assert!(PASSES.as_secs() * 2 <= timeout, "{timeout}");
     // converge's executions are never retried: a retry is a start the
     // journal does not count
     let converge = resource(&blocks, "google_cloud_run_v2_job", "converge");

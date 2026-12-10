@@ -68,6 +68,7 @@ async fn world(minter: Minter) -> World {
         base: base.clone(),
         job: JOB.into(),
         roots_job: ROOTS_JOB.into(),
+        reconcile_job: String::new(),
         settings: "/etc/sandcastle/settings.yaml".into(),
         credentials: credentials.clone(),
         store: Arc::new(GcsStore::new(&base, "store", credentials)),

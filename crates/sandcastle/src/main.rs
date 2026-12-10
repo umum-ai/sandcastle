@@ -15,7 +15,7 @@ use sandcastle_core::{
     config::Settings,
     faults::Faults,
     ops::{APPROVERS, Converge, approvers},
-    roots::RootRun,
+    roots::{RootRun, Run},
 };
 use sandcastle_gcp::executor::{REPOS_VAR, TOKEN_VAR, TOKENS_VAR};
 
@@ -65,14 +65,15 @@ enum Command {
         listen: SocketAddr,
     },
     /// Run one reconciler pass against the instance settings and the
-    /// approved config, and exit: read the control repository's config
+    /// approved config, and exit (on gcp, run another while one is due at
+    /// once, for 90 seconds at most): read the control repository's config
     /// (pending when it differs from the approved one), resume
     /// the commands received and not admitted, start an execution for every
     /// staging whose latest seq converges without a live one, queue the
     /// expired ones' destroy, sweep what has been unreferenced for more than
     /// twice `limits.ttl`. The executions it starts outlive it. As `serve`,
     /// it acts on GitHub as the App and does not start without its id and
-    /// key. Its first line names the pass and its process.
+    /// key. Its first line names its process.
     Reconcile {
         #[arg(long)]
         settings: PathBuf,
@@ -265,24 +266,15 @@ fn serve(settings: &Path) -> anyhow::Result<axum::Router> {
     sandcastle::serve::serving(sandcastle::serve::start(settings)?, approvers)
 }
 
-/// `reconcile`: one pass, its process first, its lines printed.
+/// `reconcile`: its passes, their process first, their lines printed.
 async fn reconcile(settings: &Path) -> anyhow::Result<()> {
     let ops = sandcastle::serve::start(settings)?.reconciler()?;
     println!("{}", sandcastle::serve::header(&ops));
-    // A reclamation's lines are printed as they happen.
     let ops = ops.saying(Arc::new(|line| println!("{line}")));
     // the lines first, also of a pass the Store failed: then a non-zero
     // exit, which the reconcile job retries
-    let (lines, failed) = match sandcastle_server::pass(&ops).await {
-        Ok(lines) => (lines, None),
-        Err(f) => (f.lines, Some(f.error)),
-    };
-    for line in lines {
-        println!("{line}");
-    }
-    failed.map_or(Ok(()), |e| {
-        Err(anyhow::anyhow!("the pass could not do its work: {e}"))
-    })
+    let passed = sandcastle_server::passes(&ops).await;
+    passed.map_err(|e| anyhow::anyhow!("the pass could not do its work: {e}"))
 }
 
 /// `remove`: the remover execution on gcp, each removal printed.
@@ -400,9 +392,27 @@ fn root_run(settings: &Path, run: &str, launch: String) -> anyhow::Result<RootRu
     sandcastle::local::root_run::root_run(&settings, run, launch, &token)
 }
 
+/// On gcp, launches the pass that follows this execution of the run `id` of
+/// the roots; a failure is a line on stderr, never the run's.
+async fn ended(settings: &Path, run: Run, id: &str) {
+    let launched = async {
+        let settings = std::path::absolute(settings)?;
+        if is_gcp(&settings) {
+            let (world, me) = (World::google(&settings)?, execution_id()?);
+            gcp::after_run(&gcp::read(&settings)?, &world, run, id, &me).await?;
+        }
+        anyhow::Ok(())
+    };
+    if let Err(e) = launched.await {
+        eprintln!("launching a pass after the run {id}: {e:#}");
+    }
+}
+
 /// `root-run`: the root run of the plan set `run`.
 async fn plan(settings: &Path, run: &str, launch: String) -> anyhow::Result<()> {
-    match root_run(settings, run, launch)?.run(run).await? {
+    let ran = root_run(settings, run, launch)?.run(run).await;
+    ended(settings, Run::Plan, run).await;
+    match ran? {
         Some(_) => eprintln!("root run of the plan set {run}: saved"),
         None => eprintln!("root run of the plan set {run}: its lease is not this start's"),
     }
@@ -411,7 +421,9 @@ async fn plan(settings: &Path, run: &str, launch: String) -> anyhow::Result<()> 
 
 /// `root-apply`: the apply run of the plan set `run`.
 async fn apply(settings: &Path, run: &str, launch: String) -> anyhow::Result<()> {
-    if root_run(settings, run, launch)?.apply(run).await? {
+    let ran = root_run(settings, run, launch)?.apply(run).await;
+    ended(settings, Run::Apply, run).await;
+    if ran? {
         eprintln!("apply run of the plan set {run}: ended");
     } else {
         eprintln!("apply run of the plan set {run}: its lease is not this start's");
@@ -431,7 +443,9 @@ async fn drift(settings: &Path, run: &str, launch: String) -> anyhow::Result<()>
     } else {
         sandcastle::local::root_run::drift_run(&settings, launch, tokens)?
     };
-    if drift.run(run).await? {
+    let ran = drift.run(run).await;
+    ended(&settings, Run::Drift, run).await;
+    if ran? {
         eprintln!("drift plan {run}: ended");
     } else {
         eprintln!("drift plan {run}: its lease is not this start's");

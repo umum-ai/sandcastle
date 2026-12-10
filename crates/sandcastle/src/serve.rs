@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, bail};
+use axum::middleware::from_fn_with_state;
 use sandcastle_core::{config::Settings, ops::Ops};
 use sandcastle_gcp::process::Process;
 use sandcastle_github::{Bot, HttpDocuments, HttpGitHub};
@@ -113,7 +114,8 @@ impl Started {
     /// `serve`'s router, the approvers `approvers`, and its Ops, whose
     /// background loop `serve` runs beside it on the local adapter
     /// ([`serving`]). With a process (gcp), every request first renews its
-    /// record ([`gcp::awake`]).
+    /// record ([`gcp::awake`]), and last launches the pass it made due
+    /// ([`gcp::launching`]).
     ///
     /// # Errors
     ///
@@ -136,15 +138,17 @@ impl Started {
         );
         let router = match self.process {
             Some(process) => {
-                router.layer(axum::middleware::from_fn_with_state(process, gcp::awake))
+                let launching = from_fn_with_state(ops.clone(), gcp::launching);
+                router
+                    .layer(launching)
+                    .layer(from_fn_with_state(process, gcp::awake))
             }
             None => router,
         };
         Ok((ops, router))
     }
 
-    /// The Ops of one reconciler pass (`sandcastle reconcile`), replying
-    /// as the App's bot.
+    /// The Ops of `sandcastle reconcile`, replying as the App's bot.
     ///
     /// # Errors
     ///

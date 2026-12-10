@@ -287,6 +287,14 @@ pub trait Remover: Send + Sync {
     async fn launch(&self, key: &str) -> Result<String>;
 }
 
+/// Launches a reconciler pass in an execution of its own, where `serve`
+/// runs no loop (gcp).
+#[async_trait]
+pub trait Passes: Send + Sync {
+    /// Asks for it as the scheduler does, with nothing of its own.
+    async fn launch(&self) -> Result<()>;
+}
+
 /// The inputs of the stack contract (PRD §9.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StackInputs {

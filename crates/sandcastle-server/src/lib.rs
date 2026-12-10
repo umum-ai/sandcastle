@@ -79,7 +79,36 @@ pub struct Failed {
     pub error: String,
 }
 
-/// [`reconcile`] as `sandcastle reconcile` runs it.
+/// `sandcastle reconcile` as its process runs it: its lines said as each
+/// pass ends ([`Ops::say`]).
+///
+/// One pass; where passes are launched (gcp), then one more while
+/// any is due ([`Ops::goes_on`]), so that what comes due inside a pass waits
+/// for no other execution.
+///
+/// # Errors
+///
+/// The failure of the Store that failed a pass, the last then.
+pub async fn passes(ops: &Ops) -> Result<(), String> {
+    let began = ops.clock.now();
+    loop {
+        let (lines, failed) = match pass(ops).await {
+            Ok(lines) => (lines, None),
+            Err(f) => (f.lines, Some(f.error)),
+        };
+        for line in lines {
+            (ops.say)(&line);
+        }
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        if !ops.goes_on(began).await {
+            return Ok(());
+        }
+    }
+}
+
+/// One pass of [`passes`].
 ///
 /// Its lines, or, when the Store failed a part of it ([`sandcastle_core::ops::Pass::failed`]), the
 /// same lines and that failure, for the command to exit non-zero (the
