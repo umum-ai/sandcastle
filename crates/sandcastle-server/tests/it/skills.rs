@@ -165,7 +165,9 @@ async fn roots_guidance_is_served() {
         let h = &h;
         async move {
             let read = call(h, "resources/read", json!({"uri": uri})).await;
-            read["contents"][0]["text"].as_str().unwrap().to_owned()
+            // its lines are wrapped anywhere
+            let text = read["contents"][0]["text"].as_str().unwrap();
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
         }
     };
     let adopt = text("adopt-sandcastle").await;
@@ -176,7 +178,8 @@ async fn roots_guidance_is_served() {
         "a process on the instance's host",
         "`serve`'s environment less Sandcastle's own secrets",
         "must be reachable from",
-        "Roots do not run on Google Cloud yet",
+        "the roots identity",
+        "`root_states`",
     ] {
         assert!(adopt.contains(key), "{key}");
     }
