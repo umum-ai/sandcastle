@@ -1,0 +1,48 @@
+$ roots-drift network
+
+$ approver-cli drift-plan
+run: 2026-12-10.2
+running: false
+roots:
+- network
+- app
+skipped: {}
+
+$ approver-cli drift-plan 2026-12-10.2 network
+run: 2026-12-10.2
+root: network
+repo: demo/platform
+commit: 37af8e1aaa6f13148fbad695a971ce3f1310abd1
+at: 2026-12-10T00:23:37.644853169Z
+state: drifted
+output: |2
+
+  Initializing the backend...
+
+  Successfully configured the backend "local"! OpenTofu will automatically
+  use this backend unless the backend configuration changes.
+
+  Initializing provider plugins...
+  - terraform.io/builtin/terraform is built in to OpenTofu
+
+  OpenTofu has been successfully initialized!
+  terraform_data.network: Refreshing state... [id=5d194e90-2904-511a-6be2-98f59356532a]
+
+  OpenTofu used the selected providers to generate the following execution
+  plan. Resource actions are indicated with the following symbols:
+  -/+ destroy and then create replacement
+
+  OpenTofu will perform the following actions:
+
+    # terraform_data.network must be replaced
+  -/+ resource "terraform_data" "network" {
+        ~ id               = "5d194e90-2904-511a-6be2-98f59356532a" -> (known after apply)
+        ~ input            = "the network of 407495d6, changed by hand outside Sandcastle" -> "the network of 407495d6, changed"
+        ~ output           = "the network of 407495d6, changed by hand outside Sandcastle" -> (known after apply)
+        ~ triggers_replace = "the network of 407495d6, changed by hand outside Sandcastle" -> "the network of 407495d6, changed"
+      }
+
+  Plan: 1 to add, 0 to change, 1 to destroy.
+
+  Changes to Outputs:
+    ~ network = "the network of 407495d6, changed by hand outside Sandcastle" -> (known after apply)

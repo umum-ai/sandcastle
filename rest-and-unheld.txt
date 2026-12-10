@@ -1,0 +1,6 @@
+$ GET /v1/roots/demo/platform/1, Authorization: Bearer ***
+{"basis":"demo/platform#1","head":"1dfa172e69d25ca02c290fb009b03b9098c3599e","base":"main","base_sha":"37af8e1aaa6f13148fbad695a971ce3f1310abd1","approval":"9ad1fa9e7a19c592","approved":true,"approved_by":"demo-approver","roots":[{"root":"network","state":"applied","holder":null,"holder_url":null,"waits_for":null,"waits_for_url":null,"cause":null,"set":"92e593bcb6bbd2d0","merge_commit":"37af8e1aaa6f13148fbad695a971ce3f1310abd1"}],"sets":[{"id":"92e593bcb6bbd2d0","state":"applied","roots":["network"]},{"id":"8ef10779c5c21e66","state":"void","roots":[]}],"merge_commit":"37af8e1aaa6f13148fbad695a971ce3f1310abd1","merged":true,"github":{"merged":true,"base_tip":"37af8e1aaa6f13148fbad695a971ce3f1310abd1"}}
+HTTP 200
+
+$ approver-cli unlock-root demo/platform app
+root_not_held: no pull request holds the root `app` of demo/platform: nothing is released

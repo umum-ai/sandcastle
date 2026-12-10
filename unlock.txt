@@ -1,0 +1,183 @@
+$ approver-cli unlock-root demo/platform app
+repo: demo/platform
+root: app
+pr: demo/platform#2
+set: 64518502d1a1f759
+by: demo-approver
+at: 2026-12-10T00:21:18.51508611Z
+replanned: true
+approval: c8a88598cc7fa76c
+
+$ approver-cli roots demo/platform#2
+basis: demo/platform#2
+head: 72199395504bf77e34d87411360838cf648a248b
+base: main
+base_sha: 61b17d88f9ee6c21a91f96563a2ac8666cc7b454
+approval: c8a88598cc7fa76c
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: applied
+  holder: demo/platform#2
+  holder_url: http://127.0.0.1:35743/demo/platform/pull/2
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: bc12a74974453456
+  merge_commit: 21c87bcd1d5d050245c6fd51bd5847360396a608
+- root: app
+  state: apply_interrupted
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: 64518502d1a1f759
+  merge_commit: 21c87bcd1d5d050245c6fd51bd5847360396a608
+sets:
+- id: bc12a74974453456
+  state: void
+  roots:
+  - network
+- id: 64518502d1a1f759
+  state: applied
+  roots:
+  - app
+merge_commit: 21c87bcd1d5d050245c6fd51bd5847360396a608
+merged: false
+github:
+  merged: false
+  base_tip: 61b17d88f9ee6c21a91f96563a2ac8666cc7b454
+
+$ reconcile
+pass of sandcastle reconcile 1864444@29130313
+nothing to do: no delivery to redeliver, no receipt to settle, no staging to recover or expire, nothing to sweep or reclaim, no reply to write
+
+$ approver-cli roots demo/platform#2
+basis: demo/platform#2
+head: 72199395504bf77e34d87411360838cf648a248b
+base: main
+base_sha: 61b17d88f9ee6c21a91f96563a2ac8666cc7b454
+approval: c8a88598cc7fa76c
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: applied
+  holder: demo/platform#2
+  holder_url: http://127.0.0.1:35743/demo/platform/pull/2
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: bc12a74974453456
+  merge_commit: 21c87bcd1d5d050245c6fd51bd5847360396a608
+- root: app
+  state: planned
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: f31fc4c824b449ab
+  merge_commit: 21c87bcd1d5d050245c6fd51bd5847360396a608
+sets:
+- id: bc12a74974453456
+  state: void
+  roots:
+  - network
+- id: 64518502d1a1f759
+  state: void
+  roots:
+  - app
+- id: f31fc4c824b449ab
+  state: to_apply
+  roots:
+  - app
+merge_commit: 21c87bcd1d5d050245c6fd51bd5847360396a608
+merged: false
+github:
+  merged: false
+  base_tip: 61b17d88f9ee6c21a91f96563a2ac8666cc7b454
+
+$ approver-cli apply f31fc4c824b449ab
+id: f31fc4c824b449ab
+basis: demo/platform#2
+roots:
+- app
+by: demo-approver
+
+$ reconcile
+pass of sandcastle reconcile 1864595@29131084
+nothing to do: no delivery to redeliver, no receipt to settle, no staging to recover or expire, nothing to sweep or reclaim, no reply to write
+
+$ approver-cli roots demo/platform#2
+basis: demo/platform#2
+head: 72199395504bf77e34d87411360838cf648a248b
+base: main
+base_sha: 61b17d88f9ee6c21a91f96563a2ac8666cc7b454
+approval: c8a88598cc7fa76c
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: applied
+  holder: demo/platform#2
+  holder_url: http://127.0.0.1:35743/demo/platform/pull/2
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: bc12a74974453456
+  merge_commit: 21c87bcd1d5d050245c6fd51bd5847360396a608
+- root: app
+  state: applying
+  holder: demo/platform#2
+  holder_url: http://127.0.0.1:35743/demo/platform/pull/2
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: f31fc4c824b449ab
+  merge_commit: 21c87bcd1d5d050245c6fd51bd5847360396a608
+sets:
+- id: bc12a74974453456
+  state: void
+  roots:
+  - network
+- id: 64518502d1a1f759
+  state: void
+  roots:
+  - app
+- id: f31fc4c824b449ab
+  state: applying
+  roots:
+  - app
+merge_commit: 21c87bcd1d5d050245c6fd51bd5847360396a608
+merged: false
+github:
+  merged: false
+  base_tip: 61b17d88f9ee6c21a91f96563a2ac8666cc7b454
+
+$ approver-cli roots demo/platform#1
+basis: demo/platform#1
+head: 1dfa172e69d25ca02c290fb009b03b9098c3599e
+base: main
+base_sha: 61b17d88f9ee6c21a91f96563a2ac8666cc7b454
+approval: f1e229d6056d6c0d
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: waiting_for_holder
+  holder: demo/platform#2
+  holder_url: http://127.0.0.1:35743/demo/platform/pull/2
+  waits_for: demo/platform#2
+  waits_for_url: http://127.0.0.1:35743/demo/platform/pull/2
+  cause: null
+  set: null
+  merge_commit: null
+sets: []
+merge_commit: da4e9ebb8464bb6b0654790fb31d768b76199502
+merged: false
+github:
+  merged: false
+  base_tip: 61b17d88f9ee6c21a91f96563a2ac8666cc7b454
