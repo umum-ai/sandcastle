@@ -68,6 +68,8 @@ all eight points, and `docs/contract/20261207T213653Z-9691841ea8d3.log`,
 the one point that run gave no true verdict on; both ended with nothing
 left under the prefix). All eight have their verdict: no round runs them
 again.
+The last three are of 2026-12-10: the logs `docs/contract/20261210T163708Z-fc90ee4a1959.log`, and
+`docs/contract/20261210T170618Z-1a7a833aa87a.log` of `contract_job_tag` alone.
 
 | Point | Verdict | Run | What Google answered; the repair |
 |---|---|---|---|
@@ -79,6 +81,6 @@ again.
 | an override file's backend where the stack declares none | true | 2026-12-07 | `apply` wrote the state as the bucket's object `<prefix>/default.tfstate`, no local `terraform.tfstate` |
 | deleting a tagged version answers 400 `FAILED_PRECONDITION` | false | 2026-12-07 | the delete is accepted (200, an operation not done); the operation ends with the error 9 (`FAILED_PRECONDITION`, "Cannot delete version … because it is tagged."), the version and its tags kept. Repaired: the adapter takes that operation's end as done (it already did: its codes 9 and 5), its 400 branch removed, the double answers as Google (`tests/it/images.rs`) |
 | a version delete's operation done at once | false | 2026-12-07 | not done in its first answer, in each of 3 deletes: the adapter reads the operation every second until done, as it did; nothing to repair |
-| `contract_execution_cancelled`: an execution cancelled while its task runs reads, to the recovery, as ended: `completionTime` set, `cancelledCount` 1, its `Completed` condition's `executionReason` `CANCELLED` | not run yet | | |
-| `contract_stale_etag`: `jobs.run` and a service's delete that carry an `etag` no longer current are refused 409, nothing run or deleted | not run yet | | |
-| `contract_job_tag`: an execution carries the tag bound to its job (an account granted `run.admin` on all but that tag reads the execution before its job is tagged and is refused after), and the name of a deleted tag key is free at once | not run yet | | |
+| `contract_execution_cancelled`: an execution cancelled while its task runs reads, to the recovery, as ended: `completionTime` set, `cancelledCount` 1, its `Completed` condition's `executionReason` `CANCELLED` | true | 2026-12-10 | `completionTime` set, `cancelledCount` 1, the other counts absent, the condition `CONDITION_FAILED` with the reason `CANCELLED`; the recovery reads it ended |
+| `contract_stale_etag`: `jobs.run` and a service's delete that carry an `etag` no longer current are refused 409, nothing run or deleted | false | 2026-12-10 | the service's delete is refused 409 `ABORTED`, the service kept; `jobs.run` reads the field and ignores it: with the `etag` of an earlier version, and with one that never was, it answers 200 and runs the job as it is now. To repair: the adapter (`jobs.rs`) and its double (`double/run/api.rs`) take that `etag` for a guard |
+| `contract_job_tag`: an execution carries the tag bound to its job (an account granted `run.admin` on all but that tag reads the execution before its job is tagged and is refused after), and the name of a deleted tag key is free at once | true | 2026-12-10, third run | the execution's get is allowed before the tag and 403 after, and the key's name is free at once. The first run broke by the suite's fault: it asked Resource Manager for the execution's effective tags, which it answers for jobs and services and refuses for an execution (400) |

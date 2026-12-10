@@ -1,0 +1,13 @@
+contract: commit fc90ee4a19592f23201771ed5a4db8698c870e27
+contract: project fixmate-r0, region europe-west1, run 6b1ad534, points contract_execution_cancelled contract_stale_etag contract_job_tag
+verdict contract_execution_cancelled: true
+  the recovery reads it alive: false; runningCount null, succeededCount null, failedCount null, cancelledCount 1, completionTime "2026-12-10T16:37:57.934221Z"; its Completed condition {"executionReason":"CANCELLED","lastTransitionTime":"2026-12-10T16:37:57.934221Z","message":"Cancelled by user.","state":"CONDITION_FAILED","type":"Completed"}
+verdict contract_stale_etag: false
+  jobs.run: 200 and the operation succeeded; executions made: 1
+  the service's delete: 409 {"error":{"code":409,"message":"Conflict for resource 'sc-contract-service': version '1796920735610458' was specified but current version is '1796920748615237'.","status":"ABORTED"}}; its get then: 200 OK
+broke contract_job_tag: no verdict: GET https://europe-west1-cloudresourcemanager.googleapis.com/v3/effectiveTags?parent=%2F%2Frun.googleapis.com%2Fprojects%2Ffixmate-r0%2Flocations%2Feurope-west1%2Fjobs%2Fsc-contract-tag%2Fexecutions%2Fsc-contract-tag-fw2b6: 400 Bad Request: {"error":{"code":400,"details":[{"@type":"type.googleapis.com/google.rpc.BadRequest","fieldViolations":[{"description":"Must be a valid One Platform resource name of a tag compatible regional resource","field":"binding.resource"},{"description":"Resource type not supported in location europe-west1","field":"binding.resource"}]}],"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}
+contract: removed job projects/fixmate-r0/locations/europe-west1/jobs/sc-contract-tag
+contract: removed job projects/fixmate-r0/locations/europe-west1/jobs/sc-contract-etag
+contract: removed job projects/fixmate-r0/locations/europe-west1/jobs/sc-contract-cancel
+contract: removed service projects/fixmate-r0/locations/europe-west1/services/sc-contract-service
+contract: removed tag key tagKeys/281480618939565
