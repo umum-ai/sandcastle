@@ -128,9 +128,10 @@ The process:
 
 The stands:
 
-- `fixmate-r0` (decisions 4 and 18): nothing of the stand left after 58, and 59's start changed nothing there; spend $3.69 of the $10 on 2026-12-10, an estimate that may undercount (the billing export is unreadable to the account). The $10 is read as the program's whole spend there. The bucket `fixmate-r0-tfstate` is the owner's, never touched. A stand is never left running between milestones. A stand of 57's image or older goes by `gcp-down` before a new one (the fake GitHub's stored format changed).
+- `fixmate-r0` (decisions 4 and 18): nothing of the stand left after 60's first; spend $4.03 of the $10 after 60's first stand (2026-12-10), an estimate that may undercount (the billing export is unreadable to the account). The $10 is read as the program's whole spend there. The bucket `fixmate-r0-tfstate` is the owner's, never touched. A stand is never left running between milestones. A stand of 57's image or older goes by `gcp-down` before a new one (the fake GitHub's stored format changed).
 - A stand's image needs a GitHub credential that pushes `stand/**`, or the image published; without it the stand stops for the owner (decision 24), as 59's did. On this host git's login for GitHub is `GITHUB_TOKEN` in the environment of what starts the stand; with it the push is accepted (tried without pushing, 2026-12-10, after the owner's restart of the server). The host is `aarch64`, Cloud Run runs `amd64`.
 - On a fresh stand the first staging waits for the approval of its stack and module code; QA approves with the approver's login the start prints. Published ports are reached as `host.docker.internal`.
+- What a Google Cloud stand's containers printed stays in the project's Cloud Logging after the stand is gone: the passes' lines (`sc-<key>-reconcile`) name what an end-to-end test only saw time out.
 - The local stand's fake GitHub keeps its PRs, pushes, tokens and delivery log in memory; the Google Cloud one in its bucket. It invents what GitHub does not document: the error types of a refused `updateRefs`, PRs sharing a head branch.
 - The only HTTPS to a real service on the local stand is the IaC binary's download; GitHub's own API stays unexercised: no real App in this program ([the owner's direction](#owners-directions)).
 
@@ -141,10 +142,10 @@ The product's known limits (those an operator meets are in [Operations](guide/op
 - A root keeps its state where its own code declares it.
 - Removal leaves Store tombstones, sweep records of hand-moved tags and empty registry repositories; a reclamation stops the local registry for seconds. `launches/` records are never removed.
 - `validate` checks nothing that needs the network. Import on the local adapter covers `docker_container` only.
-- Unproven against Google: the Scheduler's retries, Cloud Run's answers to a stale `etag` and a cancelled execution, whether an execution inherits its job's tag, whether a deleted tag key's name is free at once. The three contract tests written in 59 answer all but the first once they run, in 60 ([the points](gcp-tests.md#the-contract-tests)).
+- Unproven against Google: the Scheduler's retries, and whether a job's delete is refused for a stale `etag` as a service's is. Cloud Run's `jobs.run` ignores the `etag` (2026-12-10): no call of Google's keeps a job changed since it was read from running. The other points have their verdicts ([the points](gcp-tests.md#the-contract-tests)).
 - `v0.1.0`'s recorded data, its assets and its image never change: a fault found after it is repaired in a next version. Its archived install guide has wrong checksum instructions, repaired in 0.1.1, which is not released; the links of 0.1.1's skill open only once it is.
 - The commit tagged `v0.1.0` is in this branch's history: the branch goes into `main` by a merge commit, never a rebase or a squash.
-- Not checked: Cloud Run's start with and without the link password's mount (60's end-to-end set shows both), 0.1.1's macOS build, the checksum command on macOS. A browser's download of the unsigned macOS binary may be blocked.
+- Not checked: 0.1.1's macOS build, the checksum command on macOS. A browser's download of the unsigned macOS binary may be blocked.
 
 ## Ahead
 
