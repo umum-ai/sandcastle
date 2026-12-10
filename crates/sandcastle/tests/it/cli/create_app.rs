@@ -223,7 +223,7 @@ fn target(fake: &Fake, target: &str, dir: &Path) -> Vec<String> {
 /// Asserts that `out` shows none of `secrets`, nor a line of a key.
 fn hides(out: &Out, secrets: &[&str]) {
     for secret in secrets.iter().flat_map(|secret| secret.lines()) {
-        assert!(!secret.is_empty());
+        assert_ne!(secret, "");
         assert!(!out.stdout.contains(secret), "{secret} in {out:?}");
         assert!(!out.stderr.contains(secret), "{secret} in {out:?}");
     }

@@ -75,7 +75,7 @@ fn changed(change: impl Fn(&mut Value)) -> Files {
 fn a_field_added_dropped_or_of_another_type_fails_by_name() {
     let recorded = tree_of(VERSION, Adapter::Local, &own(Adapter::Local));
     let fails = |written: &Files| compared(recorded.path(), VERSION, Adapter::Local, written);
-    assert!(fails(&own(Adapter::Local)).is_empty());
+    assert_eq!(fails(&own(Adapter::Local)), [] as [std::string::String; 0]);
     let at = format!("recorded/{VERSION}/local, journal/<name>");
     let more = "the code writes, the recording lacks";
     let less = "the recording has, the code writes no more";

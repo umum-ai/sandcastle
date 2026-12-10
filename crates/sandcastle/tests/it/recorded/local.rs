@@ -231,5 +231,8 @@ pub async fn outlives(dir: &Path) {
     assert_eq!(result.status, Status::Destroyed, "{result:?}");
     let ran = h.iac.destroys.lock().unwrap().last().unwrap().clone();
     assert_eq!(std::fs::read(&ran.request.binary).unwrap(), bundled);
-    assert!(h.iac.resources(KEPT).unwrap().is_empty());
+    assert_eq!(
+        h.iac.resources(KEPT).unwrap(),
+        [] as [(std::string::String, std::string::String); 0]
+    );
 }
