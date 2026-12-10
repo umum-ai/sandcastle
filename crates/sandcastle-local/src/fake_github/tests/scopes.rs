@@ -12,9 +12,14 @@ use super::*;
 const HELLO_READ: &str = r#"{"repositories": ["hello"], "permissions": {"contents": "read"}}"#;
 
 pub(super) fn app_router() -> Router {
+    app_of(demo())
+}
+
+/// The fake of `repos` with the App installed.
+pub(super) fn app_of(repos: Repos) -> Router {
     let installation = installation("http://127.0.0.1:9/github/webhook");
     let clock = Arc::new(ManualClock::new(START));
-    router_with_app(demo(), None, Some(installation), clock)
+    router_with_app(repos, None, Some(installation), clock)
 }
 
 /// A mint of `router` as the App with `body`: status and answer.

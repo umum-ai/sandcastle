@@ -308,6 +308,8 @@ async fn a_squash_merge_is_resolved() {
     assert!(!green.contains("failure"), "{green}");
     assert_eq!(w.main().await, base, "nothing moves the base");
     assert_eq!(status(&w, &merged).await.unwrap().0, "success");
+    let head = w.pull(n).await["head"]["sha"].clone();
+    assert_eq!(status(&w, head.as_str().unwrap()).await, None);
     assert_eq!(status(&w, &base).await, None);
     assert!(issue(&w).await.unwrap().1.contains("**resolved**"));
     assert!(w.record(n).approved.unwrap().merged);

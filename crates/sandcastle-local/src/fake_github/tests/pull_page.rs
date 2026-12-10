@@ -4,26 +4,28 @@
 use serde_json::{Value, json};
 
 use super::drift::{read, send, shown, stand, token};
-use super::scopes::app_router;
+use super::scopes::{app_of, app_router};
 use super::*;
 
-const REPO: &str = "/repos/demo/hello";
+const REPO: &str = "demo/hello";
+const FORK: &str = "demo-fork/hello";
 
 async fn pull(router: &Router, n: u64) -> Value {
-    read(router, &format!("{REPO}/pulls/{n}")).await
+    read(router, &format!("/repos/{REPO}/pulls/{n}")).await
 }
 
 fn sha(value: &Value) -> &str {
     value.as_str().unwrap()
 }
 
-/// Sets `context` as `state` on the commit `sha`: the item a page shows.
-async fn set(router: &Router, sha: &str, context: &str, state: &str) -> String {
+/// Sets `context` as `state` on the commit `sha` of `repo`: the item a page
+/// shows.
+async fn set(router: &Router, (repo, sha): (&str, &str), context: &str, state: &str) -> String {
     let token = &token(router, json!({"statuses": "write"})).await;
     let url = format!("https://drift.test/{context}");
     let status =
         json!({"state": state, "context": context, "description": "<1 root>", "target_url": url});
-    let path = format!("{REPO}/statuses/{sha}");
+    let path = format!("/repos/{repo}/statuses/{sha}");
     let (code, made) = send(router, ("POST", &path), token, status).await;
     assert_eq!(code, StatusCode::CREATED, "{made}");
     format!(
@@ -33,17 +35,17 @@ async fn set(router: &Router, sha: &str, context: &str, state: &str) -> String {
 
 /// The statuses of PR `n`'s page.
 async fn section(router: &Router, n: u64) -> String {
-    let page = shown(router, &format!("/demo/hello/pull/{n}")).await;
+    let page = shown(router, &format!("/{REPO}/pull/{n}")).await;
     let (_, section) = page
         .split_once("<h2>Statuses</h2><ul id=\"statuses\">")
         .unwrap();
     section.split_once("</ul><ol ").unwrap().0.to_owned()
 }
 
-/// What the page shows of the commit `sha`, whose page the link opens with
-/// the same `items`.
-async fn group(router: &Router, sha: &str, items: &str) -> String {
-    let path = format!("/demo/hello/commit/{sha}");
+/// What the page shows of the commit `sha` of `repo`, whose page the link
+/// opens with the same `items`.
+async fn group(router: &Router, (repo, sha): (&str, &str), items: &str) -> String {
+    let path = format!("/{repo}/commit/{sha}");
     let page = shown(router, &path).await;
     assert!(
         page.contains(&format!("<ul id=\"statuses\">{items}</ul>")),
@@ -60,22 +62,22 @@ async fn a_merged_pr_shows_the_statuses_of_its_head_and_its_merge() {
         let router = &app_router();
         let before = pull(router, n).await;
         let head = sha(&before["head"]["sha"]);
-        let on_head = set(router, head, "ci", "success").await;
+        let on_head = set(router, (REPO, head), "ci", "success").await;
         assert_eq!(section(router, n).await, on_head);
-        let page = shown(router, &format!("/demo/hello/pull/{n}")).await;
+        let page = shown(router, &format!("/{REPO}/pull/{n}")).await;
         assert!(!page.contains(sha(&before["merge_commit_sha"])), "{page}");
 
-        let merge = format!("repos/demo/hello/pulls/{n}/merge");
+        let merge = format!("repos/{REPO}/pulls/{n}/merge");
         let (code, _) = stand(router, &merge, &format!("merge_method={method}")).await;
         assert_eq!(code, StatusCode::OK);
         let after = pull(router, n).await;
         let merge = sha(&after["merge_commit_sha"]);
         assert_ne!(merge, head);
-        set(router, merge, "roots", "failure").await;
-        let on_merge = set(router, merge, "roots", "success").await;
+        set(router, (REPO, merge), "roots", "failure").await;
+        let on_merge = set(router, (REPO, merge), "roots", "success").await;
         let groups = [
-            group(router, head, &on_head).await,
-            group(router, merge, &on_merge).await,
+            group(router, (REPO, head), &on_head).await,
+            group(router, (REPO, merge), &on_merge).await,
         ];
         assert_eq!(section(router, n).await, groups.concat());
     }
@@ -94,8 +96,8 @@ async fn a_pr_merged_at_its_head_shows_its_statuses_once() {
         (&after["merged"], &after["merge_commit_sha"]),
         (&json!(true), &head)
     );
-    let status = set(router, sha(&head), "roots", "failure").await;
-    let one = group(router, sha(&head), &status).await;
+    let status = set(router, (REPO, sha(&head)), "roots", "failure").await;
+    let one = group(router, (REPO, sha(&head)), &status).await;
     assert_eq!(section(router, 3).await, one);
 }
 
@@ -106,9 +108,7 @@ async fn a_pr_merged_at_its_head_shows_its_statuses_once() {
 async fn a_pr_merged_by_no_commit_shows_its_heads_statuses() {
     let dir = tempfile::tempdir().unwrap();
     let repos = demo().with_state_dir(dir.path()).unwrap();
-    let installed = Some(installation("http://127.0.0.1:9/github/webhook"));
-    let clock = sandcastle_core::clock::ManualClock::new(START);
-    let kept = router_with_app(repos, None, installed, std::sync::Arc::new(clock));
+    let kept = app_of(repos);
     let (code, _) = stand(&kept, "repos/demo/hello/pulls/9/merge", "").await;
     assert_eq!(code, StatusCode::OK);
     for (router, n) in [(&app_router(), 6), (&app_router(), 11), (&kept, 9)] {
@@ -118,8 +118,43 @@ async fn a_pr_merged_by_no_commit_shows_its_heads_statuses() {
             (&json!(true), &Value::Null)
         );
         let head = sha(&merged["head"]["sha"]);
-        let status = set(router, head, "ci", "success").await;
-        let one = group(router, head, &status).await;
+        let status = set(router, (REPO, head), "ci", "success").await;
+        let one = group(router, (REPO, head), &status).await;
         assert_eq!(section(router, n).await, one);
     }
+}
+
+/// The head of a fork's PR is a commit of the fork: its statuses are read
+/// there, open and merged, the merge's in the PR's repository.
+#[tokio::test]
+async fn a_fork_prs_head_shows_its_statuses_in_the_fork() {
+    let dir = tempfile::tempdir().unwrap();
+    for (branch, file) in [
+        ("demo/hello/main", "README.md"),
+        ("demo-fork/hello/main", "README.md"),
+        ("demo-fork/hello/patch-1", "new.md"),
+    ] {
+        let branch = dir.path().join(branch);
+        std::fs::create_dir_all(&branch).unwrap();
+        std::fs::write(branch.join(file), "# hello\n").unwrap();
+    }
+    let base = dir.path().join("demo-fork/hello/patch-1/.base");
+    std::fs::write(base, "main\n").unwrap();
+    let router = &app_of(Repos::load(dir.path()).unwrap());
+    // the fixture PR 5: from demo-fork/hello's patch-1
+    let head = pull(router, 5).await["head"]["sha"].clone();
+    let head = (FORK, sha(&head));
+    let on_head = set(router, head, "ci", "success").await;
+    assert_eq!(section(router, 5).await, on_head);
+
+    let (code, _) = stand(router, "repos/demo/hello/pulls/5/merge", "").await;
+    assert_eq!(code, StatusCode::OK);
+    let merge = pull(router, 5).await["merge_commit_sha"].clone();
+    let merge = (REPO, sha(&merge));
+    let on_merge = set(router, merge, "roots", "failure").await;
+    let groups = [
+        group(router, head, &on_head).await,
+        group(router, merge, &on_merge).await,
+    ];
+    assert_eq!(section(router, 5).await, groups.concat());
 }

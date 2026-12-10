@@ -17,8 +17,9 @@
 //!   `success`
 //! - `GET /{owner}/{repo}/commit/{ref}`, GitHub's web page of a commit: its
 //!   latest statuses
-//! - a PR's page shows the latest statuses of its head the same way; a merged
-//!   PR's those of the commit its merge put on the base too (its
+//! - a PR's page shows the latest statuses of its head the same way, read in
+//!   the repository the head is in (a fork the fake serves); a merged PR's
+//!   those of the commit its merge put on the base too (its
 //!   `merge_commit_sha`, when not null), each commit's under a link to its
 //!   page, and once when the merge put the head itself there
 
@@ -253,16 +254,15 @@ fn section(items: &str) -> String {
 pub(super) fn pull_html(repos: &Repos, pull: &Pull, status: &Status) -> String {
     let head = served_head(repos, pull).map(|(from, head)| (from, head.sha));
     if !status.merged {
-        return head.map_or_else(String::new, |(_, sha)| {
-            section(&items(repos, pull.repo, &sha))
+        return head.map_or_else(String::new, |(from, sha)| {
+            section(&items(repos, from, &sha))
         });
     }
     let merge = status.merge_commit.clone().map(|sha| (pull.repo, sha));
     let mut commits: Vec<_> = head.into_iter().chain(merge).collect();
     commits.dedup_by(|a, b| a.1 == b.1);
     let groups = commits.iter().fold(String::new(), |mut out, (from, sha)| {
-        // a fork's head has its page in the fork, its statuses in `pull.repo`
-        let items = items(repos, pull.repo, sha);
+        let items = items(repos, from, sha);
         let commit = format!("commit <a href=\"/{from}/commit/{sha}\">{sha}</a>");
         let _ = write!(out, "<li>{commit}<ul>{items}</ul></li>");
         out
