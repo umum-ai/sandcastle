@@ -147,7 +147,9 @@ only once the run's last renewal is 90 s old
 before that changes nothing. The root stays held, and the killed `tofu` leaves
 its lock in the root's state, where the local stand's goes with the process. An
 approver's unlock (`SANDCASTLE_GCP_ROOTS_UNLOCK_<ROOT>`) has the root planned
-again ([an interrupted apply](../docs/root-applies.md#an-interrupted-apply)).
+again ([an interrupted apply](../docs/root-applies.md#an-interrupted-apply)),
+and that run releases the lock first
+([root locks on Google Cloud](../docs/gcp-root-locks.md)): nobody clears it by hand.
 
 ## A root made to drift
 
