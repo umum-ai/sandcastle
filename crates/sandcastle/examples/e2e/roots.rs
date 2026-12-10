@@ -267,11 +267,10 @@ impl<'a> Pull<'a> {
             "expected the page to read merged, got {page}"
         );
         // tofu's own last line, once per root applied
-        let reply = self.reply().await?;
-        ensure!(
-            reply.matches("Apply complete!").count() == ROOTS.len(),
-            "expected tofu's end of both applies in the reply, got {reply}"
-        );
+        self.replied("tofu's end of both applies", |reply| {
+            reply.matches("Apply complete!").count() == ROOTS.len()
+        })
+        .await?;
         step(&format!(
             "both applied from their saved plans; merged, main at {}",
             status["merge_commit"]
@@ -287,6 +286,25 @@ impl<'a> Pull<'a> {
             .filter(|c| c["user"]["type"] == "Bot")
             .find_map(|c| c["body"].as_str().filter(|b| b.contains("network")));
         Ok(reply.context("no roots reply")?.to_owned())
+    }
+
+    /// Waits until the reply `says` what is awaited: it is edited after the
+    /// record the status reads, by a later pass when this one could not.
+    async fn replied(&self, what: &str, says: fn(&str) -> bool) -> anyhow::Result<()> {
+        until(
+            &format!("the reply to show {what}"),
+            Duration::from_mins(if self.stand.gcp { 5 } else { 1 }),
+            Duration::from_secs(1),
+            || async {
+                let reply = self.reply().await?;
+                if says(&reply) {
+                    return Ok(Ok(()));
+                }
+                self.stand.pass().await?;
+                Ok(Err(reply))
+            },
+        )
+        .await
     }
 
     async fn interrupted(&self) -> anyhow::Result<()> {
@@ -307,16 +325,9 @@ impl<'a> Pull<'a> {
             (state(s, "network") == "apply_interrupted").then_some(())
         })
         .await?;
-        until(
-            "the reply to say the apply was interrupted",
-            limit,
-            Duration::from_secs(1),
-            || async {
-                let reply = self.reply().await?;
-                let says = reply.contains("apply interrupted");
-                Ok(if says { Ok(()) } else { Err(reply) })
-            },
-        )
+        self.replied("the apply interrupted", |reply| {
+            reply.contains("apply interrupted")
+        })
         .await?;
         step("the reply says so");
 
