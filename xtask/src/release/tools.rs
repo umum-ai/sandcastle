@@ -11,10 +11,11 @@ use crate::archive;
 /// The code's version: the xtask takes the workspace's, as the product does.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The command `xtask release`.
+///
 /// `xtask release check` prints `version=<version>` where the ref may be built, and
 /// `xtask release publish <dist>` packs the archive into `dist` and publishes ([`publish`]).
 /// The ref is `GITHUB_REF`, the repository `GITHUB_REPOSITORY`, the commit the checkout's `HEAD`.
-#[must_use]
 pub fn main(args: &[String]) -> ExitCode {
     let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["check"] => var("GITHUB_REF")

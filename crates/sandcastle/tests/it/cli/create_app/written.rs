@@ -18,7 +18,7 @@ fn files(dir: &Path) -> BTreeMap<String, String> {
     let entries = std::fs::read_dir(dir).unwrap().map(Result::unwrap);
     let read = |entry: std::fs::DirEntry| {
         let mode = entry.metadata().unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "{:?}", entry.path());
+        assert_eq!(mode & 0o777, 0o600, "{}", entry.path().display());
         let name = entry.file_name().into_string().unwrap();
         (name, std::fs::read_to_string(entry.path()).unwrap())
     };

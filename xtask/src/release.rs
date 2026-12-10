@@ -1,5 +1,7 @@
-//! A release, and its rehearsal: what a tag, or any other ref, publishes, under which names, and how
-//! a second run completes what the first left ([`publish`]). The workflow
+//! A release, and its rehearsal.
+//!
+//! What a tag, or any other ref, publishes, under which names, and how a second run completes
+//! what the first left: [`publish`]. The workflow
 //! `.github/workflows/release.yml` builds, and calls it through the binary (`xtask release`, [`tools`]).
 //! GitHub's releases and the image registry are behind [`Releases`] and [`Registry`].
 

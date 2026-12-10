@@ -1,6 +1,8 @@
-//! The archive of an adopter's documents that a release publishes: the README, the licence, the
-//! documents, the skills, `bootstrap/gcp`, the Google Cloud example stack, and every other tracked
-//! file those documents link, so that a link opens in the unpacked archive as in the repository.
+//! The archive of an adopter's documents that a release publishes.
+//!
+//! It holds the README, the licence, the documents, the skills, `bootstrap/gcp`, the Google Cloud
+//! example stack, and every other tracked file those documents link, so that a link opens in the
+//! unpacked archive as in the repository.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -52,7 +54,8 @@ pub fn files(root: &Path) -> Result<BTreeSet<String>, String> {
         .collect();
     let mut packed = BTreeSet::new();
     while let Some(path) = todo.pop() {
-        if !packed.insert(path.to_owned()) || !path.ends_with(".md") {
+        if !packed.insert(path.to_owned()) || Path::new(&path).extension().is_none_or(|e| e != "md")
+        {
             continue;
         }
         let text = fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}"))?;

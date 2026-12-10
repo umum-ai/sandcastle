@@ -115,7 +115,7 @@ impl Web {
         let mut fields = page.fields();
         for (name, value) in changed {
             let field = fields.iter_mut().find(|(n, _)| n == name).expect(name);
-            field.1 = (*value).to_owned();
+            (*value).clone_into(&mut field.1);
         }
         let from = page.url.origin().ascii_serialization();
         let body = Some(fields);

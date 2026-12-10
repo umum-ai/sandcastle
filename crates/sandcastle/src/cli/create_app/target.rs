@@ -1,7 +1,10 @@
 //! Where the App's values go, as the next step takes them: a variables file
 //! of `bootstrap/gcp`, or the local adapter's secret area.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fmt::Write as _,
+    path::{Path, PathBuf},
+};
 
 use clap::Args;
 use sandcastle_local::{
@@ -83,7 +86,7 @@ impl Target {
         write_all_new(self.dir(), &files)?;
         let mut said = String::new();
         for name in self.names() {
-            said += &format!("wrote {}\n", self.dir().join(name).display());
+            let _ = writeln!(said, "wrote {}", self.dir().join(name).display());
         }
         if self.bootstrap.is_some() {
             said += "tofu reads it there: the App's variables of bootstrap/gcp\n";

@@ -161,12 +161,6 @@ impl Running {
     }
 }
 
-/// The value of the argument `name` of `args`.
-fn arg<'a>(args: &'a [String], name: &str) -> &'a str {
-    let at = args.iter().position(|a| a == name).unwrap();
-    &args[at + 1]
-}
-
 /// The App created by `args`, the person confirming GitHub's creation page
 /// with `changed` in its form: the run, and the code GitHub sent back.
 async fn created(

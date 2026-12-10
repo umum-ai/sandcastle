@@ -170,8 +170,7 @@ fn every_write() -> Vec<String> {
     assets.sort_unstable();
     let uploads = assets.iter().map(|name| format!("upload {name}"));
     let images = IMAGES.map(|image| format!("push {image}@one"));
-    ["draft v1.2.3".to_owned()]
-        .into_iter()
+    std::iter::once("draft v1.2.3".to_owned())
         .chain(uploads)
         .chain(images)
         .chain(["name 1.2.3".into(), format!("name {COMMIT}")])

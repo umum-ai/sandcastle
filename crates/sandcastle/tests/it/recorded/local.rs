@@ -199,8 +199,8 @@ async fn publish(h: &Harness, dir: &Path) {
         let (inc, files) = (incarnation(KEPT, 1), unpacked.path());
         let pushed = (h.registry).push(&inc, files, "recorded", &|_, _| Ok(()));
         pushed.await.unwrap();
-        let mut layers = h.registry.layers.lock().unwrap();
-        assert!(layers.insert(digest_of(&file), layer).is_some());
+        let replaced = (h.registry.layers.lock().unwrap()).insert(digest_of(&file), layer);
+        assert!(replaced.is_some());
     }
 }
 
