@@ -198,6 +198,24 @@ impl Roots {
         returned
     }
 
+    /// Starts the container of `ran` on a task of its own, whose abort kills
+    /// it, Cloud Run's report of it left to the test.
+    pub fn start(&self, ran: &Ran) -> JoinHandle<Returned> {
+        let (stand, ran) = (self.stand.clone(), ran.clone());
+        tokio::spawn(async move { stand.root_container(&ran).await })
+    }
+
+    /// Runs the container of `ran` until the fault point `point` and kills
+    /// it there: Cloud Run reports it failed, its last renewal just now.
+    pub async fn killed_at(&self, ran: &Ran, point: &str) {
+        let reached = self.stand.faults.arm(point);
+        let container = self.start(ran);
+        reached.await.unwrap();
+        container.abort();
+        let _ = container.await;
+        self.stand.google.run.end(&ran.name, End::Failed);
+    }
+
     /// The next execution of the roots job that ran to its end by itself.
     pub async fn ended(&self) -> (Ran, Returned) {
         self.stand.rooted.lock().await.recv().await.unwrap()
@@ -295,6 +313,12 @@ impl Roots {
     pub fn stored(&self, key: &str) -> Value {
         let (_, bytes) = self.stand.google.object("store", key).expect(key);
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    /// The mark of the launch of `ran`.
+    pub fn mark(&self, ran: &Ran) -> Value {
+        let at = ran.args.iter().position(|a| a == "--launch").unwrap();
+        self.stored(&format!("{}{}", keys::LAUNCHES, ran.args[at + 1]))
     }
 
     /// PR `n`'s record.
