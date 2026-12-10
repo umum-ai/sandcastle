@@ -4,7 +4,7 @@
 use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc};
 
 use async_trait::async_trait;
-use sandcastle::gcp::World;
+use sandcastle::gcp::{Passwd, World};
 use sandcastle_core::{
     clock::ManualClock,
     config::Settings,
@@ -67,6 +67,10 @@ pub fn world(
         fetch: Arc::new(NoReleases),
         tofu: Some(tofu),
         work: dir.join("work"),
+        passwd: Passwd {
+            path: dir.join("passwd"),
+            uid: Some(0),
+        },
         settings_path: "/secrets/settings/settings.yaml".into(),
         faults: Faults::default(),
     }

@@ -65,6 +65,7 @@ mod recovery;
 mod reply;
 mod run;
 mod start;
+mod starts;
 mod status;
 mod unlock;
 mod waiting;
@@ -89,6 +90,7 @@ pub use lock::{
 pub use plan::RootRun;
 pub use reply::{COMMENT_LIMIT, body};
 pub use run::{PlanSet, RootPlan, RunRecord, STARTS, lock_key, plan_key, run_read, set_id};
+pub use starts::{LockOwner, lock_owner, user};
 pub use status::{GitHubView, RootState, RootsStatus, SetState};
 
 /// The surface of a PR's roots reply ([`crate::replies::Reply::surface`]).

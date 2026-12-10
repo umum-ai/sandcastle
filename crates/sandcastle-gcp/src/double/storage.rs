@@ -110,6 +110,17 @@ impl Google {
         Some(generation)
     }
 
+    /// Replaces the object `name` of `bucket` with `bytes`, a new
+    /// generation, right after the next read of its bytes.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn replace_after_read(&self, bucket: &str, name: &str, bytes: &[u8]) {
+        let key = (bucket.to_owned(), name.to_owned());
+        (self.state.lock().unwrap().replaced).insert(key, bytes.to_vec());
+    }
+
     /// Every call of Cloud Storage's objects so far, in order.
     ///
     /// # Panics
@@ -217,6 +228,11 @@ async fn download(
         return error(StatusCode::NOT_FOUND, "No such object");
     };
     if q.alt.as_deref() == Some("media") {
+        let key = (bucket, object);
+        let next = google.state.lock().unwrap().replaced.remove(&key);
+        if let Some(next) = next {
+            google.put(&key.0, &key.1, &next, None);
+        }
         let header = [("x-goog-generation", generation.to_string())];
         return (header, bytes).into_response();
     }

@@ -19,7 +19,8 @@ pub use sandcastle_core::config::parse_duration;
 use sandcastle_core::{
     process::{Cmd, Launcher, ToolFailed},
     providers::{
-        ApplyRequest, IacRunner, Labelled, Logged, PlanRequest, Probe, StackOutput, read_state,
+        ApplyRequest, IacRunner, Labelled, LeftLocks, Logged, PlanRequest, Probe, StackOutput,
+        read_state,
     },
     staging::{ADDRESS, Outside},
 };
@@ -46,6 +47,9 @@ pub struct Tofu {
     pub plugin_cache: PathBuf,
     /// The instance settings' path, as the import commands name it.
     pub settings: String,
+    /// Frees a long-lived root's state of a lock a dead start left, before
+    /// each use of the root; none where nothing is known of the starts.
+    pub left_locks: Option<Arc<dyn LeftLocks>>,
 }
 
 impl Tofu {

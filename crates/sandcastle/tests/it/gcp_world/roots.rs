@@ -52,7 +52,7 @@ pub const NETWORK: &str = "network";
 pub const NETWORK_DNS: &str = "network-dns";
 
 /// The code of `root` (its `main.tf`), which `text` tells from another.
-fn code(root: &str, text: &str) -> String {
+pub fn code(root: &str, text: &str) -> String {
     format!(
         "terraform {{\n  backend \"gcs\" {{\n    bucket = \"{STATES}\"\n    prefix = \"{root}\"\n  }}\n}}\n# {text}\n"
     )
@@ -69,6 +69,7 @@ pub fn platform(repos: &Path) {
     for root in ["network", "app", "dns"] {
         write("main", root, "as it was");
     }
+    super::roots_locks::branches(repos);
     for branch in [NETWORK, NETWORK_DNS] {
         for root in branch.split('-') {
             write(branch, root, "changed");
@@ -99,9 +100,11 @@ impl Stand {
     /// roots identity, and an empty work directory of its own.
     fn root_world(&self) -> (Settings, World) {
         let dir = tempfile::tempdir_in(self.dir.path()).unwrap().keep();
+        let (tofu, passwd) = self.roots_tofu.container(&dir);
         let world = World {
             credentials: Arc::new(Credentials::fixed(ROOTS_TOKEN, self.clock.clone())),
-            launcher: self.roots_tofu.clone(),
+            launcher: Arc::new(tofu),
+            passwd,
             work: dir,
             ..self.world()
         };
@@ -234,8 +237,14 @@ impl Roots {
         assert_eq!(answer.status(), 201);
         let pull = answer.into_body().collect().await.unwrap().to_bytes();
         let pull: Value = serde_json::from_slice(&pull).unwrap();
+        self.deliver("opened", &pull).await;
+        pull["number"].as_u64().unwrap()
+    }
+
+    /// Delivers `action` of the PR `pull` to `serve`, as the App's webhook.
+    pub async fn deliver(&self, action: &str, pull: &Value) {
         let event = json!({
-            "action": "opened",
+            "action": action,
             "number": pull["number"],
             "pull_request": pull,
             "repository": {"full_name": PLATFORM, "name": "platform"},
@@ -250,13 +259,16 @@ impl Roots {
             .body(Body::from(body))
             .unwrap();
         let answer = self.serve.router.clone().oneshot(request).await.unwrap();
-        assert_eq!(answer.status(), 202);
-        pull["number"].as_u64().unwrap()
+        assert!(
+            answer.status().is_success(),
+            "{action}: {}",
+            answer.status()
+        );
     }
 
     /// `method path` of `serve` over REST as `user` (a GitHub token): its
     /// JSON, answered 200.
-    async fn rest(&self, method: &str, path: &str, user: &str) -> Value {
+    pub async fn rest(&self, method: &str, path: &str, user: &str) -> Value {
         let token = exchange(&self.serve.router, user).await;
         let answer = rest(&self.serve.router, method, path, &token, Value::Null).await;
         assert_eq!(answer.0, 200, "{method} {path}: {}", answer.1);

@@ -99,6 +99,7 @@ pub(super) fn runner(world: &World, gcp: &GcpCloud, work: &Path) -> GcsTofu {
             state_dir: work.join("state"),
             plugin_cache: work.join("plugins"),
             settings: world.settings_path.clone(),
+            left_locks: None,
         },
         bucket: gcp.state_bucket.clone(),
         objects: world.bucket(&gcp.state_bucket),

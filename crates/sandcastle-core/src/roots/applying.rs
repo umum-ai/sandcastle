@@ -97,6 +97,8 @@ impl RootRun {
             let output = match &ready {
                 Ok((checkout, binary, iac)) => {
                     let request = PlanRequest {
+                        repo: root.repo.clone(),
+                        root: root.name.clone(),
                         binary: binary.clone(),
                         iac: iac.clone(),
                         tree: checkout.clone(),

@@ -64,6 +64,7 @@ fn import_of(h: &Harness, launcher: &Arc<Recorder>) -> Import {
             state_dir: h.iac.state_dir.clone(),
             plugin_cache: h.data.path().join("plugins"),
             settings: SETTINGS_PATH.into(),
+            left_locks: None,
         },
     }
 }

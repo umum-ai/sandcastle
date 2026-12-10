@@ -71,14 +71,55 @@ impl GcsStore {
         }
     }
 
-    /// The URL of the object `key` (a valid key: only its `/` needs escaping).
-    fn object(&self, key: &str) -> Result<String, StoreError> {
-        check_key(key)?;
+    /// The URL of the object `name`, a path segment of it: a space is no `+`.
+    fn object(&self, name: &str) -> String {
         let (base, bucket) = (&self.base, &self.bucket);
-        Ok(format!(
-            "{base}/storage/v1/b/{bucket}/o/{}",
-            key.replace('/', "%2F")
-        ))
+        let name = query(name).replace('+', "%20");
+        format!("{base}/storage/v1/b/{bucket}/o/{name}")
+    }
+
+    /// [`Store::get`] of an object of any name Cloud Storage takes.
+    ///
+    /// # Errors
+    ///
+    /// When Cloud Storage fails.
+    pub fn read(&self, name: &str) -> Result<Option<Versioned>, StoreError> {
+        let url = format!("{}?alt=media", self.object(name));
+        block(async {
+            let (status, headers, body) = self.send(Method::GET, &url, None).await?;
+            match status {
+                StatusCode::NOT_FOUND => Ok(None),
+                s if s.is_success() => {
+                    let header = headers.get("x-goog-generation");
+                    let header = header.and_then(|h| h.to_str().ok());
+                    let header = header.ok_or_else(|| io(format!("GET {url}: no generation")))?;
+                    Ok(Some(Versioned {
+                        generation: generation(header)?,
+                        value: body,
+                    }))
+                }
+                s => Err(Self::failed("GET", &url, s, &body)),
+            }
+        })
+    }
+
+    /// [`Store::delete`] of an object of any name Cloud Storage takes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::delete`], but for the name.
+    pub fn remove(&self, name: &str, if_generation: u64) -> Result<(), StoreError> {
+        let url = format!("{}?ifGenerationMatch={if_generation}", self.object(name));
+        block(async {
+            let (status, _, body) = self.send(Method::DELETE, &url, None).await?;
+            match status {
+                StatusCode::PRECONDITION_FAILED | StatusCode::NOT_FOUND => {
+                    Err(StoreError::Conflict(name.into()))
+                }
+                s if s.is_success() => Ok(()),
+                s => Err(Self::failed("DELETE", &url, s, &body)),
+            }
+        })
     }
 
     /// Sends a request with the token, answering its status and body.
@@ -122,23 +163,8 @@ fn block<T>(call: impl Future<Output = T>) -> T {
 
 impl Store for GcsStore {
     fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError> {
-        let url = format!("{}?alt=media", self.object(key)?);
-        block(async {
-            let (status, headers, body) = self.send(Method::GET, &url, None).await?;
-            match status {
-                StatusCode::NOT_FOUND => Ok(None),
-                s if s.is_success() => {
-                    let header = headers.get("x-goog-generation");
-                    let header = header.and_then(|h| h.to_str().ok());
-                    let header = header.ok_or_else(|| io(format!("GET {url}: no generation")))?;
-                    Ok(Some(Versioned {
-                        generation: generation(header)?,
-                        value: body,
-                    }))
-                }
-                s => Err(Self::failed("GET", &url, s, &body)),
-            }
-        })
+        check_key(key)?;
+        self.read(key)
     }
 
     fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError> {
@@ -162,17 +188,8 @@ impl Store for GcsStore {
     }
 
     fn delete(&self, key: &str, if_generation: u64) -> Result<(), StoreError> {
-        let url = format!("{}?ifGenerationMatch={if_generation}", self.object(key)?);
-        block(async {
-            let (status, _, body) = self.send(Method::DELETE, &url, None).await?;
-            match status {
-                StatusCode::PRECONDITION_FAILED | StatusCode::NOT_FOUND => {
-                    Err(StoreError::Conflict(key.into()))
-                }
-                s if s.is_success() => Ok(()),
-                s => Err(Self::failed("DELETE", &url, s, &body)),
-            }
-        })
+        check_key(key)?;
+        self.remove(key, if_generation)
     }
 
     /// Cloud Storage lists names in lexicographic order, page by page.

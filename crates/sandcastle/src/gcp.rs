@@ -57,12 +57,14 @@ mod import;
 mod liveness;
 mod remove;
 mod root_run;
+mod user;
 
 pub use converge::{Execution, converge};
 pub use import::import;
 pub use liveness::awake;
 pub use remove::remove;
 pub use root_run::{drift_run, root_run};
+pub use user::Passwd;
 
 /// Everything outside the product that the gcp adapter reaches.
 pub struct World {
@@ -78,6 +80,8 @@ pub struct World {
     pub tofu: Option<PathBuf>,
     /// An execution's scratch space: its sources, `IaC` binaries and plugins.
     pub work: PathBuf,
+    /// Who a run of the roots runs its tools as: renamed after its start.
+    pub passwd: Passwd,
     /// The `--settings` path of the converge job's container.
     pub settings_path: String,
     /// Where an execution stops (fault injection, the tests').
@@ -105,6 +109,7 @@ impl World {
             fetch: Arc::new(HttpFetch::new()?),
             tofu: on_path("tofu"),
             work: std::env::temp_dir().join("sandcastle"),
+            passwd: Passwd::own(),
             settings_path: settings.display().to_string(),
             faults: Faults::default(),
         })

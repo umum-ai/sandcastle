@@ -48,6 +48,7 @@ pub async fn composed_names_only_own_state(h: &Harness, request: &ApplyRequest, 
         state_dir: h.iac.state_dir.clone(),
         plugin_cache: h.data.path().join("plugins"),
         settings: "settings.yaml".into(),
+        left_locks: None,
     };
     tofu.apply(request).await.ok();
     tofu.destroy(request).await.ok();

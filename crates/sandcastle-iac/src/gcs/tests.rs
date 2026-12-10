@@ -72,6 +72,7 @@ fn world() -> World {
             state_dir: data.path().join("unused"),
             plugin_cache: data.path().join("plugins"),
             settings: "/secrets/settings/settings.yaml".into(),
+            left_locks: None,
         },
         bucket: "epic-a-state".into(),
         objects: objects.clone(),

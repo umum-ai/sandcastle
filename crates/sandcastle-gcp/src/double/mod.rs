@@ -95,6 +95,8 @@ struct Inner {
     page: Option<usize>,
     /// Every call of Cloud Storage's objects, in order.
     calls: Vec<storage::StorageCall>,
+    /// The bytes an object is replaced with once its own were read.
+    replaced: BTreeMap<(String, String), Vec<u8>>,
     /// The permissions each identity holds on each bucket, by (bucket,
     /// identity): what `buckets.testIamPermissions` answers its caller.
     grants: BTreeMap<(String, String), BTreeSet<String>>,

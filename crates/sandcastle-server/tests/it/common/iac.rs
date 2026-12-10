@@ -200,6 +200,7 @@ impl IacRunner for IacAs {
             state_dir: self.iac.state_dir.clone(),
             plugin_cache: self.iac.state_dir.with_file_name("plugins"),
             settings: SETTINGS_PATH.into(),
+            left_locks: None,
         };
         tofu.outside(request, labelled).await
     }

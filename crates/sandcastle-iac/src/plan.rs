@@ -60,6 +60,7 @@ impl Tofu {
                 request,
                 &dir,
                 &["init", "-input=false", "-no-color", "-lockfile=readonly"],
+                true,
             )
             .await?;
         let plan = request.out.display().to_string();
@@ -75,11 +76,12 @@ impl Tofu {
     /// `init`, then `plan -detailed-exitcode -lock=false` in the root's
     /// directory of a fresh copy of the checkout, saving no plan: whether it
     /// has changes (exit 2, not 0). It writes no state, so it takes no lock
-    /// and never stands in an apply's way.
+    /// and never stands in an apply's way; only its `init` takes one, to
+    /// make a state that does not exist yet.
     pub(crate) async fn plan_drift(&self, request: &PlanRequest) -> anyhow::Result<Logged<bool>> {
         let dir = fresh_copy(request)?;
         let (cmd, mut output) = self
-            .init(request, &dir, &["init", "-input=false", "-no-color"])
+            .init(request, &dir, &["init", "-input=false", "-no-color"], false)
             .await?;
         let plan = cmd(&[
             "plan",
@@ -109,7 +111,7 @@ impl Tofu {
             std::fs::create_dir_all(parent)?;
         }
         let (cmd, mut output) = self
-            .init(request, dir, &["init", "-input=false", "-no-color"])
+            .init(request, dir, &["init", "-input=false", "-no-color"], true)
             .await?;
         let out = format!("-out={}", request.out.display());
         let plan = cmd(&["plan", "-input=false", "-no-color", &out]);
@@ -122,28 +124,40 @@ impl Tofu {
     }
 
     /// Runs `init` (`args`) in `dir`: the maker of the commands that follow
-    /// it there, and its output.
+    /// it there, and its output. The lock a dead start left on the state is
+    /// released first ([`Tofu::left_locks`]); a living start's is waited
+    /// for where it stands in the way: of the command that follows when it
+    /// takes the lock (`locks`), or of an `init` that failed.
     async fn init<'a>(
         &self,
         request: &'a PlanRequest,
         dir: &'a Path,
         args: &[&str],
+        locks: bool,
     ) -> anyhow::Result<(impl Fn(&[&str]) -> Cmd + 'a, String)> {
         let iac = &request.iac;
         let data = request.work.join("data");
         std::fs::create_dir_all(&data)?;
         let cache = self.cache_of(iac, &request.work);
         std::fs::create_dir_all(&cache)?;
+        let data_dir = path(&data);
         let cmd = move |args: &[&str]| {
             let mut cmd = Cmd::new(&request.binary)
                 .args([format!("-chdir={}", dir.display())])
                 .args(args.iter().copied());
             cmd.env.insert("TF_IN_AUTOMATION".into(), "1".into());
             cmd.env.insert("TF_PLUGIN_CACHE_DIR".into(), path(&cache));
-            cmd.env.insert("TF_DATA_DIR".into(), path(&data));
+            cmd.env.insert("TF_DATA_DIR".into(), data_dir.clone());
             cmd
         };
-        let init = self.launcher.run(&cmd(args)).await?;
+        let mut init = self.launcher.run(&cmd(args)).await?;
+        if let Some(left) = &self.left_locks {
+            let free = left.free(request, &data, locks || !init.success()).await;
+            // it may have failed on a lock gone since
+            if free && !init.success() {
+                init = self.launcher.run(&cmd(args)).await?;
+            }
+        }
         let output = init.combined();
         if !init.success() {
             return Err(failed(iac, "init", output));

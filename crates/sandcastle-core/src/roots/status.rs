@@ -62,8 +62,9 @@ pub struct RootState {
     /// of it, or of a root it follows; and its page.
     pub waits_for: Option<String>,
     pub waits_for_url: Option<String>,
-    /// Why it is `failed` when no plan of it was saved: its root run died
-    /// on each of its starts.
+    /// Why it is `failed`: the end of its plan's or its apply's output (a
+    /// state locked by another says whose lock), or, when no plan of it was
+    /// saved, that its root run died on each of its starts.
     pub cause: Option<String>,
     /// The plan set it is of, and the merge commit that set was planned
     /// on (for `applied_unmerged`, the void set it was applied from).
@@ -213,7 +214,8 @@ fn root_state(pr: &RootPr, name: &str, sets: &[PlanSet]) -> RootState {
         .rev()
         .find(|s| s.roots.iter().any(|r| r.root == name))
     {
-        let ok = set.roots.iter().any(|r| r.root == name && r.ok);
+        let planned = set.roots.iter().find(|r| r.root == name);
+        let ok = planned.is_some_and(|r| r.ok);
         let applied = set
             .apply
             .iter()
@@ -226,7 +228,15 @@ fn root_state(pr: &RootPr, name: &str, sets: &[PlanSet]) -> RootState {
             (true, Some(ApplyState::Applied)) => "applied",
             (true, Some(ApplyState::Interrupted)) => "apply_interrupted",
         };
-        return state(shown, Some(&set.id), Some(&set.merge));
+        let output = if ok {
+            applied.map(|r| &r.excerpt)
+        } else {
+            planned.map(|r| &r.excerpt)
+        };
+        return RootState {
+            cause: output.filter(|_| shown == "failed").cloned(),
+            ..state(shown, Some(&set.id), Some(&set.merge))
+        };
     }
     if let Some(u) = pr.unmerged.iter().find(|u| u.root == name) {
         return state("applied_unmerged", Some(&u.set), Some(&u.merge));

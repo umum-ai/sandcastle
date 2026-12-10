@@ -131,6 +131,7 @@ fn tofu(launcher: Arc<Recorder>, data: &Path) -> Tofu {
         state_dir: data.join("state"),
         plugin_cache: data.join("plugins"),
         settings: "/srv/sandcastle/settings.yaml".into(),
+        left_locks: None,
     }
 }
 

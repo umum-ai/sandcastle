@@ -9,7 +9,9 @@
 //! asks again. Where the `Executor`'s report of an end is no proof that the
 //! container stopped ([`Holder::renews`]), it renews the lease every
 //! [`LEASE_RENEW`] while it runs, and counts alive for [`LEASE_LIVENESS`]
-//! after its last renewal.
+//! after its last renewal. It then renews a record of its own too
+//! ([`super::starts`]), also once it lost the lease, for as long as its
+//! process works: its tool may hold the lock of a root's state.
 //!
 //! A start whose launcher got an error has no known end: the launcher notes
 //! when ([`Start::unanswered`]) and a pass settles it by its launch key.
@@ -25,7 +27,11 @@ use crate::{
     store::{Store, StoreError},
 };
 
-use super::{event::unavailable, follow::Run};
+use super::{
+    event::unavailable,
+    follow::Run,
+    starts::{self, Started},
+};
 
 /// What a launch starts: the mark of it, written before the execution is
 /// asked for and kept when the run's own record names a later start.
@@ -154,9 +160,14 @@ impl Holder {
         if !self.renews {
             return work.await;
         }
+        let own = |renewed: Option<u64>| {
+            let execution = self.execution.clone();
+            starts::put(store, &self.launch, &Started { execution, renewed })
+        };
+        own(self.renewal())?;
         let renew = |at: Option<u64>| {
             let renewed = self.update(store, id, |r: &mut R| *r.lease().2 = at);
-            if let Err(e) = renewed {
+            for e in [renewed.err(), own(at).err()].into_iter().flatten() {
                 eprintln!("the run {id} of roots: renewing its lease: {e}");
             }
         };
@@ -174,6 +185,11 @@ impl Holder {
             }
         }
     }
+}
+
+/// Whether the renewal `at` still counts at `now`.
+pub(super) fn fresh(now: Duration, at: Option<u64>) -> bool {
+    at.is_some_and(|at| now < Duration::from_secs(at) + LEASE_LIVENESS)
 }
 
 /// What the records of a run say of its last start.
@@ -200,9 +216,7 @@ impl Ops {
     pub(super) async fn start_dead(&self, start: &Start<'_>) -> Result<bool, OpError> {
         let gone = |e: anyhow::Error| unavailable(format!("{e:#}"));
         let now = self.clock.now();
-        let fresh =
-            |at: Option<u64>| at.is_some_and(|at| now < Duration::from_secs(at) + LEASE_LIVENESS);
-        if fresh(start.renewed) {
+        if fresh(now, start.renewed) {
             return Ok(false);
         }
         let executor = &*self.executor;
@@ -216,7 +230,7 @@ impl Ops {
             match executor.launched(start.key).await.map_err(gone)? {
                 Launch::Execution(id) => id,
                 Launch::NotBegun | Launch::Lost => {
-                    return Ok(!waits && !fresh(start.unanswered));
+                    return Ok(!waits && !fresh(now, start.unanswered));
                 }
             }
         };

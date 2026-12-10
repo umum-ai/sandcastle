@@ -89,6 +89,8 @@ impl DriftExecution {
                 Ok((tree, binary, iac)) => {
                     let work = dir.join("roots").join(&root.name);
                     let request = PlanRequest {
+                        repo: root.repo.clone(),
+                        root: root.name.clone(),
                         binary: binary.clone(),
                         iac: iac.clone(),
                         tree: tree.clone(),

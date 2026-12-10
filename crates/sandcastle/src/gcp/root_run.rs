@@ -6,7 +6,9 @@
 //! token of its environment alone, and takes its plans, lock files and the
 //! identity of their binary from the Store: no two of them share a
 //! directory. The `tofu` it runs is the plain one: the state backend is the
-//! one the root's own code declares.
+//! one the root's own code declares. It runs under a user name that names
+//! the start ([`super::user`]), and the lock a dead start left on a root's
+//! state is released before the root is used ([`RootLocks`]).
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -15,15 +17,38 @@ use sandcastle_core::{
     basis::Basis,
     config::{GcpCloud, Settings},
     providers::GitHub,
-    roots::{DriftExecution, Holder, RootRun, run_read},
+    roots::{DriftExecution, Holder, RootRun, run_read, user},
     store::Store,
 };
+use sandcastle_gcp::root_locks::RootLocks;
 use sandcastle_github::HttpGitHub;
+use sandcastle_iac::Tofu;
 
 use super::{
     World,
     converge::{binaries, runner},
 };
+
+/// The `tofu` of the start `launch`, its container's user renamed after it:
+/// no tool ran before.
+fn tofu(
+    world: &World,
+    gcp: &GcpCloud,
+    store: &Arc<dyn Store>,
+    launch: &str,
+) -> anyhow::Result<Tofu> {
+    world.passwd.rename(&user(launch))?;
+    Ok(Tofu {
+        left_locks: Some(Arc::new(RootLocks {
+            base: world.apis.storage.clone(),
+            credentials: world.credentials.clone(),
+            store: store.clone(),
+            executor: Arc::new(world.executor(gcp, store.clone(), None)),
+            clock: world.clock.clone(),
+        })),
+        ..runner(world, gcp, &world.work).tofu
+    })
+}
 
 /// This execution, named `execution` and launched as `launch`.
 fn holder(
@@ -48,8 +73,8 @@ fn holder(
 ///
 /// # Errors
 ///
-/// When the settings have no `cloud.gcp`, or the run's record cannot be
-/// read.
+/// When the settings have no `cloud.gcp`, the run's record cannot be read,
+/// or the container's user cannot be renamed.
 pub fn root_run(
     settings: Settings,
     world: &World,
@@ -67,7 +92,7 @@ pub fn root_run(
     let github = HttpGitHub::new(&settings.github.url).with_token(Some(token), vec![repo]);
     Ok(RootRun {
         github: Arc::new(github),
-        iac: Arc::new(runner(world, &gcp, &world.work).tofu),
+        iac: Arc::new(tofu(world, &gcp, &store, &me.1)?),
         binaries: Arc::new(binaries(world, &settings, &world.work)),
         work: world.work.join("work"),
         me: holder(world, &gcp, &store, me),
@@ -82,7 +107,8 @@ pub fn root_run(
 ///
 /// # Errors
 ///
-/// When the settings have no `cloud.gcp`.
+/// When the settings have no `cloud.gcp`, or the container's user cannot be
+/// renamed.
 pub fn drift_run(
     settings: &Settings,
     world: &World,
@@ -98,7 +124,7 @@ pub fn drift_run(
     };
     Ok(DriftExecution {
         github: tokens.into_iter().map(reading).collect(),
-        iac: Arc::new(runner(world, gcp, &world.work).tofu),
+        iac: Arc::new(tofu(world, gcp, &store, &me.1)?),
         binaries: Arc::new(binaries(world, settings, &world.work)),
         work: world.work.join("work"),
         me: holder(world, gcp, &store, me),

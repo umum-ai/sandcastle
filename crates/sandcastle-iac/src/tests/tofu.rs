@@ -18,6 +18,8 @@ fn root(data: &Path) -> PlanRequest {
     )
     .unwrap();
     PlanRequest {
+        repo: "acme/platform".into(),
+        root: "net".into(),
         binary: "/opt/tofu-a".into(),
         iac: "tofu".into(),
         out: data.join("run/plan.out"),

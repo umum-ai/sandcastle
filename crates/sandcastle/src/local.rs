@@ -226,6 +226,7 @@ impl Local {
             state_dir: self.data.join("state"),
             plugin_cache: self.data.join("plugins"),
             settings: settings.display().to_string(),
+            left_locks: None,
         }
     }
 

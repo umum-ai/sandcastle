@@ -2,7 +2,11 @@
 //! implements them (`sandcastle-local`, `sandcastle-github`, `sandcastle-iac`);
 //! the acceptance tests give each a double.
 
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -401,9 +405,24 @@ pub trait IacRunner: Send + Sync {
     }
 }
 
+/// The release of the backend lock a dead start of Sandcastle left on the
+/// state of a long-lived root, by the next run that is to use the root.
+#[async_trait]
+pub trait LeftLocks: Send + Sync {
+    /// Looks for a lock on the state of `request`'s root, where its `init`
+    /// wrote the backend down in the tool's data directory `data`: a dead
+    /// start's is released; with `wait`, one of a start not yet shown dead
+    /// is waited for, for a bounded time. Whether no lock is there now:
+    /// `false` too when the place is not known.
+    async fn free(&self, request: &PlanRequest, data: &Path, wait: bool) -> bool;
+}
+
 /// The plan of one long-lived root on a checkout of its merge commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanRequest {
+    /// The root's repository and name, as the config lists it.
+    pub repo: String,
+    pub root: String,
     /// The `IaC` executable: the config's binary, as a staging's apply runs.
     pub binary: String,
     /// Which binary that is (`tofu`, `terraform`).

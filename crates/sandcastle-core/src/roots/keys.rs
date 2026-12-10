@@ -32,6 +32,9 @@ pub const PLANS: &str = "roots/run/plans/";
 pub const LOCKS: &str = "roots/run/locks/";
 /// The apply runs' leases and outcomes, by plan set.
 pub const APPLY_RUNS: &str = "roots/run/applies/";
+/// Each start's own record, by launch key: it stays when its run's record
+/// names a later start.
+pub const ROOT_STARTS: &str = "roots/run/starts/";
 /// The record of the last drift run.
 pub const DRIFT_RUN: &str = "roots/run/drift-run";
 /// The outputs of the drift plans, `<run>/<root>`.
