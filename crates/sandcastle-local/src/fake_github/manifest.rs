@@ -58,7 +58,7 @@ pub(super) struct Made {
     /// The organisation that owns it (`None`: a personal account).
     org: Option<String>,
     manifest: Value,
-    made: Duration,
+    created: Duration,
     client_id: String,
     /// The code its conversion takes, until it is used.
     code: Option<String>,
@@ -86,8 +86,8 @@ impl Made {
             "description": null,
             "external_url": self.manifest["url"],
             "html_url": format!("{base}/apps/{}", self.slug),
-            "created_at": rfc3339(self.made),
-            "updated_at": rfc3339(self.made),
+            "created_at": rfc3339(self.created),
+            "updated_at": rfc3339(self.created),
             "permissions": permissions,
             "events": if events.is_null() { json!([]) } else { events.clone() },
         })
@@ -225,7 +225,7 @@ async fn create(
         slug,
         org,
         manifest,
-        made: tokens.clock.now(),
+        created: tokens.clock.now(),
         client_id: format!("Iv23{}", random_hex(16)),
         code: Some(code),
         public_key: None,
@@ -277,7 +277,7 @@ async fn convert(
     let mut made = tokens.made.lock().unwrap();
     let app = made
         .iter_mut()
-        .find(|app| app.code.as_ref() == Some(&code) && now < app.made + CODE_LIFETIME);
+        .find(|app| app.code.as_ref() == Some(&code) && now < app.created + CODE_LIFETIME);
     let Some(app) = app else {
         return not_found("Not Found");
     };

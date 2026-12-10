@@ -40,16 +40,17 @@ fn keys_of(code: &str, name: &str, at: &str, keys: &mut Keys) {
         }
         let key = format!("{at}{field}");
         let given = within("Option<").is_none() && !attributes.contains("default");
-        let (inner, under) = if let Some(entry) = within("Vec<") {
-            (entry, format!("{key}[]."))
-        } else if let Some(entry) = within("BTreeMap<String, ") {
-            (entry, format!("{key}.<name>."))
-        } else {
-            (within("Option<").unwrap_or(kind), format!("{key}."))
-        };
-        keys.insert(key, given);
+        let (inner, under) = [
+            ("Vec<", "[]."),
+            ("BTreeMap<String, ", ".<name>."),
+            ("Option<", "."),
+        ]
+        .into_iter()
+        .find_map(|(open, under)| Some((within(open)?, under)))
+        .unwrap_or((kind, "."));
+        keys.insert(key.clone(), given);
         if code.contains(&format!("pub struct {inner} {{\n")) {
-            keys_of(code, inner, &under, keys);
+            keys_of(code, inner, &format!("{key}{under}"), keys);
         }
         attributes.clear();
     }
