@@ -398,7 +398,12 @@ impl RootsWorld {
 
     /// The SHA `main` of [`PLATFORM`] points at.
     pub async fn main(&self) -> String {
-        let path = format!("/repos/{PLATFORM}/branches/main");
+        self.tip("main").await
+    }
+
+    /// The SHA `branch` of [`PLATFORM`] points at.
+    pub async fn tip(&self, branch: &str) -> String {
+        let path = format!("/repos/{PLATFORM}/branches/{branch}");
         let (status, branch) = self.f.read(&path).await;
         assert_eq!(status, StatusCode::OK, "{branch}");
         branch["commit"]["sha"].as_str().unwrap().to_owned()

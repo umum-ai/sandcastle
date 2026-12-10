@@ -19,23 +19,6 @@ fn verbs(roots: &Roots) -> Vec<String> {
         .collect()
 }
 
-/// PR `n` reads merged everywhere with Sandcastle's merge commit, made once
-/// and advanced to once.
-async fn merged(roots: &Roots, n: u64) {
-    let approved = roots.record(n).approved.unwrap();
-    let merge = approved.merge.unwrap();
-    assert!(approved.merged);
-    assert_eq!(roots.main().await, merge);
-    let pull = roots.read(&format!("/repos/{PLATFORM}/pulls/{n}")).await;
-    assert_eq!(pull["merged"], true, "{pull:#}");
-    assert_eq!(pull["merge_commit_sha"], json!(merge));
-    let made = roots.read("/_stand/git-commits").await;
-    assert_eq!(made["created"].as_array().unwrap().len(), 1, "{made:#}");
-    let moved = roots.read("/_stand/update-refs").await;
-    assert_eq!(moved["calls"], 1, "{moved:#}");
-    assert!(roots.reply(n).await.contains(&merge));
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gcp_roots_flow_goes_from_one_approval_to_the_merge() {
     let roots = Roots::flowing().await;
@@ -64,7 +47,9 @@ async fn gcp_roots_flow_goes_from_one_approval_to_the_merge() {
     let [code, _, err] = roots.cli(&["apply", &app]).await;
     assert_eq!(code, "0", "{err}");
     roots.settled().await;
-    merged(&roots, n).await;
+    roots.merged(n, &["network", "app"]).await;
+    // one pass at a time found the approval
+    assert_eq!(roots.created().await.len(), 1);
 
     let runs = [
         "drift-run",
@@ -128,7 +113,7 @@ async fn gcp_roots_flow_admits_a_command_of_every_surface_once() {
         everywhere(&roots, n, "apply", &set, path).await;
         assert_eq!(roots.executions("root-apply").len(), planned);
     }
-    merged(&roots, n).await;
+    roots.merged(n, &["network", "app"]).await;
 }
 
 /// `sandcastle <verb> <id>` by comment on PR `n`, as `POST path` and with

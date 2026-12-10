@@ -47,15 +47,23 @@ pub async fn applied_both(
 ) -> (u64, [String; 2], String) {
     let (n, first) = planned(w, NET_APP.name, plans).await;
     let base = w.main().await;
-    apply_by_comment(w, APPROVER, n, &first).await;
-    let app = void_sets::app_after(w, n, &first, plans).await;
+    let app = apply_both(w, n, &first, plans).await;
+    (n, [first, app], base)
+}
+
+/// [`applied_both`] from `network`'s set `first` of PR `n`, planned and
+/// published: `app`'s set.
+pub async fn apply_both(w: &mut RootsWorld, n: u64, first: &str, plans: &Arc<FakePlans>) -> String {
+    let base = w.main().await;
+    apply_by_comment(w, APPROVER, n, first).await;
+    let app = void_sets::app_after(w, n, first, plans).await;
     // network applied, app outstanding: the base stays
     assert_eq!((w.main().await, update_refs(w).await), (base.clone(), 0));
     apply_by_comment(w, APPROVER, n, &app).await;
     w.pass().await;
     assert!(run_apply(w, &apply_start(w, &app), plans).await);
-    assert_eq!((w.main().await, update_refs(w).await), (base.clone(), 0));
-    (n, [first, app], base)
+    assert_eq!((w.main().await, update_refs(w).await), (base, 0));
+    app
 }
 
 /// The approval paragraph of a roots reply: its line naming the approver,

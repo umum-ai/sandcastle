@@ -1,11 +1,14 @@
-//! The base's moves that overlap Sandcastle's own (PRD §14,
-//! docs/roots.md): passes that overlap submit one `updateRefs` at a time,
+//! Passes that overlap, and the base's moves that overlap Sandcastle's own
+//! (PRD §14, docs/roots.md): of two merge commits made, the one recorded
+//! counts; passes that overlap submit one `updateRefs` at a time,
 //! and a write refused as stale is judged by the tip it finds; a PR merged
 //! on GitHub is planned on its base only while the base holds its head;
 //! the base moved to the merge commit while a root is outstanding is a
 //! moved base like any other.
 
-use sandcastle_core::providers::{Advance, GitHub};
+use std::time::Duration;
+
+use sandcastle_core::providers::{Advance, GitHub, PlanRequest};
 
 use crate::common::{
     app::ops_on,
@@ -15,9 +18,9 @@ use crate::common::{
 
 use super::*;
 
-use applying::{applies, apply_by_comment, planned};
-use merge_advance::{applied_both, merged, update_refs};
-use planning::{APPROVER, NET_APP, approve, starts};
+use applying::{applies, apply_by_comment, offered, planned};
+use merge_advance::{applied_both, apply_both, merged, update_refs};
+use planning::{APPROVER, NET_APP, approve, published, run, started, starts};
 
 /// A branch changing `dns` alone, off `main`: its head is no descendant of
 /// [`NET_APP`]'s.
@@ -33,6 +36,63 @@ async fn move_main(w: &RootsWorld, to: &Value) {
     let path = format!("/_stand/repos/{PLATFORM}/branches/main/push");
     let (code, moved) = w.post(0, &path, to).await;
     assert_eq!(code, 200, "{moved}");
+}
+
+/// A pass is held as it creates the merge commit; one of another process
+/// creates its own and records it; the first's is created a second later,
+/// so it is another commit (the fake derives a SHA from the second too).
+/// The record keeps the one it took, and everything after is done once, on
+/// that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn roots_overlapping_passes_both_make_the_merge_commit_and_one_counts() {
+    let mut w = RootsWorld::new(&[NET_APP, DNS]).await;
+    let plans = FakePlans::new();
+    let n = w.open(NET_APP.name).await;
+    let id = approve(&mut w, n).await;
+    let pr = w.record(n);
+    // with `main`, every branch of the repository
+    let others = [w.tip(NET_APP.name).await, w.tip(DNS.name).await];
+    w.gate
+        .arm("POST", &format!("/repos/{PLATFORM}/git/commits"));
+    let held = {
+        let ops = w.f.ops.clone();
+        tokio::spawn(async move { sandcastle_server::reconcile(&ops).await })
+    };
+    w.gate.reached.notified().await;
+    let other = ops_on(&w.h, w.f.ops.settings.clone(), &w.f.github);
+    sandcastle_server::reconcile(&other).await;
+    let merge = w.record(n).approved.unwrap().merge.expect("recorded");
+    w.h.clock.advance(Duration::from_secs(1));
+    w.gate.release.notify_one();
+    held.await.unwrap();
+
+    let [counts, stray] = w.created().await.try_into().unwrap();
+    assert_eq!(counts["sha"], json!(merge));
+    assert_ne!(stray["sha"], json!(merge));
+    for made in [&counts, &stray] {
+        assert_eq!(made["parents"], json!([pr.base_sha, pr.head]), "{made}");
+    }
+    assert_eq!(w.record(n).approved.unwrap().merge, Some(merge.clone()));
+
+    // both passes went on to the runs: one was started
+    run(&w, &started(&w), &plans).await.expect("its plan set");
+    let [first] = offered(&published(&w, n).await).try_into().unwrap();
+    apply_both(&mut w, n, &first, &plans).await;
+    w.pass().await;
+    assert_eq!(merged(&w, n, &id, 1).await, merge);
+    let root = |r: &PlanRequest| r.dir.file_name().unwrap().to_str().unwrap().to_owned();
+    let planned: Vec<_> = plans.planned().iter().map(|p| root(&p.request)).collect();
+    let applied: Vec<_> = plans.applies().iter().map(|a| root(&a.request)).collect();
+    assert_eq!(planned, ["network", "app"]);
+    assert_eq!(applied, ["network", "app"]);
+    // each on a checkout of the commit recorded
+    let seen = w.seen.lock().unwrap().clone();
+    let tarballs = format!("/repos/{PLATFORM}/tarball/");
+    let read: Vec<&str> = (seen.iter())
+        .filter_map(|s| s.path.strip_prefix(&tarballs))
+        .collect();
+    assert_eq!(read, [merge.as_str(); 4]);
+    assert_eq!([w.tip(NET_APP.name).await, w.tip(DNS.name).await], others);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

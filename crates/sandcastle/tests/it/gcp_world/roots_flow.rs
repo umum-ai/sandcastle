@@ -171,6 +171,56 @@ impl Roots {
         branch["commit"]["sha"].as_str().unwrap().to_owned()
     }
 
+    /// The SHAs the creates of a commit returned, in order.
+    pub async fn created(&self) -> Vec<String> {
+        let made = self.read("/_stand/git-commits").await;
+        let made = made["created"].as_array().unwrap().iter();
+        made.map(|c| c["sha"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// PR `n`, which selects `names` in that order, went from its approval
+    /// to the merge as the product promises it however its passes overlapped
+    /// (`docs/gcp-passes.md`), so not how many merge commits were made: the
+    /// one recorded is one of them, `tofu` planned and applied each root once,
+    /// every run on that commit, and `main` was moved to it by one update.
+    pub async fn merged(&self, n: u64, names: &[&str]) {
+        let record = self.record(n);
+        let approved = record.approved.unwrap();
+        let merge = approved.merge.unwrap();
+        assert!(approved.merged);
+        let created = self.created().await;
+        assert!(created.contains(&merge), "{merge}: {created:?}");
+
+        let mut ran = self.tofu().ran();
+        // the day's drift plan, which saves none
+        ran.retain(|r| !r.args.iter().any(|a| a == "-detailed-exitcode"));
+        for verb in ["plan", "apply"] {
+            let of = ran.iter().filter(|r| r.verb == verb);
+            let of: Vec<&str> = of.map(super::roots_tofu::Ran::root).collect();
+            assert_eq!(of, names, "{verb}");
+        }
+        let tokens = self.stand.tokens().await;
+        let tokens = tokens["tokens"].as_array().unwrap().iter();
+        let reads = tokens.flat_map(|t| t["reads"].as_array().unwrap());
+        let tarballs = format!("GET /repos/{PLATFORM}/tarball/");
+        let mut checkouts: Vec<&str> = reads
+            .filter_map(|r| r["request"].as_str()?.strip_prefix(&tarballs))
+            .collect();
+        // the drift plan's
+        checkouts.retain(|sha| *sha != record.base_sha);
+        let runs = self.executions("root-run").len() + self.executions("root-apply").len();
+        assert_eq!(checkouts, vec![merge.as_str(); runs]);
+
+        assert_eq!(self.main().await, merge);
+        let moved = self.read("/_stand/update-refs").await;
+        assert_eq!(moved["calls"], 1, "{moved:#}");
+        let pull = self.read(&format!("/repos/{PLATFORM}/pulls/{n}")).await;
+        assert_eq!(pull["merged"], true, "{pull:#}");
+        assert_eq!(pull["merge_commit_sha"], json!(merge));
+        assert!(self.reply(n).await.contains(&merge));
+    }
+
     /// The last plan set PR `n`'s reply offers.
     pub fn set(&self, n: u64) -> String {
         let sets = self.record(n).approved.expect("approved").sets;

@@ -36,7 +36,12 @@ Each step is a helper; a later one takes the steps before it.
 
 On Google Cloud the steps are methods of `Roots`: `open(NETWORK)`, `approve`,
 `apply`, `pass`, then `executions(verb)` and `run`; an execution stands idle
-until `run`, or at once under `stand.runs(Runs::Converge)`. `Due::new(kind)`
+until `run`, or at once under `stand.runs(Runs::Converge)`. On a
+`Roots::flowing()`, `merged(n, names)` holds what a PR's flow ends with
+however its passes overlapped: the recorded merge commit, each root planned
+and applied once on it, one move of the base. Passes that overlap may both
+make the merge commit, so no scenario counts the commits (`created`) unless
+it orders the passes itself. `Due::new(kind)`
 (`gcp_world/roots_kinds.rs`) is a world whose next pass launches a plan, an
 apply or a drift run, for a scenario that holds for each of `Kind::ALL`.
 
@@ -56,6 +61,7 @@ apply or a drift run, for a scenario that holds for each of `Kind::ALL`.
 | an execution or a command stopped at a named point | `w.h.faults.arm(point)`, `.hold(point)`: the points are listed in `sandcastle-core/src/faults.rs` |
 | a write of the Store held, so that another comes first | `w.h.store.hold(\|key, value\| …)`; the keys: `sandcastle_core::roots::keys` |
 | GitHub down, slow, or an answer lost | `w.down(path)`, `w.gate.arm`, `w.gate.answer` then `w.land` |
+| two passes that both make the merge commit | `w.gate.arm` on the create, a pass of `ops_on` beside the one held, and the clock moved a second: a commit's SHA follows the fake's second (`overlaps`) |
 | a mergeability GitHub has not computed, a base moved between a read and a write | `w.hold(n, "pending")`; `merge_advance::arm_move`, `w.forward`, `w.push` |
 
 ## Where the scenarios are
