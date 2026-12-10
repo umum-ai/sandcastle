@@ -86,7 +86,7 @@ impl FakePlans {
         Arc::default()
     }
 
-    /// Holds the next plan: the sender releases it.
+    /// Holds the next plan, drift plan or apply: the sender releases it.
     pub fn hold(&self) -> oneshot::Sender<()> {
         let (release, wait) = oneshot::channel();
         *self.hold.lock().unwrap() = Some(wait);
@@ -103,7 +103,7 @@ impl FakePlans {
         self.applied.lock().unwrap().clone()
     }
 
-    /// Waits for the release of a held plan or apply.
+    /// Waits for the release of a held tool.
     async fn held(&self) {
         let held = self.hold.lock().unwrap().take();
         if let Some(wait) = held {
@@ -188,6 +188,7 @@ impl IacRunner for FakePlans {
             request: request.clone(),
             files: files(&request.dir),
         });
+        self.held().await;
         let root = request.dir.file_name().unwrap().display();
         let ends = |path: &String| request.dir.ends_with(path);
         if self.fails.lock().unwrap().iter().any(ends) {

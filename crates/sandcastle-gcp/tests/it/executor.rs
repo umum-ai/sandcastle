@@ -20,10 +20,12 @@ use sandcastle_gcp::{
         Google,
         run::{End, Pause, Ran},
     },
-    executor::{CloudRun, REPOS_VAR, TOKEN_VAR},
+    executor::{CloudRun, REPOS_VAR, TOKEN_VAR, TOKENS_VAR},
     process::Process,
     storage::GcsStore,
 };
+
+use serde_json::{Value, json};
 
 const JOB: &str = "projects/p/locations/europe-west1/jobs/converge";
 const ROOTS_JOB: &str = "projects/p/locations/europe-west1/jobs/roots";
@@ -57,6 +59,7 @@ struct World {
 async fn world(minter: Minter) -> World {
     let google = Arc::new(Google::default());
     google.run.job(JOB);
+    google.run.job(ROOTS_JOB);
     let base = google.clone().serve().await;
     let clock = Arc::new(ManualClock::new(Duration::from_hours(1)));
     let credentials = Arc::new(Credentials::metadata(&base, clock.clone()));
@@ -223,6 +226,62 @@ async fn a_failed_run_request_leaves_the_mark_and_the_launch_lost() {
     assert!(error.to_string().contains("503"), "{error}");
     assert_eq!(record(&w.google, "demo.1.1.k").unwrap(), "{}");
     assert_eq!(w.run.launched("demo.1.1.k").await.unwrap(), Launch::Lost);
+}
+
+/// A root run, an apply run and a drift run are executions of the roots
+/// job, each with the launch key and one token, read-only, in its
+/// environment. The mark of a start is written before the request and says
+/// what it is a start of; the execution is added to it, and a later start
+/// of the same run leaves it as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_of_the_roots_is_marked_with_its_run_and_attempt() {
+    let w = world(Minter::default()).await;
+    let mark = |key: &str| -> Value {
+        let (_, bytes) = (w.google)
+            .object("store", &format!("roots/launches/{key}"))
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    w.google.run.pause_runs(Pause::After);
+    let launcher = tokio::spawn({
+        let run = w.run.clone();
+        async move { run.start_root("set1", 1, "k1", "ghs_read").await }
+    });
+    w.google.run.paused().await;
+    let first = json!({"kind": "plan", "run": "set1", "attempt": 1});
+    assert_eq!(mark("k1"), first);
+    launcher.abort();
+    assert!(launcher.await.unwrap_err().is_cancelled());
+
+    let tokens = BTreeMap::from([("acme/infra".to_owned(), "ghs_drift".to_owned())]);
+    let again = w.run.start_root("set1", 2, "k2", "ghs_read").await.unwrap();
+    let apply = w.run.start_apply("set1", "k3", "ghs_read").await.unwrap();
+    let drift = w.run.start_drift("d.1", "k4", &tokens).await.unwrap();
+    assert_eq!(mark("k1"), first);
+
+    let token = (TOKEN_VAR, "ghs_read");
+    let tokens = (TOKENS_VAR, r#"{"acme/infra":"ghs_drift"}"#);
+    let started = [
+        ("root-run", "plan", "set1", 2, "k2", again, token),
+        ("root-apply", "apply", "set1", 1, "k3", apply, token),
+        ("drift-run", "drift", "d.1", 1, "k4", drift, tokens),
+    ];
+    let executions = w.google.run.executions().split_off(1);
+    assert_eq!(executions.len(), started.len());
+    for (ran, (verb, kind, run, attempt, key, id, (var, value))) in
+        executions.into_iter().zip(started)
+    {
+        assert_eq!((ran.job.as_str(), &ran.name), (ROOTS_JOB, &id));
+        let args =
+            format!("{verb} --settings /etc/sandcastle/settings.yaml --run {run} --launch {key}");
+        assert_eq!(ran.args, args.split(' ').collect::<Vec<_>>());
+        assert_eq!(ran.env, BTreeMap::from([(var.into(), value.into())]));
+        let said = json!({"kind": kind, "run": run, "attempt": attempt, "execution": id});
+        assert_eq!(mark(key), said);
+        assert_eq!(w.run.launched(key).await.unwrap(), Launch::Execution(id));
+    }
+    // none of them is minted here: the pass that claims the run mints it
+    assert!(w.minter.asked.lock().unwrap().is_empty());
 }
 
 /// Starts `key` in a task the test kills once the double holds its run

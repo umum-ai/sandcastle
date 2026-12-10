@@ -29,7 +29,7 @@ pub const DAY: Duration = Duration::from_hours(24);
 const OUTSIDER: usize = 1;
 
 /// The starts of drift runs so far.
-fn drifts(w: &RootsWorld) -> Vec<DriftStart> {
+pub fn drifts(w: &RootsWorld) -> Vec<DriftStart> {
     w.h.executor.drifts.lock().unwrap().clone()
 }
 
