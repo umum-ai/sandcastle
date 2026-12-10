@@ -2,8 +2,7 @@
 //! `gcp_shims`: the config of one built service and one asset service with
 //! Google Cloud's example stack, each key's own when two start at once, and
 //! the instance's image copied from ghcr by its digest, so that a start
-//! after a teardown builds nothing; the image's tag (`scripts/image-tag.sh`); and the image asked
-//! for ahead of a start (`scripts/stack-build.sh`).
+//! after a teardown builds nothing (`gcp_image`: the image's tag).
 
 use super::ROOT;
 use super::gcp::{A, B};
@@ -308,63 +307,6 @@ fn the_plan_after_the_second_apply_mints_a_new_token() {
     assert_eq!(plan, "plan ya29.later", "{log}");
 }
 
-/// The tag of HEAD's inputs: the same on a commit that changes no input,
-/// another when a file's bytes, its mode alone or a link's target alone
-/// change; refused while an input has uncommitted changes.
-#[test]
-fn the_image_tag_is_the_inputs_and_refuses_uncommitted_ones() {
-    let dir = tempfile::tempdir().unwrap();
-    let d = dir.path();
-    std::fs::create_dir_all(d.join("scripts")).unwrap();
-    std::fs::create_dir_all(d.join("crates/a")).unwrap();
-    std::fs::copy(
-        format!("{ROOT}/scripts/image-tag.sh"),
-        d.join("scripts/image-tag.sh"),
-    )
-    .unwrap();
-    std::fs::write(d.join("crates/a/migrate.sh"), "true\n").unwrap();
-    let sh = |script: &str| {
-        let out = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(script)
-            .current_dir(d)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .unwrap();
-        let text = |b: Vec<u8>| String::from_utf8(b).unwrap().trim().to_owned();
-        (out.status.success(), text(out.stdout), text(out.stderr))
-    };
-    let commit = |step: &str| {
-        let script = format!(
-            "{step} && git add -A && git -c user.name=t -c user.email=t@t commit -qm x && scripts/image-tag.sh"
-        );
-        let (ok, tag, err) = sh(&script);
-        assert!(ok, "{step}: {err}");
-        tag
-    };
-    let first = commit("git init -q");
-    assert!(first.starts_with("src-") && first.len() == 20, "{first}");
-    assert_eq!(commit("echo other >README.md"), first);
-    let mut seen = vec![first];
-    for step in [
-        "chmod +x crates/a/migrate.sh",
-        "ln -s migrate.sh crates/a/link",
-        "ln -sfn other crates/a/link",
-        "echo false >crates/a/migrate.sh",
-    ] {
-        let now = commit(step);
-        assert!(!seen.contains(&now), "{step}: {now}");
-        seen.push(now);
-    }
-    let (ok, _, err) = sh("echo true >crates/a/migrate.sh && scripts/image-tag.sh");
-    assert!(!ok);
-    assert_eq!(
-        err,
-        "image-tag: the image's inputs have uncommitted changes, commit them first: crates/a/migrate.sh"
-    );
-}
-
 #[test]
 fn two_keys_starting_at_once_each_seed_and_approve_their_own_config() {
     let shims = Shims::new("ya29.t");
@@ -403,33 +345,4 @@ fn two_keys_starting_at_once_each_seed_and_approve_their_own_config() {
             "{gcloud}"
         );
     }
-}
-
-/// `stack-build.sh` asks GitHub Actions for the image ghcr lacks and returns
-/// without waiting for it; an image ghcr holds, or a stand with no project,
-/// asks for nothing.
-#[test]
-fn stack_build_asks_for_the_image_ghcr_lacks_and_does_not_wait() {
-    let shims = Shims::new("ya29.t");
-    let (code, out, err) = shims.run(A, None, "scripts/stack-build.sh");
-    assert_eq!((code, out.as_str()), (0, ""), "{err}");
-    assert_eq!(shims.log("git"), "");
-
-    let build = || shims.run(A, Some("fixmate-r0"), "scripts/stack-build.sh");
-    let (code, out, err) = build();
-    assert_eq!(code, 0, "{err}");
-    let asked = format!("stack-build: GitHub Actions builds {GHCR}:src-");
-    assert!(out.starts_with(&asked), "{out}");
-    let (code, out, err) = build();
-    assert_eq!(code, 0, "{err}");
-    assert!(out.ends_with(" is built"), "{out}");
-    let git = shims.log("git");
-    let pushes = git.matches("push origin HEAD:refs/heads/stand/src-");
-    assert_eq!(pushes.count(), 1, "{git}");
-    assert_eq!(shims.log("gh"), "");
-
-    shims.ghcr_denied();
-    let (code, _, err) = build();
-    assert_eq!(code, 1, "{err}");
-    assert!(err.contains("the package must be public"), "{err}");
 }

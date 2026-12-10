@@ -196,7 +196,8 @@ esac
 /// the branch only while `stand-branch` exists, `push origin
 /// HEAD:refs/heads/stand/<tag>` has GitHub Actions build ghcr's `<tag>` (its
 /// digest the tag's own), refused as without a credential while
-/// `push-refused` exists; the rest is the real git's.
+/// `push-refused` exists; the rest is the real git's, which reads the
+/// repository `tree` names ([`Shims::tree`]), else this one.
 const GIT: &str = r#"
 case "$1" in
   status) cat "$D/dirty" 2>/dev/null; exit 0 ;;
@@ -207,6 +208,7 @@ case "$1" in
     [[ ! -f "$D/token-after-build" ]] || mv "$D/token-after-build" "$D/token"
     mkdir -p "$D/ghcr" && echo "sha256:$(printf %s "$tag" | sha256sum | cut -c1-64)" >"$D/ghcr/$tag"; exit 0 ;;
 esac
+[[ ! -f "$D/tree" ]] || set -- -C "$(cat "$D/tree")" "$@"
 IFS=: read -ra dirs <<<"$PATH"
 for d in "${dirs[@]}"; do [[ "$d" == "$D/bin" || ! -x "$d/git" ]] || exec "$d/git" "$@"; done
 exit 127
@@ -390,6 +392,12 @@ impl Shims {
     /// `git status` reports `lines` (porcelain) as uncommitted.
     pub(super) fn dirty(&self, lines: &str) {
         std::fs::write(self.dir.path().join("dirty"), lines).unwrap();
+    }
+
+    /// The commit whose files the image's tag names is HEAD of the git
+    /// repository `repo`, in place of this one's.
+    pub(super) fn tree(&self, repo: &std::path::Path) {
+        std::fs::write(self.dir.path().join("tree"), repo.to_str().unwrap()).unwrap();
     }
 
     /// `gcloud` fails each call whose arguments, and `curl` each whose URL,

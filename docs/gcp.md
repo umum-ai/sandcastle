@@ -432,7 +432,9 @@ kept) makes an instance in a project, in two steps of its variable `image`:
    layer of their own, the pinned `tofu`, the skills, the secret links); a
    stand's is that image with the stand's repositories added
    (`.github/workflows/image.yml`, decision 20), tagged by its inputs
-   (`scripts/image-tag.sh`), the same for every stand.
+   (`scripts/image-tag.sh`: the product's code, the manifests and the lock
+   file, the skills, the stand's repositories, the recipe and its workflow,
+   not the tests and examples of the crates), the same for every stand.
 2. `image` by digest (`…@sha256:…`, the variable refuses another form):
    `serve`'s Cloud Run service (from zero to one instance, CPU only during
    requests: it runs no reconciler of its own on `gcp`; public with the

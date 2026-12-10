@@ -94,8 +94,8 @@ whether Cloud Run supports a well-formed size, and in that combination
 deploys it, and a size it refuses fails that step of `gcp-up.sh`, exit 1.
 
 `gcp-up.sh`, in order: refuses (exit 1, nothing made) while the image's
-inputs have uncommitted changes (`scripts/image-tag.sh`: the image is built
-from the commit); refuses while a resource of its prefix
+inputs (below) have uncommitted changes (`scripts/image-tag.sh`: the image is
+built from the commit), naming them; refuses while a resource of its prefix
 (`sc-` and 8 hex of the key's SHA-256) belongs to another key; makes the
 stand's secrets under its directory
 (`~/.local/state/sandcastle/gcp/<project>/<key>`: the App's key pair, the
@@ -207,9 +207,15 @@ The instance's image is the same for every stand, the
 on top, by one recipe: GitHub Actions builds it
 for `linux/amd64` (`.github/workflows/image.yml`, decision 20) into
 `ghcr.io/umum-ai/sandcastle`, tagged by its inputs'
-hash alone, `src-<16 hex>` (`scripts/image-tag.sh`: their modes and symlink
-targets too; `demo/repos`, the example stack among them, is an input), and
-`gcp-up.sh` reads it there anonymously (`crane`), so the package must be
+hash alone, `src-<16 hex>` (`scripts/image-tag.sh`, their modes and symlink
+targets too). The inputs are the workspace's manifest and lock file, each
+crate and `xtask` (the manifest, all of `src`) but for its directories
+`tests` and `examples`, the skills, `demo/repos` (the example stack among
+them), the recipe and its workflow. Tests and examples are none, as the
+recipe builds the product's binary alone, which reads no file of them: a
+commit that changes only those (the end-to-end and the contract tests are
+examples) keeps the image's name, and uncommitted they stop no start.
+`gcp-up.sh` reads the image there anonymously (`crane`), so the package must be
 public: a refused read stops the start and names the package's settings.
 Only a stand asks for a build: no push of a work branch runs the workflow.
 A start whose tag ghcr lacks pushes HEAD to `stand/<tag>` of `origin`

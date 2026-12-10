@@ -36,9 +36,10 @@
 # unknown or has reached SANDCASTLE_GCP_SPEND_LIMIT, as it does when the push
 # that asks for the image is refused. Exits 2 on a bad EPIC_ID, project,
 # spend limit or size, 1 when a step fails or the image's inputs have
-# uncommitted changes (scripts/image-tag.sh: the image is the commit's); the
-# image is resolved before anything changes in the project (step 3), and a
-# start that cannot have it ends there, nothing changed.
+# uncommitted changes (scripts/image-tag.sh: the image is the commit's; the
+# crates' tests and examples are no inputs of it); the image is resolved
+# before anything changes in the project (step 3), and a start that cannot
+# have it ends there, nothing changed.
 set -euo pipefail
 umask 077 # the credential and the tokens are under GCP_DIR
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
@@ -95,9 +96,10 @@ if [[ ! -s "$S/github-app-public-key" ]]; then
 fi
 token_of() { awk -v l="$1" '$1 == l {print $2}' "$S/github-tokens"; }
 
-# 3. The image of the committed inputs (its tag, image-tag.sh), the same for
-# every stand, resolved before anything changes in the project: the
-# instance's repository holds it from an earlier start, or GitHub Actions
+# 3. The image of the committed inputs (its tag, image-tag.sh: a commit of
+# the crates' tests or examples alone keeps it), the same for every stand,
+# resolved before anything changes in the project: the instance's
+# repository holds it from an earlier start, or GitHub Actions
 # builds it (.github/workflows/image.yml) to GHCR, from where step 5 copies
 # it by its digest. A tag GHCR lacks is asked for (HEAD pushed to
 # stand/<tag>), unless stack-build.sh asked for it ahead and its build still

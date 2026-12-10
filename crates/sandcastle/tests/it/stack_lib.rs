@@ -16,6 +16,7 @@ mod gate;
 mod gcp;
 mod gcp_cancel;
 mod gcp_down;
+mod gcp_image;
 mod gcp_roots_down;
 mod gcp_roots_stand;
 mod gcp_roots_stand_scripts;

@@ -1,11 +1,11 @@
 # The stand's image (bootstrap/gcp/Dockerfile's stage `stand`: the released
 # image with the stand's parts) for linux/amd64, pushed to ghcr by the tag
-# of its inputs alone (scripts/image-tag.sh), which gcp-up.sh pulls: the
-# commit's tag is the released image's (release.yml). Only a stand asks for
-# it: a start, or stack-build.sh ahead of it, that finds no image of its
-# inputs on ghcr pushes its commit to the branch stand/<tag>. That push
-# builds the image here, and the branch is deleted once it is pushed. No
-# push of a work branch builds one.
+# of its inputs alone (scripts/image-tag.sh: the crates' tests and examples
+# are none of them), which gcp-up.sh pulls: the commit's tag is the released
+# image's (release.yml). Only a stand asks for it: a start, or stack-build.sh
+# ahead of it, that finds no image of its inputs on ghcr pushes its commit to
+# the branch stand/<tag>. That push builds the image here, and the branch is
+# deleted once it is pushed. No push of a work branch builds one.
 name: image
 on:
   push:
