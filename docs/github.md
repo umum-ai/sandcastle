@@ -405,13 +405,12 @@ from an author in `allow` or among the approvers ([above](#which-comments-are-co
 every other rule holds: not a bot, write permission, a fork's PR answered
 `fork_pr`, nothing run.
 
-`sandcastle approve <id>` of a PR's root approval id approves that PR's
-roots ([roots](roots.md#approval)) and is taken only on that PR: on an
-issue or another PR it is refused `wrong_basis`, of a void id
-`void_approval`, on an instance on Google Cloud `roots_unsupported`, each
-in the command's reply, changing nothing. The reply shows the answer
-`{id, basis, head, base, base_sha, roots, by}`; the PR's roots reply shows
-the approval, and later its merge commit.
+`sandcastle approve <id>` of a PR's root approval id approves that PR's roots
+([roots](roots.md#approval)) and is taken only on that PR: on an issue or
+another PR it is refused `wrong_basis`, of a void id `void_approval`, each in
+the command's reply, changing nothing. The reply shows the answer `{id, basis,
+head, base, base_sha, roots, by}`; the PR's roots reply shows the approval,
+and later its merge commit.
 
 The comment's id is claimed before anything runs: its reply record is
 written first (`replies/<comment id>`, the command beside it), then the

@@ -118,7 +118,7 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `not_found` | 404 | no such staging, or no such seq of it; no roots recorded of the PR a roots' read names |
 | `unknown_approval` | 404 | no staging waits for approval on this id (unknown or stale) |
 | `unknown_config` | 404 | `approve-config` of an id that was never pending |
-| `unknown_plan_set` | 404 | `apply` of an id no PR shows (on `gcp` no plan set exists, so every id there); nothing changes ([root applies](root-applies.md#apply)) |
+| `unknown_plan_set` | 404 | `apply` of an id no PR shows; nothing changes ([root applies](root-applies.md#apply)) |
 | `unknown_route` | 404 | no such path under `/v1` |
 | `method_not_allowed` | 405 | the path has no such method |
 | `staging_limit` | 409 | a new staging while `limits.stagings` are live |
@@ -146,7 +146,6 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `unknown_basis` | 422 | GitHub shows no issue or pull request of the basis's number in its repository (its issues API answers 404 or 410: no such number, or a repository Sandcastle may not read); nothing is admitted or changed, and no comment is written |
 | `request_id_reused` | 422 | the request id was used for another command |
 | `config_problems` | 422 | `approve-config` of the pending config while it has problems, each named in the message (its reach problems are judged anew at the approval, whatever the last pass showed); on `gcp` also of one without problems whose repositories span more than one installation of the GitHub App (`its repositories span 2 installations of the GitHub App, …: installation 1 holds …; installation 2 holds …`); the current config is unchanged, nothing starts |
-| `roots_unsupported` | 501 | an approval of a PR's root approval id, or a drift plan, on an instance on Google Cloud: long-lived roots do not run there yet; by comment in the command's reply; nothing changes ([roots](roots.md#approval)) |
 | `internal` | 500 | Sandcastle failed (the Store, the executor) |
 | `github` | 502 | GitHub did not answer a resolve: a ref, a default branch, the read of a basis (whether it is an issue or a pull request, and a PR's head), the read of a service repository's open PRs (for the PRs linked to a basis), or the lookup of a service's branch named like the basis PR's head branch ([GitHub](github.md#composition-from-a-basis)); nothing is admitted. On `gcp`, `approve-config` when the App's lookup of a repository's installation fails (GitHub's error or no answer, or the App not installed there); nothing is approved |
 

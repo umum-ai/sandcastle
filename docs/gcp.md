@@ -1,31 +1,30 @@
 # Google Cloud
 
 The `gcp` adapter (PRD §8, its GCP column) and `bootstrap/gcp`, the module
-that makes an instance in a Google Cloud project. Roadmaps 46 to 48 build
-it; this document says what is built so far. The stand that runs one in a
-project is [demo/gcp.md](../demo/gcp.md); the adopter's secrets are
-[gcp secrets](gcp-secrets.md), the long-lived roots [gcp roots](gcp-roots.md).
+that makes an instance in a Google Cloud project. The stand that runs one in a
+project is [demo/gcp.md](../demo/gcp.md); the adopter's secrets are [gcp
+secrets](gcp-secrets.md), the long-lived roots [gcp roots](gcp-roots.md).
 
 ## What is built, what is not
 
-Built: the instance itself and a two-service staging, a built image, an
-asset bundle and a migration, from create to destroy. `serve` and `reconcile` start
-from `gcp` settings, on the Store in Cloud Storage, acting on GitHub as the App with the secrets Cloud Run
-mounts; `/v1/health`, the sign-in, MCP, REST, the config and its approval
-work as on the local adapter. A create or destroy launches an execution of
-the converge job (`Executor`, `executor.rs`), which builds its image on
-Cloud Build (`Builder`, `build.rs`), applies the stack with `tofu` on the
-`gcs` backend (`sandcastle-iac`'s `gcs.rs`) under Sandcastle's lock on the
-state bucket (`StateBackend`, `state.rs`), runs the stack's migrations as
-executions of its Cloud Run jobs (`Jobs`, `jobs.rs`,
+Built: the instance itself and a two-service staging, a built image, an asset
+bundle and a migration, from create to destroy, and the runs of the
+[long-lived roots](gcp-roots.md#the-runs). `serve` and `reconcile` start from
+`gcp` settings, on the Store in Cloud Storage, acting on GitHub as the App
+with the secrets Cloud Run mounts; `/v1/health`, the sign-in, MCP, REST, the
+config and its approval work as on the local adapter. A create or destroy
+launches an execution of the converge job (`Executor`, `executor.rs`), which
+builds its image on Cloud Build (`Builder`, `build.rs`), applies the stack
+with `tofu` on the `gcs` backend (`sandcastle-iac`'s `gcs.rs`) under
+Sandcastle's lock on the state bucket (`StateBackend`, `state.rs`), runs the
+stack's migrations as executions of its Cloud Run jobs (`Jobs`, `jobs.rs`,
 [below](#migrations)), and lists the labelled Cloud Run services and jobs
 outside the state (`Remnants`, `remnants.rs`,
-[recovery](gcp-recovery.md#remnants)). The images
-the builds push are listed, untagged and deleted on Artifact Registry
-(`Images`, `images.rs`, [below](#removing-an-image)) by the remover, an
-execution a pass launches ([below](#the-remover)). `serve` runs no
-reconciler of its own: the reconcile job's pass, every 5 minutes, is the
-reconciler ([below](#serve-and-the-scheduled-pass)).
+[recovery](gcp-recovery.md#remnants)). The images the builds push are listed,
+untagged and deleted on Artifact Registry (`Images`, `images.rs`,
+[below](#removing-an-image)) by the remover, an execution a pass launches
+([below](#the-remover)). The reconciler is the reconcile job's pass, every
+5 minutes ([below](#serve-and-the-scheduled-pass)).
 
 The asset bundles are on Artifact Registry too (`Registry`, `assets.rs`,
 [below](#asset-bundles)): each incarnation's own package of the images
@@ -67,18 +66,19 @@ ends what it began. A request whose client went away mid-way leaves its
 claims to `serve` while it lives; the scheduled pass takes them over once
 its record expired (90 s with no request).
 
-An execution is a Cloud Run execution of the converge job, its id the
-execution's own name (`CLOUD_RUN_EXECUTION` in its container); no such name
-holds a dot, so the two kinds of id never meet. Its launcher marks the
-launch in the Store (`launches/<key>` = `{}`, only while absent), runs the
-job (`jobs.run`) with the container overrides `args` (`converge --settings
-… --name … --seq … --launch <key>`, in place of the job's) and `env`, then
-records the execution over the mark (`{"execution": <id>}`). A launcher
-dead between the two leaves the mark: the next pass finds the execution by
-the `--launch <key>` of the job's executions, or reads the launch as lost
-(its start used). An execution lives until it completes or counts its one
-task succeeded, failed or cancelled; one Cloud Run does not know is dead.
-`launches/` records are never removed.
+An execution is a Cloud Run execution of the converge job, or of the roots job
+([gcp roots](gcp-roots.md#the-launch-marks)), its id the execution's own name
+(`CLOUD_RUN_EXECUTION` in its container); no such name holds a dot, so the two
+kinds of id never meet. Its launcher marks the launch in the Store
+(`launches/<key>` = `{}`, only while absent), runs the job (`jobs.run`) with
+the container overrides `args` (`converge --settings … --name … --seq …
+--launch <key>`, in place of the job's) and `env`, then records the execution
+over the mark (`{"execution": <id>}`). A launcher dead between the two leaves
+the mark: the next pass finds the execution by the `--launch <key>` of the
+job's executions, as a launcher answered by an error does at once, or reads
+the launch as lost (its start used). An execution lives until it completes or
+counts its one task succeeded, failed or cancelled; one Cloud Run does not
+know is dead. `launches/` records are never removed.
 
 The remover (the core's `Remover`) is an execution of the converge job
 too, launched the same way under its launch key: the args `remove
@@ -87,18 +87,18 @@ given ([below](#the-remover)).
 
 ## `serve` and the scheduled pass
 
-`serve` runs no background loop on `gcp` (`serve::serving` starts one
-only on the local adapter): the reconciler is `sandcastle reconcile`, the
-reconcile job the Scheduler runs every 5 minutes. A request still does
-its whole command before it answers, as on the local adapter: its receipt,
-its admission, the launch of its execution and, for a command with a
-basis or by comment, its first reply. What waits for the next pass:
-the control repository's config (a pending config shows up to 5 minutes
-after the control repository changed), the redelivery of failed webhook
-deliveries, the receipts left `received`, the recovery of a dead
-execution or launcher, the expiry and the `down` of a closed basis, the
-sweep and the reclamation, and the replies still owed and their later
-edits (a reply edited as its seq moves on is edited at the next pass).
+`serve` runs no background loop on `gcp` (`serve::serving` starts one only on
+the local adapter): the reconciler is `sandcastle reconcile`, the reconcile
+job the Scheduler runs every 5 minutes. A request still does its whole command
+before it answers, as on the local adapter: its receipt, its admission, the
+launch of its execution and, for a command with a basis or by comment, its
+first reply. What waits for the next pass: the control repository's config (a
+pending config shows up to 5 minutes after the control repository changed),
+the redelivery of failed webhook deliveries, the receipts left `received`, the
+recovery of a dead execution or launcher, the expiry and the `down` of a
+closed basis, the sweep and the reclamation, every step of the [long-lived
+roots](root-runs.md), and the replies still owed and their later edits (a
+reply edited as its seq moves on is edited at the next pass).
 
 `sandcastle reconcile` prints first `pass of sandcastle reconcile <process
 id>`, the text the `by` of an `expired` event it logs carries, then its
@@ -308,10 +308,10 @@ Cloud Run jobs ([removal](removal.md)).
 ## The Store's and the buckets' keys
 
 Besides the core's records, the Store holds `processes/<32 hex>` (a
-process's record) and `launches/<key>` (a launch's mark, then its
-execution). The state bucket holds `<name>/default.tfstate` and
-`<name>/sandcastle.lock` (and, for the moment `tofu` creates a state,
-`<name>/default.tflock`); the source bucket, `contexts/<attempt>.tgz` while
+process's record) and `launches/<key>` (a launch's mark, then its execution;
+[a root's](gcp-roots.md#the-launch-marks) apart). The state bucket holds
+`<name>/default.tfstate` and `<name>/sandcastle.lock` (and, for the moment
+`tofu` creates a state, `<name>/default.tflock`); the source bucket, `contexts/<attempt>.tgz` while
 a build runs or its end is unknown (an execution that died, or lost its build's end, leaves it to the `find` that sees the build end).
 
 ## The REST clients and the credentials
@@ -380,7 +380,7 @@ volume of its own at `/secrets/<file>`, its one item `<file>`, mode 0400 (the
 secret area takes only files its owner alone may read); the image links
 `/var/lib/sandcastle/secrets/<file>` to it. The settings are the secret
 `<prefix>-settings`, mounted at `/secrets/settings/settings.yaml`, the
-`--settings` of `serve` and of the converge job.
+`--settings` of `serve` and of the jobs.
 
 ## The identities
 

@@ -3,8 +3,9 @@
 The runs that plan a pull request's long-lived roots ([roots](roots.md)):
 the write token, the merge commit Sandcastle makes of an approved PR, the
 root runs that plan its roots on that commit and save their plans as plan
-sets, the sets of dependent roots, and the advance of the PR's base branch
-to the merge commit once every root is applied. Their apply: [root
+sets, the lease of a run of the roots and how its start is found dead, the
+sets of dependent roots, and the advance of the PR's base branch to the
+merge commit once every root is applied. Their apply: [root
 applies](root-applies.md).
 
 ## The write token
@@ -98,44 +99,45 @@ their upstream roots are applied, those ready together in one set
 ([dependent sets](#dependent-sets)). With A and B following A both
 selected, the approval first plans A alone.
 
-Before it claims, the pass mints the run's token: an installation token of
-the PR's repository's installation asking `contents: read` alone, limited
-to that repository ([the App](app.md#the-apps-credentials)); never the
-write token. The `Executor` starts the run with it (`start_root`, given the
-set's id as the run's). On the local adapter the run is a process on the
+Before it claims, the pass mints the run's token: an installation token of the
+PR's repository's installation asking `contents: read` alone, limited to that
+repository ([the App](app.md#the-apps-credentials)); never the write token.
+The `Executor` starts the run with it (`start_root`, given the set's id as the
+run's, and its attempt). On the local adapter the run is a process on the
 instance's host, `sandcastle root-run --settings <file> --run <set id>
 --launch <key>`, logging to `<data>/logs/roots-<set id>.log`, launched as
 `converge` is (its mark under `<data>/logs/launches/`), with `serve`'s
 environment less every `SANDCASTLE_*` variable of it, and its token in
-`SANDCASTLE_GITHUB_TOKEN`; it reads the instance settings and the Store
-and opens nothing of the secret area: not the App's key, the webhook
-secret, the signing key or the link password. On Google Cloud an approval
-is refused (`roots_unsupported`) and no run starts.
+`SANDCASTLE_GITHUB_TOKEN`; it reads the instance settings and the Store and
+opens nothing of the secret area: not the App's key, the webhook secret, the
+signing key or the link password. On Google Cloud it is an execution of the
+roots job, with the same arguments and token ([gcp
+roots](gcp-roots.md#the-runs)).
 
-The run takes its lease only while the record names its launch key and no
-execution holds it, in a write conditional on the generation read. It
-reads the config in effect for its binary (as a staging's apply resolves
-it: the shipped `tofu`, a kept or a downloaded binary), checks the merge
-commit out with its token as a run checks out any commit (GitHub resolves
-the SHA to itself, then its tarball is unpacked under
-`<data>/work/roots-<set id>-<attempt>/checkout`), and plans each root
+The run takes its lease ([below](#the-lease-of-a-run)), then reads the config
+in effect for its binary (as a staging's apply resolves it: the shipped
+`tofu`, a kept or a downloaded binary), checks the merge commit out with its
+token as a run checks out any commit (GitHub resolves the SHA to itself, then
+its tarball is unpacked under `<data>/work/roots-<set
+id>-<attempt>/checkout`), and plans each root
 ([`IacRunner::plan`](architecture.md)) in that root's directory of a fresh
-copy of the checkout under the root's own work directory, the checkout
-itself never written to: `init`, then `plan -out=<file>` with the backend
-the root's own code declares, nothing overriding it: no override file, no
-`-backend-config`, `-state=`, `-lock=false` or `force-unlock`, no variable
-of a staging; the tool's data directory and plugins go under the run's own
-directory, and the plan file outside the root's directory. The copy keeps
-the tree's layout, so a root's relative modules resolve as in the commit;
-the dependency lock file `init` writes in its working directory (neither
-binary puts it anywhere else, and `plan` reads it there) is written in the
-copy, so a root adding a provider still plans and the checkout stays as
-the merge commit has it. A backend's relative path would point into the
-copy: a root's state file is named by an absolute path. So a second run of the same
-root reaches the same state; the place and the credentials of that
-backend must be reachable from the instance's host and that environment
-(the skill `adopt-sandcastle` tells an adopter). A checkout or a binary
-that fails fails every root of the run with that error.
+copy of the checkout under the root's own work directory, the checkout itself
+never written to: `init`, then `plan -out=<file>` with the backend the root's
+own code declares, nothing overriding it: no override file, no
+`-backend-config`, `-state=`, `-lock=false` or `force-unlock`, no variable of
+a staging; the tool's data directory and plugins go under the run's own
+directory, and the plan file outside the root's directory. The copy keeps the
+tree's layout, so a root's relative modules resolve as in the commit; the
+dependency lock file `init` writes in its working directory (neither binary
+puts it anywhere else, and `plan` reads it there) is written in the copy, so a
+root adding a provider still plans and the checkout stays as the merge commit
+has it. A backend's relative path would point into the copy: a root's state
+file is named by an absolute path. So a second run of the same root reaches
+the same state; the place and the credentials of that backend must be
+reachable by the run: from the instance's host with that environment, on
+Google Cloud as the roots identity (the skill `adopt-sandcastle` tells an
+adopter). A checkout or a binary that fails fails every root of the run with
+that error.
 
 ## The plan set
 
@@ -172,19 +174,46 @@ a push between the two passes, its delivery not come yet, shows no plan
 of the old head. What a pass publishes of an apply (below) is put on the
 PR's record by the same rule.
 
+## The lease of a run
+
+A root run, an [apply run](root-applies.md#the-apply-run) and a [drift
+run](root-drift.md#the-daily-drift-plan) hold their lease alike
+(`roots/lease.rs`), each in the record it writes. A run takes it only while
+the record names its launch key and no end, no execution took it under that
+key, and the `Executor` says that the run's own execution lives; the write
+is conditional on the generation read, and the record read again when
+another write came first. It holds the lease until the record names another
+start or an end, and asks again at each write: a run that lost its lease
+writes nothing more (no plan, output, set or outcome) and begins no further
+root. The tool it runs then is not cut short, which would leave the lock of
+the root's state behind.
+
+Where the end the `Executor` reports is no proof that the container stopped
+(Google Cloud alone), the holder renews its lease every 30 s (`LEASE_RENEW`)
+while it runs; a run that fails ends its renewals as it exits.
+
+A pass finds a start dead when its last renewal, if it made one, is 90 s old
+(`LEASE_LIVENESS`) and its execution, the one that took the lease or else
+the one its start returned, is not alive. With neither recorded the launch
+key tells (`Executor::launched`): an execution found counts by its own
+liveness, whatever became of the launcher; with none found the start is
+waited for while its launcher lives, and is dead once that is dead.
+
+A start answered by an error ends nothing, since its execution may run all
+the same: the launcher notes on the run's claim since when it waits for no
+answer (`unanswered`), and the passes settle the start by its launch key as
+above, but with no execution found it is dead once the note is 90 s old,
+though that launcher lives.
+
 ## A dead root run
 
-A pass finds a root run dead as it finds an apply run dead
-([root applies](root-applies.md)): the execution that took its lease, or
-the one its start returned, is not alive; with neither recorded, its
-claimer is dead and its key launched nothing alive (`roots/recovery.rs`).
-A run dead before it saved its set is started again by that pass, with no
-human action: its record rewritten conditionally on the generation read,
-under a new launch key, its starts counted up and its attempt numbered
-anew, so a start found dead late takes no lease, and each attempt writes
-its plans, lock files and work directory under its own number. A run dead
-after it saved its set is published as any ([the plan set](#the-plan-set)),
-with no other start.
+A run dead ([above](#the-lease-of-a-run)) before it saved its set is started
+again by the pass that finds it so (`roots/recovery.rs`), with no human
+action: its record rewritten conditionally on the generation read, under a new
+launch key, its starts counted up and its attempt numbered anew, so a start
+found dead late takes no lease, and each attempt writes its plans, lock files
+and work directory under its own number. A run dead after it saved its set is
+published as any ([the plan set](#the-plan-set)), with no other start.
 
 A run gets three starts in all. Dead before its set on the third, its
 record reads `failed` with that cause, no pass starts it again, and its

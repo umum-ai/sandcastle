@@ -169,21 +169,18 @@ Refused, changing nothing (the code of each in REST's table):
 - `void_approval`: an id a push, or a moved base, made void;
 - `wrong_basis`: a comment on another issue or PR than the id's own;
 - `fork_pr`: a comment on a fork's PR, as every command there
-  ([github](github.md#which-comments-are-commands));
-- `roots_unsupported` (REST 501): an instance on Google Cloud, where roots
-  do not run yet; by comment in the command's own reply. The PR's record,
-  approval and roots reply stay as they were, and no pass makes anything
-  of it.
+  ([github](github.md#which-comments-are-commands)).
 
-Otherwise the approval is recorded on the PR's record (conditionally on
-the generation read; an approval already recorded answers the same again,
-nothing new, except that a root run of that approval that gave up after
-its three starts is started afresh: [root
-runs](root-runs.md#a-dead-root-run)), the PR's roots reply is edited to show it, and `serve`'s
-background loop, waiting, runs a pass at once, which makes the merge
-commit and starts the first root run ([root runs](root-runs.md#the-root-run)). The answer
-names the id, the PR, the head, the base branch and its commit, the roots and the
-approver.
+Otherwise the approval is recorded on the PR's record (conditionally on the
+generation read; an approval already recorded answers the same again, nothing
+new, except that a root run of that approval that gave up after its three
+starts is started afresh: [root runs](root-runs.md#a-dead-root-run)), the PR's
+roots reply is edited to show it, and `serve`'s background loop, waiting, runs
+a pass at once, which makes the merge commit and starts the first root run
+([root runs](root-runs.md#the-root-run)); on Google Cloud, where `serve` runs
+no loop, the passes of the roots are the scheduled `sandcastle reconcile`'s
+([gcp](gcp.md#serve-and-the-scheduled-pass)). The answer names the id, the PR,
+the head, the base branch and its commit, the roots and the approver.
 
 ## The reply on the PR
 

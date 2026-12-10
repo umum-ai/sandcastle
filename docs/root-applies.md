@@ -18,8 +18,7 @@ approvals: any live token of the instance, an approver's too) and
 Refused, changing nothing (the code of each in REST's table):
 
 - `not_approver`: an account outside `SANDCASTLE_APPROVERS`;
-- `unknown_plan_set`: an id no PR shows (404); on Google Cloud no set
-  exists, so every id there;
+- `unknown_plan_set`: an id no PR shows (404);
 - `void_plan_set`: a set of an approval a push, or a moved base, made
   void, or one a newer plan set of the same approval voided ([root
   runs](root-runs.md#dependent-sets));
@@ -94,28 +93,29 @@ then records the execution it started. On the local adapter it is
 `sandcastle root-apply --settings <file> --run <set id> --launch <key>`,
 launched as a root run is (the same filtered environment, its token in
 `SANDCASTLE_GITHUB_TOKEN`), logging to
-`<data>/logs/roots-apply-<set id>.log`.
+`<data>/logs/roots-apply-<set id>.log`; on Google Cloud an execution of the
+roots job ([gcp roots](gcp-roots.md#the-runs)).
 
 The run writes a record of its own, `roots/run/applies/<set id>`: its launch
-key, its lease and each root's outcome. It takes the lease only while the
-admission names its key and nothing was recorded under that key yet. What
-the record holds counts (in the reply, the status, the next set, the advance
-of the base) only under the key the service's admission of that PR, set and
-roots names, and goes on counting once the hold that admission took ended
-with a merge or an unlock: an outcome no admission names is none, and the
-next start writes over it. The run finds exactly the binary of the plans
-(`Binaries::exact`: the shipped one if its checksum matches, else a kept
-one, else a download, verified), checks the merge commit out with its
-token into a fresh `<data>/work/roots-apply-<set id>/checkout`, and
-applies the set's roots in `depends_on` order, each from the plan bytes and
-the lock file saved in the Store, written to files under its own work
-directory. `IacRunner::apply_plan` copies the checkout fresh, puts the
-lock file in place as `.terraform.lock.hcl` in the root's directory of
-the copy, runs `init -input=false -no-color -lockfile=readonly`, then
+key, its lease ([root runs](root-runs.md#the-lease-of-a-run)) and each root's
+outcome. It takes the lease only while the admission names its key and nothing
+was recorded under that key yet. What the record holds counts (in the reply,
+the status, the next set, the advance of the base) only under the key the
+service's admission of that PR, set and roots names, and goes on counting once
+the hold that admission took ended with a merge or an unlock: an outcome no
+admission names is none, and the next start writes over it. The run finds
+exactly the binary of the plans (`Binaries::exact`: the shipped one if its
+checksum matches, else a kept one, else a download, verified), checks the
+merge commit out with its token into a fresh `<data>/work/roots-apply-<set
+id>/checkout`, and applies the set's roots in `depends_on` order, each from
+the plan bytes and the lock file saved in the Store, written to files under
+its own work directory. `IacRunner::apply_plan` copies the checkout fresh,
+puts the lock file in place as `.terraform.lock.hcl` in the root's directory
+of the copy, runs `init -input=false -no-color -lockfile=readonly`, then
 `apply -input=false -no-color <plan file>`: no plan of its own, no override
-file, no `-backend-config`, `-state=`, `-lock=false` or `force-unlock`, and
-no `-auto-approve`, which a saved plan needs not; the tool's data
-directory and plugin cache go under the work directory.
+file, no `-backend-config`, `-state=`, `-lock=false` or `force-unlock`, and no
+`-auto-approve`, which a saved plan needs not; the tool's data directory and
+plugin cache go under the work directory.
 
 Each root's state is written on the run's record before its apply begins
 (`applying`) and after it (`applied`, or `failed` with the end of its
@@ -132,14 +132,13 @@ following it waits; an apply of the same set again is refused
 
 ## An interrupted apply
 
-A pass asks the `Executor` whether each claimed apply run not ended lives:
-by the execution id recorded or, when none is and the claiming process is
-dead, by `launched(<launch key>)`. A run reported dead, as `alive` reports
-an exited process and never by a timer, is ended on the run's record: every root
-without an outcome (`pending` or `applying`) reads `apply interrupted` and
-waits for an approver; roots already applied stay applied and are not
-applied again; no pass starts the run again. An admission whose approval went
-void before a pass claimed its run is withdrawn instead, its roots reading so
-too. An approver's `unlock` of
-a root plans it again ([root locks](root-locks.md#unlock)). A test fault point,
+A pass asks whether each claimed apply run not ended is dead, as of any run of
+the roots ([root runs](root-runs.md#the-lease-of-a-run)): an error of its
+start ends nothing. One found dead is ended on the run's record, at the
+generation it was judged on: every root without an outcome (`pending` or
+`applying`) reads `apply interrupted` and waits for an approver; roots already
+applied stay applied and are not applied again; no pass starts the run again.
+An admission whose approval went void before a pass claimed its run is
+withdrawn instead, its roots reading so too. An approver's `unlock` of a root
+plans it again ([root locks](root-locks.md#unlock)). A test fault point,
 `between-root-applies`, stops a run after a root's outcome is written.

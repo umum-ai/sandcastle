@@ -10,7 +10,7 @@ run test:acceptance -- <part of a name>`.
 
 | World | What it is | Take it for |
 |---|---|---|
-| `RootsWorld::new(&[branches], false)` (`common/roots_world.rs`) | `serve`'s router and core on the in-memory Store and the test's clock, acting as the App on the fake GitHub served in the process; the roots `network`, `app` (following it) and `dns` of `demo/hello` (`PLATFORM`), `edge` of a second installation; a pass runs when the test calls `w.pass()` | a scenario step by step: nearly all |
+| `RootsWorld::new(&[branches])` (`common/roots_world.rs`) | `serve`'s router and core on the in-memory Store and the test's clock, acting as the App on the fake GitHub served in the process; the roots `network`, `app` (following it) and `dns` of `demo/hello` (`PLATFORM`), `edge` of a second installation; a pass runs when the test calls `w.pass()` | a scenario step by step: nearly all |
 | `Flow::new(&[branches])`, `Flow::drifting` (`roots/flow_world.rs`) | a `RootsWorld` whose `serve` runs its own background loop; the test lets seconds of the clock go by (`seconds`, `follow`) and never calls a pass | that a step needs no command and no tick |
 | `harness_on(config)` (`roots.rs`) | the core on the GitHub double, no fake GitHub | selection, ids and the reply of a push |
 | `crates/sandcastle/tests/it/stack_lib/stand_walks_the_roots_example.rs` | the printed commands of the stand, on shims | what the stand prints |

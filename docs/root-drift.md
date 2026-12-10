@@ -4,8 +4,7 @@ Where a repository's default branch and its long-lived roots ([roots](roots.md))
 part, Sandcastle says so in two places on GitHub: the status of the commit a
 hand merge put on a base, and the repository's one drift issue. This document
 holds both reporters (a PR merged by hand, the daily drift plan), the issue and
-its publisher, and the read of a drift plan's output. On Google Cloud, where no
-root runs yet, none of it is made.
+its publisher, and the read of a drift plan's output.
 
 ## The record
 
@@ -76,7 +75,7 @@ asked again by each pass until it is taken.
 ## The daily drift plan
 
 The first pass of a UTC day claims the day's drift run (`roots/drift_plan.rs`): the
-record `drift-run`, written conditionally on the generation read, so two passes
+record `roots/run/drift-run`, written conditionally on the generation read, so two passes
 start one. `POST /v1/drift-plans` ([rest](rest.md)) or `sandcastle drift-plan`
 ([cli](cli.md)) claims one at any time, whatever the day's did, and answers the run
 under way when there is one.
@@ -87,18 +86,22 @@ PR holds ([root locks](root-locks.md)) is skipped. While no repository can be re
 nothing is claimed, and a later pass tries again; one among others that cannot be
 read has its roots listed failed.
 
-The run is `sandcastle drift-run --settings <file> --run <id> --launch <key>` on the
-local adapter, launched as a root run ([root runs](root-runs.md#the-root-run)), its
-tokens in `SANDCASTLE_GITHUB_TOKENS`, its log `<data>/logs/drift-<id>.log`. It checks
-each repository out apart and runs in each root's directory `init`, then `plan
--lock=false -detailed-exitcode`: exit 0 is clear, 2 drifted, anything else failed. It
-saves no plan and writes no state, and takes neither a hold nor the state's lock, so
-it never stands in an apply's way. Its work directory goes when it ends.
+The run is `sandcastle drift-run --settings <file> --run <id> --launch <key>`,
+launched as a root run ([root runs](root-runs.md#the-root-run)), its tokens in
+`SANDCASTLE_GITHUB_TOKENS`, its log on the local adapter `<data>/logs/drift-<id>.log`.
+It holds the lease of its record as a root run does ([root
+runs](root-runs.md#the-lease-of-a-run)). It checks each repository out apart and runs
+in each root's directory `init`, then `plan -lock=false -detailed-exitcode`: exit 0 is
+clear, 2 drifted, anything else failed. It saves no plan and writes no state, and
+takes neither a hold nor the state's lock, so it never stands in an apply's way. Its
+work directory goes when it ends.
 
-A pass then records the outcomes. A root found as it was keeps its entry (clear
-again; held by the same PR; the same output on the same commit), so a day without
-changes edits nothing. A run found dead is ended, not started again: the roots it did
-not plan read failed until the next run.
+A pass then records the outcomes. A root found as it was keeps its entry (clear again;
+held by the same PR; the same output on the same commit), so a day without changes
+edits nothing. A run found dead ([root runs](root-runs.md#the-lease-of-a-run)) is
+ended, not started again: the roots it did not plan read failed until the next run. An
+error of its start ends nothing: the command that claimed the run is answered it, and
+the run, if it was launched, goes on.
 
 ## The output of a drift plan
 

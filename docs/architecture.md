@@ -12,7 +12,7 @@ One repository, one Cargo workspace, one binary `sandcastle` (`serve`,
 
 | Part | Area it owns |
 |---|---|
-| `crates/sandcastle` | the binary: `serve`, `converge`, `reconcile` (each started from the instance settings, `--settings`, on the adapter of their `cloud.adapter`, `local` or [`gcp`](gcp.md) (`serve.rs` picks it; `gcp.rs`, `gcp/converge.rs`, `gcp/remove.rs` and `gcp/liveness.rs` put the gcp adapter together), and acting on GitHub as the App with its id and key from the secret area, but `converge` on `gcp`, which reads with the token it was given: [the App](app.md#the-apps-credentials)), `root-run` and `root-apply` (a plan set's root run, and its apply run, on the local adapter, with the token each was given alone: `local/root_run.rs`, [root runs](root-runs.md#the-root-run)), the fake GitHub of the stand and its App key (`app-key`), the client commands of [the CLI](cli.md) and its offline `validate`; it puts the adapters and the core together |
+| `crates/sandcastle` | the binary: `serve`, `converge`, `reconcile` (each started from the instance settings, `--settings`, on the adapter of their `cloud.adapter`, `local` or [`gcp`](gcp.md) (`serve.rs` picks it; `gcp.rs`, `gcp/converge.rs`, `gcp/remove.rs` and `gcp/liveness.rs` put the gcp adapter together), and acting on GitHub as the App with its id and key from the secret area, but `converge` on `gcp`, which reads with the token it was given: [the App](app.md#the-apps-credentials)), `root-run`, `root-apply` and `drift-run` (a plan set's root run, its apply run and a drift plan, each with the tokens it was given alone: `local/root_run.rs` and `gcp/root_run.rs`, [root runs](root-runs.md#the-root-run), [gcp roots](gcp-roots.md#the-runs)), the fake GitHub of the stand and its App key (`app-key`), the client commands of [the CLI](cli.md) and its offline `validate`; it puts the adapters and the core together |
 | `crates/sandcastle-core` | the domain model and records, the core operations (PRD §6.1) and the converge run, [the config](#the-config) and its approval, [trust](trust.md), [builds](builds.md), [bundles](bundles.md), [removal](removal.md), [reclamation](reclaim.md), refresh tokens, the replies to commands by comment and their publishing ([github](github.md)), a pull request's long-lived roots: their selection, record, merge commit, root runs, plan sets, applies, the base's advance, their status and reply (`roots`, [roots](roots.md)), the Store and the other provider traits (PRD §8), the injected clock, the fault-injection points |
 | `crates/sandcastle-server` | the ways in: `/v1/health`, [REST](rest.md) under `/v1`, the MCP server at `/mcp`, the token endpoint, the browser flow and the discovery documents of [authentication](auth.md), the links to full output, GitHub's webhook: the commands by comment ([github](github.md)) and the pull requests' deliveries ([roots](roots.md)) |
 | `crates/sandcastle-github` | the GitHub client: repository contents (default branch, ref to SHA, the tree at a SHA), the account a GitHub token names, the GitHub App's user authorization, a branch by name (`branches/{name}`), a pull request's head (its SHA, branch and fork), its revision (head, base branch, count of changed files) and the files it changes (every page), the GitHub App authenticating as itself (its JWT, each repository's installation, the installation tokens renewed before they expire and minted anew on a 401: `installations`), the bot's issue comments and collaborator permissions (`Bot`, with the installation's token), the commit statuses and the issue of the drift report (`drift`), the App's webhook delivery log and its redeliveries, and the fetcher of clients' metadata documents |
@@ -118,11 +118,13 @@ the same passes publish ([roots](roots.md)). Once an approver approved the
 PR's id, a pass makes its merge commit, then claims the root run of each
 plan set due (`roots/run/runs/<set id>`; the first set holds every selected root
 with no selected upstream root), mints its token (contents read of the PR's
-repository alone) and starts it through the `Executor`'s `start_root`: on
-the local adapter `sandcastle root-run`, a process without `serve`'s own
-variables that never opens the secret area (`RootRun` of the core,
-`local/root_run.rs`). The run checks the merge commit out with that token,
-plans each root with `IacRunner::plan` (`sandcastle-iac`'s `plan.rs`:
+repository alone) and starts it through the `Executor`'s `start_root`:
+`sandcastle root-run`, on the local adapter a process without `serve`'s own
+variables that never opens the secret area, on Google Cloud an execution of
+the roots job (`RootRun` of the core). The run takes its lease
+(`roots/lease.rs`, shared with the apply and drift runs), checks the merge
+commit out with that token, plans each root with `IacRunner::plan`
+(`sandcastle-iac`'s `plan.rs`:
 `init` and `plan -out` in the root's directory of a copy of the checkout,
 its own backend), keeps the outputs behind links, the plans and the
 dependency lock files in the Store, saves the plan set (with the exact
@@ -135,10 +137,9 @@ before each post or edit of a reply showing a plan set
 An approver's apply of a set (`Ops::apply_set`, `roots/apply.rs`) is one
 write of `roots/applies/<set id>`; a pass reads the PR's live revision
 (`roots/start.rs`), claims the apply run in that record, mints the same
-read token and starts it through `Executor::start_apply`: on the local
-adapter `sandcastle root-apply`, launched as `root-run` is
-(`RootRun::apply`, `roots/applying.rs`). The run finds the binary of the
-plans, checks the merge commit out and applies each root from its saved
+read token and starts it through `Executor::start_apply`: `sandcastle
+root-apply`, launched as `root-run` is (`RootRun::apply`,
+`roots/applying.rs`). The run finds the binary of the plans, checks the merge commit out and applies each root from its saved
 plan with `IacRunner::apply_plan` (`init -lockfile=readonly`, then `apply`
 of the plan file, in a copy of the checkout), writing each root's outcome
 on the record. A pass asks the `Executor` whether an apply run lives and

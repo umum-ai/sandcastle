@@ -121,7 +121,9 @@ never approve anything yourself, and never ask for more than is listed.
    Nothing a staging runs can change a listed state or its lock. A source the
    instance does not list, one inside the stagings' own state or writable by
    a run, or one that does not exist makes the pending config show a problem
-   `read_state: <why>`.
+   `read_state: <why>`. On Google Cloud the state of a long-lived root
+   ([below](#long-lived-roots)) is never a source: the instance's module
+   refuses one.
 
    A secret a service's build needs (a package registry's token) goes in
    `build_secrets: {<id>: <source>}` and the service's `build: {secrets:
@@ -170,25 +172,34 @@ roots:
 `depends_on` naming no root, a cycle); like the rest of the config they take
 effect only when an approver approves the config.
 
-On the local adapter a root runs as a process on the instance's host, with
-`serve`'s environment less Sandcastle's own secrets (the App's key, the write
-token, the secrets that sign or check its tokens, links and deliveries), and
-is given only a token that reads the contents of the PR's repository. It plans
-the root's directory on Sandcastle's merge commit with the config's binary
-(OpenTofu or Terraform) and the backend the root's own code declares; nothing
-overrides it. So the backend's place and credentials (a state file's
-directory, a bucket and its credentials) must be reachable from the instance's
-host and that environment: nothing else is given to it. The root is planned
-in a fresh copy of the commit, so a `local` backend names its state file by
-an absolute path, never a relative one. A root whose upstream
-roots are selected waits for their apply. Once every root a PR selects is
-applied, Sandcastle merges the PR itself: it moves the base branch to its
-merge commit, fast-forward only, with the App's `contents: write` on the
-roots' repositories; a branch protection of the base must let the App push
-there (no required review or check it cannot satisfy), else the move is
-refused and the PR stays unmerged. Nobody else merges such a PR: a base
-moved first leaves the applied roots `applied_unmerged` and asks for a new
-approval. Roots do not run on Google Cloud yet.
+A run of roots is given only a token that reads the contents of the PR's
+repository. It plans the root's directory on Sandcastle's merge commit with
+the config's binary (OpenTofu or Terraform) and the backend the root's own
+code declares; nothing overrides it. What that backend and the root's
+providers need, the run must reach by itself:
+
+- on the local adapter it is a process on the instance's host, with `serve`'s
+  environment less Sandcastle's own secrets (the App's key, the write token,
+  the secrets that sign or check its tokens, links and deliveries): the
+  backend's place and credentials (a state file's directory, a bucket and its
+  credentials) must be reachable from that host and environment. The root is
+  planned in a fresh copy of the commit, so a `local` backend names its state
+  file by an absolute path, never a relative one;
+- on Google Cloud it is a Cloud Run execution under an identity of its own,
+  the roots identity, with no secret of yours and no disk that outlives it.
+  Each root keeps its state in a `gcs` backend, whose `bucket` and `prefix` a
+  human lists for the instance as `gs://<bucket>/<prefix>` and which no
+  `read_state` source may be; and a human grants that identity what the roots
+  manage (both in section 2). Give them the list and the roles the roots need.
+
+A root whose upstream roots are selected waits for their apply. Once every
+root a PR selects is applied, Sandcastle merges the PR itself: it moves the
+base branch to its merge commit, fast-forward only, with the App's `contents:
+write` on the roots' repositories; a branch protection of the base must let
+the App push there (no required review or check it cannot satisfy), else the
+move is refused and the PR stays unmerged. Nobody else merges such a PR: a
+base moved first leaves the applied roots `applied_unmerged` and asks for a
+new approval.
 
 ## 2. What only a human can do
 
@@ -202,6 +213,12 @@ approval. Roots do not run on Google Cloud yet.
   settings' `cloud.local.read_state`, the state files made read-only by mode
   for the instance's account; on `gcp` the variable `read_state` of
   `bootstrap/gcp`, which grants read on those objects alone.
+- On `gcp`, letting the long-lived roots run: the variable `root_states` of
+  `bootstrap/gcp` lists each root's state, `gs://<bucket>/<prefix>` as its
+  `gcs` backend names them (no `/` at the end; the bucket not one of the
+  instance's own, with uniform access), and the module refuses a `read_state`
+  source under any of them. Outside the module they grant what the roots
+  manage to the account its output `roots_account` names.
 - Applying the bootstrap module of the adapter (`bootstrap/gcp`): it deploys the
   Sandcastle instance into their cloud. Sandcastle never manages its own
   infrastructure.
@@ -225,8 +242,10 @@ back. Each step's answer is the input of the next.
    confirmation that billing is on. You need them for the config's `cloud`.
 2. **Apply the bootstrap**: ask them to apply `bootstrap/gcp` (or the adapter's)
    with the project (and the ids of the secrets the stacks need, as its
-   variable `env_secrets`, those the builds need, as `build_secrets`, and the
-   shared states the stacks read, as `read_state`), then give you the instance URL (`public_url`).
+   variable `env_secrets`, those the builds need, as `build_secrets`, the
+   shared states the stacks read, as `read_state`, and the long-lived roots'
+   states, as `root_states`), to grant its `roots_account` what those roots
+   manage, then to give you the instance URL (`public_url`).
 3. **Create and install the GitHub App**: ask them to create it through the
    manifest flow and install it on every repository in `repos`. Its repository
    permissions: `contents: write` (the merge of a PR whose roots are applied),
