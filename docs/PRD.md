@@ -865,10 +865,15 @@ content is not fetched), and the stack contract (§9.1).
   - image: `linux/amd64` + `linux/arm64`, binary + default `tofu`, published to
     `ghcr.io/umum-ai/sandcastle:<version>` and `:<sha>`;
   - a stand's image (decision 20): `linux/amd64` alone, built on a push that
-    changes its inputs, published to `ghcr.io/umum-ai/sandcastle:<sha>` and
-    `:src-<hash of its inputs>`, which the Google Cloud stand pulls; the
-    release image keeps its matrix;
-  - a `v*` tag publishes a GitHub Release with binaries and checksums.
+    changes its inputs, published to
+    `ghcr.io/umum-ai/sandcastle:src-<hash of its inputs>` alone, which the
+    Google Cloud stand pulls: it holds the stand's repositories, and `:<sha>`
+    is the release image's; the release image keeps its matrix;
+  - a `v*` tag that matches the version in the code publishes a GitHub Release
+    with the binaries, their checksums, and the documents, the skills and
+    `bootstrap/gcp` of that version; any other tag publishes nothing;
+  - a rehearsal runs the same builds for every target without a tag, and
+    publishes no release and no version.
 - `t3.json` script `ci` runs the same checks locally.
 - Tests, by kind:
   - **Unit tests** in each crate.
@@ -957,8 +962,9 @@ Shipped in the repository (`docs/`, `skills/`) and published with each release:
   project. It separates what the agent does (write the stack and its output
   contract, add asset stages to Dockerfiles, label resources, write the config,
   run `validate`, open the PRs) from what only a human can do (cloud account and
-  billing, applying the bootstrap, creating and installing the App, choosing
-  approvers, approving the first config and the first IaC), and tells the agent
+  billing, creating and installing the App, choosing approvers, applying the
+  bootstrap, which takes the App's values and the approvers, approving the
+  first config and the first IaC), and tells the agent
   to ask the human for exactly those, in that order.
 - **Usage skill** (`skills/use-sandcastle`, also served over MCP): request,
   wait, read results, react to each failure kind, clean up.

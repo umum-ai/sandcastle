@@ -25,6 +25,9 @@ stagings.
   operations, checked on every call; approvers get tokens without it.
 - **`applied_unmerged`**: the status of a root applied on its merge commit
   whose PR's base branch was not advanced to it (PRD §14).
+- **App manifest**: the description of the GitHub App, its webhook, callback,
+  events and permissions, that `sandcastle` hands GitHub through the human's
+  browser so that nobody fills in the App's form (PRD §15).
 - **approval**: the act of an approver that records trust of every
   component of a pending manifest and restarts the stagings waiting on it;
   its **id** is 16 hex of the SHA-256 of that manifest
@@ -120,12 +123,17 @@ stagings.
 - **reconciler**: the pass of `serve`'s loop and of `sandcastle reconcile` that
   resumes, restarts, expires, sweeps, removes and reclaims
   ([architecture](../architecture.md#the-reconciler)).
+- **recorded data** (of a version): what that version writes into the Store
+  and its bundles, kept in the repository so that the gate shows the current
+  code reads it ([rules](rules.md#no-compatibility-before-a-release)).
 - **refresh token**: a rotating token of the browser flow, 30 days, kept in
   the Store as a hash ([auth](../auth.md#refresh-tokens)).
 - **registry gate**: the docker-held object that excludes a collection of the
   local registry from a start of it ([reclaim](../reclaim.md#collection-on-the-local-adapter)).
 - **reply** (reply comment): Sandcastle's comment answering a command on its
   basis ([github](../github.md)), or a PR's roots on that PR (PRD §14).
+- **release rehearsal**: a run on GitHub of the release's builds that
+  publishes no release and no version (PRD §13).
 - **result block**: the `sandcastle-result/v1` answer of a seq, the same on
   every surface (PRD §6.6).
 - **root** (long-lived infrastructure root): an entry of the config's
