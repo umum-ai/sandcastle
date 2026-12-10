@@ -301,16 +301,17 @@ impl RootsTofu {
         if verb == "init" {
             return Ok(self.init(&ran, &at, who).await);
         }
-        let mut lock = None;
-        if !args.iter().any(|a| a == "-lock=false") {
-            lock = match at.lock(&self.google, who, verb) {
+        let lock = if args.iter().any(|a| a == "-lock=false") {
+            None
+        } else {
+            match at.lock(&self.google, who, verb) {
                 Ok(lock) => Some(lock),
                 Err(e) => {
                     let e = format!("Error: Error acquiring the state lock\n\nError message: {e}");
                     return Ok(exit(1, String::new(), &e));
                 }
-            };
-        }
+            }
+        };
         self.midway(verb, ran.root()).await;
         let state = at.state(&self.google).unwrap();
         let mut done = plan.map_or_else(

@@ -102,7 +102,7 @@ fn execution(name: &str, verb: &str, run: &str, ended: bool) -> Value {
         "--run",
         run,
     ];
-    let args: Vec<&str> = ([verb].into_iter().chain(args))
+    let args: Vec<&str> = (std::iter::once(verb).chain(args))
         .chain(["--launch", "k"])
         .collect();
     let mut status = json!({"startTime": "2026-12-10T10:00:00Z"});
@@ -159,7 +159,7 @@ async fn gcp_roots_stand_walks_to_an_interrupted_apply() {
         "run jobs executions list --job={} --project=fixmate-r0 --region=europe-west1 --format=json",
         output("roots_job")
     );
-    assert_eq!(w.called(&before), [list.clone()]);
+    assert_eq!(w.called(&before), std::slice::from_ref(&list));
 
     // the armed slow apply reaches one apply of the job
     assert_eq!(w.waits(MADE[0]).await, 0);
