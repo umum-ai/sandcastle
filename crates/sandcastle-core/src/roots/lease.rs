@@ -192,10 +192,11 @@ pub(super) struct Start<'a> {
 
 impl Ops {
     /// Whether `start` is dead: its last renewal is past the window and its
-    /// execution not alive. With no execution recorded, its launcher is
-    /// first waited for, unless that waits for no answer itself; then the
-    /// launch key tells the execution, and none is dead at once after its
-    /// launcher's death, [`LEASE_LIVENESS`] after an answer lost.
+    /// execution not alive. With no execution recorded, the launch key tells
+    /// the execution, whatever became of the launcher: a request may be
+    /// dropped by a process that lives on. With none known the launcher is
+    /// waited for, and dead at its death; or, when it waits for no answer
+    /// itself, [`LEASE_LIVENESS`] after the answer lost.
     pub(super) async fn start_dead(&self, start: &Start<'_>) -> Result<bool, OpError> {
         let gone = |e: anyhow::Error| unavailable(format!("{e:#}"));
         let now = self.clock.now();
@@ -208,13 +209,15 @@ impl Ops {
         let id = if let Some(id) = start.execution {
             id.to_owned()
         } else {
-            let waits = start.unanswered.is_none();
-            if waits && executor.alive(start.launcher).await.map_err(gone)? {
-                return Ok(false);
-            }
+            // asked before the key: a launcher dead now launches nothing
+            // after the look
+            let waits =
+                start.unanswered.is_none() && executor.alive(start.launcher).await.map_err(gone)?;
             match executor.launched(start.key).await.map_err(gone)? {
                 Launch::Execution(id) => id,
-                Launch::NotBegun | Launch::Lost => return Ok(!fresh(start.unanswered)),
+                Launch::NotBegun | Launch::Lost => {
+                    return Ok(!waits && !fresh(start.unanswered));
+                }
             }
         };
         Ok(!executor.alive(&id).await.map_err(gone)?)
