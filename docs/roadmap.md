@@ -136,7 +136,7 @@ The product's known limits (58's Operations and Security model say those an oper
 - One live `serve` per Store: no lease covers receipts and the signing key. MCP sessions are lost when `serve` restarts; one unreproduced `wait_staging` hang is watched.
 - Tokens (decision 11): HS256, one hour, no key rotation; refresh families not revoked on reuse; pending authorizations in memory; client metadata documents fetched uncached, private addresses not filtered.
 - Trust: no revocation, its records never removed. The config has no history, rollback, diff or revocation, and a pending one is announced nowhere but `GET /v1/config` and `sandcastle config`.
-- Configured `env` values, and what the IaC prints, show in `attention` and events to every account in `allow` (masking: decision 1); values of `env_secrets` never do.
+- What the IaC prints shows in events and errors to every account in `allow`, unmasked (decision 1), a value of `env` or of an `env_secrets` variable the stack does not mark sensitive among it; Sandcastle itself shows neither.
 - Who may read the project's Cloud Run executions may read an execution's GitHub read token for its hour: converge's, and a roots execution's through the deployer's project-wide `run.viewer` ([gcp roots](gcp-roots.md#what-the-deployer-and-the-service-can)).
 - Locally a root run is a process of `serve`'s host and user. A lock left in a backend other than `gcs` is released by nobody. A foreign lock taken between Sandcastle's check and the tool's start fails that attempt. A drift run's GitHub token lives an hour and is not minted again.
 - A commit pushed straight to a root's base is flagged by nothing but the daily drift plan (open, below).

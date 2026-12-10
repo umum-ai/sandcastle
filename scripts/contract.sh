@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The gcp adapter's contract tests against a real project (docs/gcp.md, "The contract tests"):
+# The gcp adapter's contract tests against a real project (docs/gcp-tests.md, "The contract tests"):
 # `mise run contract -- [point…]`, every point when none is named. The project is
 # SANDCASTLE_GCP_TEST_PROJECT; the credentials GOOGLE_APPLICATION_CREDENTIALS, an authorized_user
 # ADC file, by default the one gcloud keeps for its active account. The suite is the gate's own

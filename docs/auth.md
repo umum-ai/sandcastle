@@ -120,8 +120,9 @@ registration endpoint.
 
 An approver ([trust](trust.md#approvers)) gets tokens outside `allow` too:
 by the token exchange, the browser flow and refresh. Such a token passes only
-the routes approvers use: `GET /v1/config`, `POST /v1/config/{id}` and `POST
-/v1/approvals/{id}`. Staging operations over REST and MCP still need `allow`:
+the routes approvers use: the config and its approval, approvals, a pull
+request's roots, `apply`, a drift plan's start and both unlocks ([rest](rest.md)
+says each route's callers). Staging operations over REST and MCP still need `allow`:
 an approver outside it gets the 401 challenge there, as any account outside
 `allow` does everywhere.
 
