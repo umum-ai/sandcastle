@@ -1,8 +1,9 @@
 //! What the suite makes carries its name prefix, and only that is removed: a
 //! run begins by removing what an earlier broken run left under it, and ends
 //! by removing what it made. The kinds it makes: Cloud Run jobs (their
-//! executions go with them) and services, a tag key with its values, Artifact Registry repositories (their images go
-//! with them) and Cloud Storage buckets (emptied first). Its Cloud Build
+//! executions go with them) and services, a tag key with its values, a service
+//! account with its grant in the project, Artifact Registry repositories (their
+//! images go with them) and Cloud Storage buckets (emptied first). Its Cloud Build
 //! builds stay in the build history, which keeps every build; they push no
 //! image and stage no source.
 
@@ -12,7 +13,10 @@ use anyhow::bail;
 use reqwest::Method;
 use serde_json::Value;
 
-use super::api::{Api, Bases, escape};
+use super::{
+    api::{Api, Bases, escape},
+    grants,
+};
 
 /// Where the suite works.
 pub struct Scope<'a> {
@@ -98,8 +102,8 @@ async fn gone(scope: &Scope<'_>, base: &str, version: &str, name: &str) -> anyho
     bail!("DELETE {url}: refused for two minutes: {refused}")
 }
 
-/// Removes every job, service, tag key, repository and bucket under the prefix, each named in
-/// the answer as `<kind> <name>`.
+/// Removes every job, service, tag key, service account, repository and bucket
+/// under the prefix, each named in the answer as `<kind> <name>`.
 pub async fn sweep(scope: &Scope<'_>) -> anyhow::Result<Vec<String>> {
     let Scope {
         api,
@@ -125,6 +129,7 @@ pub async fn sweep(scope: &Scope<'_>) -> anyhow::Result<Vec<String>> {
         untag(scope, &key).await?;
         removed.push(format!("tag key {key}"));
     }
+    removed.extend(grants::revoke(scope).await?);
 
     let url = format!("{}/v1/{parent}/repositories", bases.artifacts);
     for name in api
@@ -183,6 +188,11 @@ pub async fn left(scope: &Scope<'_>) -> anyhow::Result<Vec<String>> {
     } = scope;
     let parent = format!("projects/{project}/locations/{region}");
     let mut left = keys(scope).await?;
+    let (accounts, granted) = grants::held(scope).await?;
+    left.extend(accounts);
+    if granted {
+        left.push(format!("grants in {project}"));
+    }
     for (_, kinds) in RUN {
         let url = format!("{}/v2/{parent}/{kinds}", bases.run);
         left.extend(names(api, &url, kinds, prefix).await?);

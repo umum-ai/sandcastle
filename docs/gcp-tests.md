@@ -56,7 +56,8 @@ double are repaired to what Google answers), or breaks with none (the
 suite's fault, or an answer not to be had); the run exits 1 after either. A point that gave its verdict
 is not run again; one that broke is repaired and run again alone. All the
 suite makes carries the prefix `sc-contract` (Cloud Run jobs and a service, a
-tag key with its value, an Artifact Registry repository, a bucket); a run begins by removing what an earlier
+tag key with its value, a service account with its grant in the project, an
+Artifact Registry repository, a bucket); a run begins by removing what an earlier
 broken run left under it and ends by removing all of it, then lists what
 is left, which must be nothing (its cleanup held on the doubles by
 `tests/it/contract.rs`). Its Cloud Build builds push nothing and stay in
@@ -80,4 +81,4 @@ again.
 | a version delete's operation done at once | false | 2026-12-07 | not done in its first answer, in each of 3 deletes: the adapter reads the operation every second until done, as it did; nothing to repair |
 | `contract_execution_cancelled`: an execution cancelled while its task runs reads, to the recovery, as ended: `completionTime` set, `cancelledCount` 1, its `Completed` condition's `executionReason` `CANCELLED` | not run yet | | |
 | `contract_stale_etag`: `jobs.run` and a service's delete that carry an `etag` no longer current are refused 409, nothing run or deleted | not run yet | | |
-| `contract_job_tag`: an execution carries the tag bound to its job (its effective tags), and the name of a deleted tag key is free at once | not run yet | | |
+| `contract_job_tag`: an execution carries the tag bound to its job (an account granted `run.admin` on all but that tag reads the execution before its job is tagged and is refused after), and the name of a deleted tag key is free at once | not run yet | | |

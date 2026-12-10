@@ -20,6 +20,7 @@ mod api;
 mod artifacts;
 mod build;
 mod cleanup;
+mod grants;
 mod recovery;
 mod run;
 mod tags;
@@ -107,6 +108,7 @@ async fn contract() -> anyhow::Result<bool> {
         run: google.run.clone(),
         artifacts: google.artifacts.clone(),
         resources: "https://cloudresourcemanager.googleapis.com".into(),
+        iam: "https://iam.googleapis.com".into(),
     };
     let scope = Scope {
         api: &api,
@@ -184,6 +186,6 @@ async fn check(group: &str, scope: &Scope<'_>, build: &str, run: &str) -> anyhow
         "artifacts" => artifacts::check(scope, run).await,
         "cancelled" => Ok(recovery::cancelled(scope).await),
         "etag" => Ok(recovery::stale_etag(scope).await),
-        _ => Ok(tags::check(scope).await),
+        _ => Ok(tags::check(scope, run).await),
     }
 }

@@ -1,11 +1,14 @@
 //! The contract suite's cleanup (`examples/contract`), on the doubles: a
-//! run's sweep removes every job, service, tag key, repository and bucket
-//! under the suite's prefix, buckets emptied first, and nothing else.
+//! run's sweep removes every job, service, tag key, service account with its
+//! grants, repository and bucket under the suite's prefix, buckets emptied
+//! first, and nothing else.
 
 #[path = "../../examples/contract/api.rs"]
 mod api;
 #[path = "../../examples/contract/cleanup.rs"]
 mod cleanup;
+#[path = "../../examples/contract/grants.rs"]
+mod grants;
 
 use std::{
     sync::{Arc, Mutex},
@@ -26,13 +29,21 @@ use cleanup::Scope;
 
 const PARENT: &str = "projects/p/locations/europe-west1";
 
-/// Resource Manager's tags as the sweep meets them: the keys and values
-/// still there, `<name> <short name>`; a delete is an operation done at once.
-type Tags = Arc<Mutex<Vec<&'static str>>>;
+/// Resource Manager and IAM as the sweep meets them.
+struct Project {
+    /// The tag keys and values still there, `<name> <short name>`.
+    tags: Vec<&'static str>,
+    /// The emails of the service accounts still there.
+    accounts: Vec<&'static str>,
+    policy: Value,
+}
 
-async fn tags(tags: Tags) -> String {
-    async fn list(State(tags): State<Tags>, Path(kind): Path<String>) -> Json<Value> {
-        let tags = tags.lock().unwrap().clone();
+type Shared = Arc<Mutex<Project>>;
+
+/// Serves `project`; a delete of a tag is an operation done at once.
+async fn serve(project: Shared) -> String {
+    async fn list(State(project): State<Shared>, Path(kind): Path<String>) -> Json<Value> {
+        let tags = project.lock().unwrap().tags.clone();
         let named = tags.iter().filter_map(|t| t.split_once(' '));
         let of_kind: Vec<_> = named
             .filter(|(name, _)| name.starts_with(&kind))
@@ -41,17 +52,47 @@ async fn tags(tags: Tags) -> String {
         Json(json!({kind: of_kind}))
     }
     async fn remove(
-        State(tags): State<Tags>,
+        State(project): State<Shared>,
         Path((kind, id)): Path<(String, String)>,
     ) -> Json<Value> {
         let name = format!("{kind}/{id} ");
-        tags.lock().unwrap().retain(|t| !t.starts_with(&name));
+        let tags = &mut project.lock().unwrap().tags;
+        tags.retain(|t| !t.starts_with(&name));
         Json(json!({"done": true}))
+    }
+    async fn policy(
+        State(project): State<Shared>,
+        Path((_, call)): Path<(String, String)>,
+        Json(body): Json<Value>,
+    ) -> Json<Value> {
+        let mut project = project.lock().unwrap();
+        if call == "p:getIamPolicy" {
+            // below version 3 the answer holds no conditions
+            assert_eq!(body["options"]["requestedPolicyVersion"], 3);
+            return Json(project.policy.clone());
+        }
+        assert_eq!(call, "p:setIamPolicy");
+        assert_eq!(body["policy"]["etag"], project.policy["etag"]);
+        project.policy = body["policy"].clone();
+        Json(project.policy.clone())
+    }
+    async fn accounts(State(project): State<Shared>) -> Json<Value> {
+        let emails = project.lock().unwrap().accounts.clone();
+        let accounts = emails
+            .iter()
+            .map(|e| json!({"name": format!("projects/p/serviceAccounts/{e}"), "email": e}));
+        Json(json!({"accounts": accounts.collect::<Vec<_>>()}))
+    }
+    async fn dismiss(State(project): State<Shared>, Path(email): Path<String>) -> Json<Value> {
+        project.lock().unwrap().accounts.retain(|e| *e != email);
+        Json(json!({}))
     }
     let app = Router::new()
         .route("/v3/{kind}", get(list))
-        .route("/v3/{kind}/{id}", delete(remove))
-        .with_state(tags);
+        .route("/v3/{kind}/{id}", delete(remove).post(policy))
+        .route("/v1/projects/p/serviceAccounts", get(accounts))
+        .route("/v1/projects/p/serviceAccounts/{email}", delete(dismiss))
+        .with_state(project);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -73,12 +114,22 @@ async fn the_sweep_removes_what_carries_the_prefix_and_nothing_else() {
             .services
             .service(&name, &[], "someone@p", Duration::ZERO);
     }
-    let tagged: Tags = Arc::new(Mutex::new(vec![
-        "tagKeys/1 sc-contract-tag",
-        "tagValues/2 own",
-        "tagKeys/3 sandcastle-instance",
-    ]));
-    let resources = tags(tagged.clone()).await;
+    let kept = json!({"role": "roles/run.admin", "members": ["serviceAccount:sandcastle-deployer@p"],
+        "condition": {"title": "not-the-instance", "expression": "!resource.matchTagId('a', 'b')"}});
+    let project: Shared = Arc::new(Mutex::new(Project {
+        tags: vec![
+            "tagKeys/1 sc-contract-tag",
+            "tagValues/2 own",
+            "tagKeys/3 sandcastle-instance",
+        ],
+        accounts: vec!["sc-contract-1@p", "sandcastle-deployer@p"],
+        policy: json!({"version": 3, "etag": "read", "bindings": [
+            kept,
+            {"role": "roles/run.admin", "members": ["serviceAccount:sc-contract-1@p"]},
+            {"role": "roles/owner", "members": ["user:someone@p", "deleted:serviceAccount:sc-contract-0@p?uid=7"]},
+        ]}),
+    }));
+    let resources = serve(project.clone()).await;
     google
         .artifacts
         .repository(&format!("{PARENT}/repositories/sc-contract-images"));
@@ -104,6 +155,7 @@ async fn the_sweep_removes_what_carries_the_prefix_and_nothing_else() {
         storage: base.clone(),
         run: base.clone(),
         artifacts: base,
+        iam: resources.clone(),
         resources,
     };
     let scope = Scope {
@@ -121,6 +173,8 @@ async fn the_sweep_removes_what_carries_the_prefix_and_nothing_else() {
             format!("job {PARENT}/jobs/sc-contract-job"),
             format!("service {PARENT}/services/sc-contract-service"),
             "tag key tagKeys/1".to_owned(),
+            "grants in p".to_owned(),
+            "service account projects/p/serviceAccounts/sc-contract-1@p".to_owned(),
             format!("repository {PARENT}/repositories/sc-contract-images"),
             "bucket sc-contract-p".to_owned(),
         ]
@@ -132,7 +186,14 @@ async fn the_sweep_removes_what_carries_the_prefix_and_nothing_else() {
         "a second sweep finds nothing"
     );
 
-    assert_eq!(*tagged.lock().unwrap(), ["tagKeys/3 sandcastle-instance"]);
+    {
+        let project = project.lock().unwrap();
+        assert_eq!(project.tags, ["tagKeys/3 sandcastle-instance"]);
+        assert_eq!(project.accounts, ["sandcastle-deployer@p"]);
+        let owner = json!({"role": "roles/owner", "members": ["user:someone@p"]});
+        assert_eq!(project.policy["bindings"], json!([kept, owner]));
+        assert_eq!(project.policy["version"], 3);
+    }
     let services = google.services.services().into_keys().collect::<Vec<_>>();
     assert_eq!(services, [format!("{PARENT}/services/sandcastle-serve")]);
 
