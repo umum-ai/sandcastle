@@ -163,11 +163,14 @@ impl Stand {
         let google = &self.google.run;
         loop {
             let one = self.ended_one.notified();
-            let mut all = google.executions().into_iter();
-            if !all.any(|e| jobs.contains(&e.job.as_str()) && google.running(&e.name)) {
+            let seen = google.executions();
+            let runs = |e: &Ran| jobs.contains(&e.job.as_str()) && google.running(&e.name);
+            if seen.iter().any(runs) {
+                one.await;
+            } else if google.executions().len() == seen.len() {
+                // else the last of them made another before it ended
                 return;
             }
-            one.await;
         }
     }
 

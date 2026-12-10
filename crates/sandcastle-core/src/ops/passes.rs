@@ -2,7 +2,11 @@
 //! launches one in an execution of its own, as the end of a run of the
 //! roots does, and what comes due inside a pass is done by its execution.
 
-use std::{pin::pin, sync::Arc, time::Duration};
+use std::{
+    pin::pin,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use crate::{clock::Clock, providers::Passes, roots::LAG};
 
@@ -41,7 +45,11 @@ impl Ops {
     }
 
     /// Whether a pass is due at once: told so once, by the first that asks.
+    /// One asks at a time: a notice given to one that asked just before it
+    /// is kept only once that one is gone, and another would miss it.
     fn due(&self) -> bool {
+        static ASKING: Mutex<()> = Mutex::new(());
+        let _one = ASKING.lock().unwrap_or_else(PoisonError::into_inner);
         pin!(self.merge_due.notified()).as_mut().enable()
     }
 

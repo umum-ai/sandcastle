@@ -41,6 +41,8 @@ impl Ops {
         }
         fault!(self.faults, "after-root-hold");
         if !admission_put(&*self.store, &admission, 0)? {
+            // a reader that found the hold wrote the record, and asks for no pass
+            self.merge_due.notify_one();
             return lost(&*self.store, id, request, actor, shown);
         }
         fault!(self.faults, "after-apply-admission");
