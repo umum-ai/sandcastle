@@ -24,8 +24,8 @@ use super::{Checked, Verdict, cleanup::Scope};
 /// Cloud Logging's API, where the job's line is read.
 const LOGGING: &str = "https://logging.googleapis.com";
 
-/// The image of the suite's job: a shell that prints what it reads.
-const IMAGE: &str = "mirror.gcr.io/library/busybox:latest";
+/// The image of the suite's jobs: a shell that prints what it reads.
+pub const IMAGE: &str = "mirror.gcr.io/library/busybox:latest";
 
 /// Makes the suite's job; runs it with overridden `args` as the adapter
 /// does; the three verdicts.

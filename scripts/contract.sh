@@ -4,8 +4,8 @@
 # SANDCASTLE_GCP_TEST_PROJECT; the credentials GOOGLE_APPLICATION_CREDENTIALS, an authorized_user
 # ADC file, by default the one gcloud keeps for its active account. The suite is the gate's own
 # build of the example (`cargo test --no-run` builds it), never another copy. The run's log is
-# kept at docs/contract/<UTC time>-<commit>.log, its first line naming the commit it ran on: commit
-# it with the verdicts it gave.
+# kept at docs/contract/<UTC time>-<commit>.log (CONTRACT_LOGS names another directory), its first
+# line naming the commit it ran on: commit it with the verdicts it gave.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${SANDCASTLE_GCP_TEST_PROJECT:?names the project the contract tests run in}"
@@ -19,8 +19,9 @@ if [ -n "$(git status --porcelain)" ]; then
 	commit="$commit with uncommitted changes"
 fi
 cargo test --workspace --locked --quiet --no-run
-mkdir -p docs/contract
-log="docs/contract/$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short=12 HEAD).log"
+logs="${CONTRACT_LOGS:-docs/contract}"
+mkdir -p "$logs"
+log="$logs/$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short=12 HEAD).log"
 set +e
 {
 	echo "contract: commit $commit"

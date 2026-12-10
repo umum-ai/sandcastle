@@ -14,6 +14,8 @@ pub struct Bases {
     pub storage: String,
     pub run: String,
     pub artifacts: String,
+    /// Resource Manager: the tag keys and values.
+    pub resources: String,
 }
 
 pub struct Api {

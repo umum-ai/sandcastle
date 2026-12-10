@@ -45,20 +45,24 @@ target, and the xtask refuses a workspace where it would be one
 `GOOGLE_APPLICATION_CREDENTIALS` (by default the one `gcloud` keeps for its
 active account). It runs the gate's own build of the example, and keeps its
 log at `docs/contract/<UTC time>-<commit>.log`, the first line naming the
-commit it ran on; the log is committed with the verdicts below.
+commit it ran on; the log is committed with the verdicts below. The three
+points of 2026-12-10, whose names begin with `contract_`, also run as tests of
+[the end-to-end set](e2e.md) by `scripts/stack-e2e.sh`, which keeps their log
+in `EPIC_EVIDENCE` when that is set.
 
-Each of the eight points gives a verdict, `true` when Google answers as
-the adapter assumed, `false` when it does not, or breaks with none (the
-suite's fault, or an answer not to be had): a point that gave its verdict
+Each point gives a verdict, `true` when Google answers as
+the adapter assumed, `false` when it does not (a finding: the adapter and its
+double are repaired to what Google answers), or breaks with none (the
+suite's fault, or an answer not to be had); the run exits 1 after either. A point that gave its verdict
 is not run again; one that broke is repaired and run again alone. All the
-suite makes carries the prefix `sc-contract` (a Cloud Run job, an Artifact
-Registry repository, a bucket); a run begins by removing what an earlier
+suite makes carries the prefix `sc-contract` (Cloud Run jobs and a service, a
+tag key with its value, an Artifact Registry repository, a bucket); a run begins by removing what an earlier
 broken run left under it and ends by removing all of it, then lists what
 is left, which must be nothing (its cleanup held on the doubles by
 `tests/it/contract.rs`). Its Cloud Build builds push nothing and stay in
 the build history, which keeps every build.
 
-The verdicts, on `fixmate-r0` (the logs `docs/contract/20261207T212312Z-e456ff134897.log`,
+The verdicts of the first eight, on `fixmate-r0` (the logs `docs/contract/20261207T212312Z-e456ff134897.log`,
 all eight points, and `docs/contract/20261207T213653Z-9691841ea8d3.log`,
 the one point that run gave no true verdict on; both ended with nothing
 left under the prefix). All eight have their verdict: no round runs them
@@ -74,3 +78,6 @@ again.
 | an override file's backend where the stack declares none | true | 2026-12-07 | `apply` wrote the state as the bucket's object `<prefix>/default.tfstate`, no local `terraform.tfstate` |
 | deleting a tagged version answers 400 `FAILED_PRECONDITION` | false | 2026-12-07 | the delete is accepted (200, an operation not done); the operation ends with the error 9 (`FAILED_PRECONDITION`, "Cannot delete version … because it is tagged."), the version and its tags kept. Repaired: the adapter takes that operation's end as done (it already did: its codes 9 and 5), its 400 branch removed, the double answers as Google (`tests/it/images.rs`) |
 | a version delete's operation done at once | false | 2026-12-07 | not done in its first answer, in each of 3 deletes: the adapter reads the operation every second until done, as it did; nothing to repair |
+| `contract_execution_cancelled`: an execution cancelled while its task runs reads, to the recovery, as ended: `completionTime` set, `cancelledCount` 1, its `Completed` condition's `executionReason` `CANCELLED` | not run yet | | |
+| `contract_stale_etag`: `jobs.run` and a service's delete that carry an `etag` no longer current are refused 409, nothing run or deleted | not run yet | | |
+| `contract_job_tag`: an execution carries the tag bound to its job (its effective tags), and the name of a deleted tag key is free at once | not run yet | | |

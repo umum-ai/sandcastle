@@ -1,10 +1,16 @@
 //! What the suite makes carries its name prefix, and only that is removed: a
 //! run begins by removing what an earlier broken run left under it, and ends
 //! by removing what it made. The kinds it makes: Cloud Run jobs (their
-//! executions go with them), Artifact Registry repositories (their images go
+//! executions go with them) and services, a tag key with its values, Artifact Registry repositories (their images go
 //! with them) and Cloud Storage buckets (emptied first). Its Cloud Build
 //! builds stay in the build history, which keeps every build; they push no
 //! image and stage no source.
+
+use std::time::Duration;
+
+use anyhow::bail;
+use reqwest::Method;
+use serde_json::Value;
 
 use super::api::{Api, Bases, escape};
 
@@ -23,7 +29,76 @@ fn last(name: &str) -> &str {
     name.rsplit('/').next().unwrap_or(name)
 }
 
-/// Removes every job, repository and bucket under the prefix, each named in
+/// Cloud Run's kinds the suite makes: as a removal names one, and its list.
+const RUN: [(&str, &str); 2] = [("job", "jobs"), ("service", "services")];
+
+/// The resource names the list `url` answers under `field` whose last
+/// segment is under the prefix.
+async fn names(api: &Api, url: &str, field: &str, prefix: &str) -> anyhow::Result<Vec<String>> {
+    let listed = api.list(url, field).await?;
+    let names = listed.iter().filter_map(|item| item["name"].as_str());
+    Ok(names
+        .filter(|name| last(name).starts_with(prefix))
+        .map(String::from)
+        .collect())
+}
+
+/// The project's tag keys (`tagKeys/<id>`) whose short name is under the
+/// prefix.
+async fn keys(scope: &Scope<'_>) -> anyhow::Result<Vec<String>> {
+    let url = format!(
+        "{}/v3/tagKeys?parent=projects/{}",
+        scope.bases.resources,
+        escape(scope.project)
+    );
+    let keys = scope.api.list(&url, "tagKeys").await?;
+    let under = |k: &&Value| (k["shortName"].as_str()).is_some_and(|n| n.starts_with(scope.prefix));
+    Ok((keys.iter().filter(under))
+        .filter_map(|k| k["name"].as_str().map(String::from))
+        .collect())
+}
+
+/// Removes the tag key `key` with its values and what they are bound to in
+/// the suite's region: its one job, deleted first, takes its binding along.
+pub async fn untag(scope: &Scope<'_>, key: &str) -> anyhow::Result<()> {
+    let job = format!(
+        "projects/{}/locations/{}/jobs/{}-tag",
+        scope.project, scope.region, scope.prefix
+    );
+    gone(scope, &scope.bases.run, "v2", &job).await?;
+    let url = format!("{}/v3/tagValues?parent={key}", scope.bases.resources);
+    for value in scope.api.list(&url, "tagValues").await? {
+        if let Some(name) = value["name"].as_str() {
+            gone(scope, &scope.bases.resources, "v3", name).await?;
+        }
+    }
+    gone(scope, &scope.bases.resources, "v3", key).await
+}
+
+/// Deletes `name` and waits for its end; a refusal is tried again for two
+/// minutes, since a value stays in use until its job's binding is gone.
+async fn gone(scope: &Scope<'_>, base: &str, version: &str, name: &str) -> anyhow::Result<()> {
+    let url = format!("{base}/{version}/{name}");
+    let mut refused = String::new();
+    for _ in 0..24 {
+        let (status, answer) = scope.api.send(Method::DELETE, &url, None).await?;
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        if status.is_success() {
+            match scope.api.done(base, version, answer).await {
+                Ok(_) => return Ok(()),
+                Err(e) => refused = format!("{e:#}"),
+            }
+        } else {
+            refused = format!("{status}: {answer}");
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    bail!("DELETE {url}: refused for two minutes: {refused}")
+}
+
+/// Removes every job, service, tag key, repository and bucket under the prefix, each named in
 /// the answer as `<kind> <name>`.
 pub async fn sweep(scope: &Scope<'_>) -> anyhow::Result<Vec<String>> {
     let Scope {
@@ -36,17 +111,19 @@ pub async fn sweep(scope: &Scope<'_>) -> anyhow::Result<Vec<String>> {
     let parent = format!("projects/{project}/locations/{region}");
     let mut removed = Vec::new();
 
-    let jobs = api
-        .list(&format!("{}/v2/{parent}/jobs", bases.run), "jobs")
-        .await?;
-    for name in jobs.iter().filter_map(|j| j["name"].as_str()) {
-        if last(name).starts_with(prefix) {
+    for (kind, kinds) in RUN {
+        let url = format!("{}/v2/{parent}/{kinds}", bases.run);
+        for name in names(api, &url, kinds, prefix).await? {
             let operation = api.delete(&format!("{}/v2/{name}", bases.run)).await?;
             if !operation.is_null() {
                 api.done(&bases.run, "v2", operation).await?;
             }
-            removed.push(format!("job {name}"));
+            removed.push(format!("{kind} {name}"));
         }
+    }
+    for key in keys(scope).await? {
+        untag(scope, &key).await?;
+        removed.push(format!("tag key {key}"));
     }
 
     let url = format!("{}/v1/{parent}/repositories", bases.artifacts);
@@ -105,20 +182,13 @@ pub async fn left(scope: &Scope<'_>) -> anyhow::Result<Vec<String>> {
         prefix,
     } = scope;
     let parent = format!("projects/{project}/locations/{region}");
-    let mut names = Vec::new();
-    let jobs = api
-        .list(&format!("{}/v2/{parent}/jobs", bases.run), "jobs")
-        .await?;
-    let url = format!("{}/v1/{parent}/repositories", bases.artifacts);
-    let repositories = api.list(&url, "repositories").await?;
-    for item in jobs.iter().chain(&repositories) {
-        if let Some(name) = item["name"]
-            .as_str()
-            .filter(|n| last(n).starts_with(prefix))
-        {
-            names.push(name.to_owned());
-        }
+    let mut left = keys(scope).await?;
+    for (_, kinds) in RUN {
+        let url = format!("{}/v2/{parent}/{kinds}", bases.run);
+        left.extend(names(api, &url, kinds, prefix).await?);
     }
+    let url = format!("{}/v1/{parent}/repositories", bases.artifacts);
+    left.extend(names(api, &url, "repositories", prefix).await?);
     let url = format!(
         "{}/storage/v1/b?project={}&prefix={}",
         bases.storage,
@@ -126,11 +196,11 @@ pub async fn left(scope: &Scope<'_>) -> anyhow::Result<Vec<String>> {
         escape(prefix)
     );
     let buckets = api.list(&url, "items").await?;
-    names.extend(
+    left.extend(
         buckets
             .iter()
             .filter_map(|b| b["name"].as_str())
             .map(String::from),
     );
-    Ok(names)
+    Ok(left)
 }

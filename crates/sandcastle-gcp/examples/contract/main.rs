@@ -6,21 +6,23 @@
 //! [point…]` runs it, with `SANDCASTLE_GCP_TEST_PROJECT` the project and
 //! `GOOGLE_APPLICATION_CREDENTIALS` an `authorized_user` ADC file (or
 //! `GOOGLE_OAUTH_ACCESS_TOKEN`); `SANDCASTLE_GCP_TEST_REGION` the region
-//! (`europe-west1`). With no point named, it checks all eight.
+//! (`europe-west1`). With no point named, it checks every one.
 //!
 //! A run first removes what an earlier one left under the suite's prefix,
 //! then checks the points named, each giving a verdict (`true`: Google
 //! answers as the adapter assumes, `false`: it does not) or breaking (no
 //! verdict: the suite's fault, to repair and run again alone, or Google's
 //! answer was not to be had), and removes all it made, whatever
-//! the checks gave. It prints a line per point and exits 1 when one broke or
-//! something it made could not be removed.
+//! the checks gave. It prints a line per point and exits 1 when one gave
+//! `false` or broke, or something it made could not be removed.
 
 mod api;
 mod artifacts;
 mod build;
 mod cleanup;
+mod recovery;
 mod run;
+mod tags;
 mod tofu;
 
 use std::{process::ExitCode, sync::Arc};
@@ -34,8 +36,8 @@ use cleanup::Scope;
 /// The prefix of every name the suite gives.
 const PREFIX: &str = "sc-contract";
 
-/// The eight points, by group: the checks of a group run together.
-const POINTS: [(&str, &str); 8] = [
+/// The points, by group: the checks of a group run together.
+const POINTS: [(&str, &str); 11] = [
     ("run", "run-operation-execution"),
     ("run", "execution-template-args"),
     ("run", "cloud-run-execution-short-name"),
@@ -44,6 +46,9 @@ const POINTS: [(&str, &str); 8] = [
     ("tofu", "override-backend"),
     ("artifacts", "tagged-version-delete"),
     ("artifacts", "version-delete-operation"),
+    ("cancelled", "contract_execution_cancelled"),
+    ("etag", "contract_stale_etag"),
+    ("tags", "contract_job_tag"),
 ];
 
 /// The points a group checked: each a verdict, or why it broke.
@@ -68,7 +73,7 @@ async fn main() -> ExitCode {
     }
 }
 
-/// `Ok(true)` when every point named gave its verdict and nothing is left.
+/// `Ok(true)` when every point named holds and nothing is left.
 async fn contract() -> anyhow::Result<bool> {
     let project = std::env::var("SANDCASTLE_GCP_TEST_PROJECT")
         .ok()
@@ -101,6 +106,7 @@ async fn contract() -> anyhow::Result<bool> {
         storage: google.storage.clone(),
         run: google.run.clone(),
         artifacts: google.artifacts.clone(),
+        resources: "https://cloudresourcemanager.googleapis.com".into(),
     };
     let scope = Scope {
         api: &api,
@@ -129,12 +135,7 @@ async fn contract() -> anyhow::Result<bool> {
 
     let mut whole = true;
     for group in groups {
-        let checked = match group {
-            "run" => run::check(&scope).await,
-            "build" => build::check(&scope, &google.build, &run).await,
-            "tofu" => tofu::check(&scope).await,
-            _ => artifacts::check(&scope, &run).await,
-        };
+        let checked = check(group, &scope, &google.build, &run).await;
         match checked {
             Ok(verdicts) => {
                 for (point, verdict) in verdicts.into_iter().filter(|(p, _)| selected(p)) {
@@ -146,6 +147,7 @@ async fn contract() -> anyhow::Result<bool> {
                             continue;
                         }
                     };
+                    whole &= verdict.holds;
                     println!(
                         "verdict {point}: {}\n  {}",
                         verdict.holds,
@@ -170,4 +172,18 @@ async fn contract() -> anyhow::Result<bool> {
         println!("contract: left behind: {}", left.join(", "));
     }
     Ok(whole && left.is_empty())
+}
+
+/// The verdicts of the group `group`; `build` is Cloud Build's base, `run`
+/// the run's own name.
+async fn check(group: &str, scope: &Scope<'_>, build: &str, run: &str) -> anyhow::Result<Checked> {
+    match group {
+        "run" => run::check(scope).await,
+        "build" => build::check(scope, build, run).await,
+        "tofu" => tofu::check(scope).await,
+        "artifacts" => artifacts::check(scope, run).await,
+        "cancelled" => Ok(recovery::cancelled(scope).await),
+        "etag" => Ok(recovery::stale_etag(scope).await),
+        _ => Ok(tags::check(scope).await),
+    }
 }
