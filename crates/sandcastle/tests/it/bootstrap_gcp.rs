@@ -195,8 +195,9 @@ fn the_converge_identity_never_reads_the_app_key() {
     }
 }
 
-/// Every write of the deployer on the Store's bucket excludes `trust/` and
-/// `config/` by its condition; it reads it unconditionally.
+/// Every write of the deployer on the Store's bucket excludes `trust/`,
+/// `config/`, the roots' records and the replies by its condition; it reads
+/// it unconditionally.
 #[test]
 fn the_converge_identity_cannot_write_the_trust_area() {
     let blocks = blocks();
@@ -215,13 +216,13 @@ fn the_converge_identity_cannot_write_the_trust_area() {
         }
         writes += 1;
         let condition = attr(nested(body, &["condition"]), "expression");
-        for area in ["trust", "config"] {
+        for area in ["trust", "config", "roots", "replies"] {
             let refused = format!(
                 "!resource.name.startsWith(\"projects/_/buckets/${{local.buckets.store}}/objects/{area}/\")"
             );
             assert!(condition.contains(&refused), "{condition}");
         }
-        assert_eq!(condition.matches("&&").count(), 1, "{condition}");
+        assert_eq!(condition.matches("&&").count(), 3, "{condition}");
         assert!(!condition.contains("||"), "{condition}");
     }
     assert_eq!(writes, 1);
@@ -256,7 +257,8 @@ fn the_deployer_writes_the_source_and_the_service_reads_the_states() {
 
 /// `serve` starts the converge job's executions and reads them (their
 /// liveness, a launch found again), on the job alone; on the reconcile job
-/// it may only invoke (the Scheduler's call).
+/// it may only invoke (the Scheduler's call). Its rights on the roots job:
+/// `bootstrap_gcp_roots.rs`.
 #[test]
 fn the_service_runs_and_reads_the_converge_jobs_executions_on_the_job() {
     let blocks = blocks();
@@ -284,7 +286,7 @@ fn the_service_runs_and_reads_the_converge_jobs_executions_on_the_job() {
         .iter()
         .filter(|(_, kind, _)| *kind == "google_cloud_run_v2_job_iam_member")
         .count();
-    assert_eq!(jobs, 3);
+    assert_eq!(jobs, 5);
     for (_, kind, body) in &service {
         if kind.starts_with("google_project_iam") {
             assert!(!attr(body, "role").contains("roles/run."), "{kind}");

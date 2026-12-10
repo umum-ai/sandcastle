@@ -12,12 +12,15 @@ const BUCKET_IAM: &str = "google_storage_bucket_iam_member";
 const OBJECT: &str =
     r#""resource.name == "projects/_/buckets/${each.value.bucket}/objects/${each.value.object}"""#;
 
-/// Every bucket grant whose bucket is a listed state's.
+/// Every grant on the listed states.
 fn read_state_grants(blocks: &[Block]) -> Vec<(String, &hcl::Body)> {
     grants(blocks)
         .into_iter()
         .filter(|(_, kind, body)| {
-            *kind == BUCKET_IAM && attr(body, "bucket") == "each.value.bucket"
+            *kind == BUCKET_IAM
+                && body
+                    .attributes()
+                    .any(|a| a.expr.to_string().contains("local.read_state"))
         })
         .map(|(identity, _, body)| (identity, body))
         .collect()
@@ -66,9 +69,13 @@ fn bootstrap_gcp_read_state_grants_read_on_the_objects_alone() {
         assert!(states.contains(part), "{part}: {states}");
     }
     // no other grant of the module reads the listed states: every other
-    // bucket grant is on one of the instance's own buckets
+    // bucket grant is on one of the instance's own buckets, or the roots
+    // identity's on the roots' states (bootstrap_gcp_roots.rs)
     for (identity, kind, body) in grants(&blocks) {
-        if kind == BUCKET_IAM && attr(body, "bucket") != "each.value.bucket" {
+        if kind == BUCKET_IAM
+            && identity != "roots"
+            && !granted.iter().any(|(_, b)| std::ptr::eq(*b, body))
+        {
             assert!(
                 attr(body, "bucket").starts_with("google_storage_bucket.bucket["),
                 "{identity}"

@@ -118,6 +118,18 @@ variable "read_state" {
   }
 }
 
+variable "root_states" {
+  description = "The states of the long-lived roots, each gs://<bucket>/<prefix> (the gcs backend's bucket and prefix): the roots identity reads and writes everything under <prefix>/, the backend's lock included (roots.tf). A bucket of the instance's own and a read_state source inside one are refused."
+  type        = list(string)
+  default     = []
+  validation {
+    condition = alltrue([for s in var.root_states :
+      can(regex("^gs://[a-z0-9][a-z0-9._-]{1,61}[a-z0-9](/[^/\"\\\\]+)+$", s)) && !can(regex("/\\.\\.?(/|$)", s))
+    ])
+    error_message = "root_states: each gs://<bucket>/<prefix>, a bucket's name and /-separated segments, none empty, . or .., with no \" or \\, no / at the end."
+  }
+}
+
 variable "github_app_id" {
   description = "The GitHub App's id."
   type        = string
@@ -143,7 +155,8 @@ variable "github_webhook_secret" {
 }
 
 # The sizes, as Cloud Run takes them (a CPU such as 1 or 1000m, a memory such
-# as 512Mi or 1Gi); the stand overrides each from SANDCASTLE_GCP_<SIZE>.
+# as 512Mi or 1Gi); the stand overrides each but the roots job's from
+# SANDCASTLE_GCP_<SIZE>.
 
 variable "serve_cpu" {
   description = "serve's vCPU."
@@ -179,4 +192,16 @@ variable "converge_memory" {
   description = "The converge job's memory: an execution waits on Cloud Build and runs tofu with the google provider."
   type        = string
   default     = "1Gi"
+}
+
+variable "roots_cpu" {
+  description = "The roots job's vCPU; null: the converge job's."
+  type        = string
+  default     = null
+}
+
+variable "roots_memory" {
+  description = "The roots job's memory; null: the converge job's."
+  type        = string
+  default     = null
 }

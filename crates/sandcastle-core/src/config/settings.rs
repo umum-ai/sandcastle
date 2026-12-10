@@ -101,8 +101,8 @@ pub struct GcpCloud {
     /// The directory of the secret files (`sandcastle-local`'s names), each
     /// a link to the Secret Manager secret Cloud Run mounts.
     pub secrets: String,
-    /// The Store's bucket; its `trust/` and `config/` the converge identity
-    /// cannot write.
+    /// The Store's bucket; its `trust/`, `config/`, `roots/` and `replies/`
+    /// the converge identity cannot write.
     pub store_bucket: String,
     /// The bucket of the stagings' `IaC` states.
     pub state_bucket: String,
@@ -116,12 +116,16 @@ pub struct GcpCloud {
     pub instance: String,
     /// The Cloud Run job whose executions run `converge`.
     pub converge_job: String,
+    /// The Cloud Run job whose executions run the long-lived roots' plans,
+    /// applies and drift plans.
+    pub roots_job: String,
     /// The identities of PRD §11.3, by email: `serve`'s, the converge
-    /// job's, Cloud Build's and the stagings' services'.
+    /// job's, Cloud Build's, the stagings' services' and the roots job's.
     pub service_account: String,
     pub deployer_account: String,
     pub builder_account: String,
     pub runtime_account: String,
+    pub roots_account: String,
     /// The adopter's Secret Manager secrets of the project that
     /// `bootstrap/gcp` granted the deployer (and `serve` their metadata):
     /// those a config's `env_secrets` may name.

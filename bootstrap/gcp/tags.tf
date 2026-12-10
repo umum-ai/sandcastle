@@ -1,5 +1,5 @@
-# The instance's own Cloud Run resources (serve, the converge job, the
-# reconcile job) carry the tag <project>/<prefix>-instance = own, which the
+# The instance's own Cloud Run resources (serve, the converge, reconcile and
+# roots jobs) carry the tag <project>/<prefix>-instance = own, which the
 # deployer's Cloud Run grant excludes (identities.tf). IAM conditions tell
 # Cloud Run services and jobs apart by their tags (resource.matchTag holds
 # for every resource that takes tags, Cloud Run's services and jobs among
@@ -27,5 +27,5 @@ resource "google_tags_location_tag_binding" "own" {
   parent     = "//run.googleapis.com/projects/${var.project}/locations/${var.region}/${each.value}"
   tag_value  = google_tags_tag_value.own.id
   location   = var.region
-  depends_on = [google_cloud_run_v2_service.serve, google_cloud_run_v2_job.converge, google_cloud_run_v2_job.reconcile]
+  depends_on = [google_cloud_run_v2_service.serve, google_cloud_run_v2_job.converge, google_cloud_run_v2_job.reconcile, google_cloud_run_v2_job.roots]
 }

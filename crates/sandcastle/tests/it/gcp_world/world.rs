@@ -91,7 +91,8 @@ cloud:
   adapter: gcp
   gcp: {{project: {PROJECT}, region: {REGION}, secrets: '{secrets}', store_bucket: store,
         state_bucket: {STATE}, images_repository: {IMAGES}, source_bucket: {SOURCE},
-        instance: {INSTANCE}, converge_job: converge,
+        instance: {INSTANCE}, converge_job: converge, roots_job: roots,
+        roots_account: l@p.iam.gserviceaccount.com,
         service_account: s@p.iam.gserviceaccount.com, deployer_account: d@p.iam.gserviceaccount.com,
         builder_account: b@p.iam.gserviceaccount.com, runtime_account: r@p.iam.gserviceaccount.com,
         env_secrets: [{granted}], build_secrets: [{build_granted}],

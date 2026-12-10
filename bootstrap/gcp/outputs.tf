@@ -49,6 +49,11 @@ output "converge_job" {
   value = local.gcp.converge_job
 }
 
+# The Cloud Run job of the long-lived roots' runs.
+output "roots_job" {
+  value = local.gcp.roots_job
+}
+
 output "service_account" {
   value = local.gcp.service_account
 }
@@ -64,6 +69,10 @@ output "builder_account" {
 
 output "runtime_account" {
   value = local.gcp.runtime_account
+}
+
+output "roots_account" {
+  value = local.gcp.roots_account
 }
 
 output "public_url" {
@@ -130,4 +139,12 @@ output "converge_cpu" {
 
 output "converge_memory" {
   value = var.converge_memory
+}
+
+output "roots_cpu" {
+  value = local.roots_cpu
+}
+
+output "roots_memory" {
+  value = local.roots_memory
 }

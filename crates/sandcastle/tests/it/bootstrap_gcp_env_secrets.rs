@@ -74,10 +74,12 @@ fn bootstrap_grants_exactly_the_env_secrets() {
             && role == accessor
             && f.as_deref() == Some("google_secret_manager_secret.secret")
     }));
-    // nobody else holds a secret grant, and no project role gives Secret Manager
+    // nobody else holds a secret grant (the roots identity's, on the
+    // settings: bootstrap_gcp_roots.rs), and no project role gives Secret
+    // Manager
     for (identity, ..) in &on_secrets {
         assert!(
-            ["deployer", "service", "builder"].contains(identity),
+            ["deployer", "service", "builder", "roots"].contains(identity),
             "{identity}"
         );
     }

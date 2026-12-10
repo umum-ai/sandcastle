@@ -32,10 +32,12 @@ locals {
     source_bucket      = google_storage_bucket.bucket["source"].name
     instance           = var.prefix
     converge_job       = local.converge_job
+    roots_job          = local.roots_job
     service_account    = google_service_account.service.email
     deployer_account   = google_service_account.deployer.email
     builder_account    = google_service_account.builder.email
     runtime_account    = google_service_account.runtime.email
+    roots_account      = google_service_account.roots.email
     env_secrets        = var.env_secrets
     build_secrets      = var.build_secrets
     build_token_secret = google_secret_manager_secret.build_token.secret_id

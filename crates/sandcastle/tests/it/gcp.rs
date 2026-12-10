@@ -91,7 +91,7 @@ cloud:
   adapter: gcp
   gcp: {{project: p, region: europe-west1, secrets: {secrets:?}, store_bucket: store,
         state_bucket: state, images_repository: images, source_bucket: source, instance: sc,
-        converge_job: converge,
+        converge_job: converge, roots_job: roots, roots_account: l@p.iam.gserviceaccount.com,
         service_account: s@p.iam.gserviceaccount.com, deployer_account: d@p.iam.gserviceaccount.com,
         builder_account: b@p.iam.gserviceaccount.com, runtime_account: r@p.iam.gserviceaccount.com}}
 public_url: https://serve.test

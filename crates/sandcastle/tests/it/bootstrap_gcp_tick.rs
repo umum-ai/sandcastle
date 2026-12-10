@@ -124,12 +124,12 @@ fn a_refused_tick_and_a_failed_pass_are_retried_within_the_period() {
     assert_eq!(attr(task, "max_retries"), "0");
 }
 
-/// On the reconcile job, the service identity may only invoke; no other
-/// identity has a grant there.
+/// On the reconcile job, the service identity and the roots identity may
+/// only invoke; no other identity has a grant there.
 #[test]
-fn the_service_identity_only_invokes_the_reconcile_job() {
+fn the_reconcile_job_is_only_invoked() {
     let blocks = blocks();
-    let on_reconcile: Vec<(String, String)> = grants(&blocks)
+    let mut on_reconcile: Vec<(String, String)> = grants(&blocks)
         .into_iter()
         .filter(|(_, kind, body)| {
             *kind == "google_cloud_run_v2_job_iam_member"
@@ -137,15 +137,20 @@ fn the_service_identity_only_invokes_the_reconcile_job() {
         })
         .map(|(identity, _, body)| (identity, attr(body, "role")))
         .collect();
+    on_reconcile.sort();
+    let invoker = "\"roles/run.invoker\"".to_owned();
     assert_eq!(
         on_reconcile,
-        [("service".to_owned(), "\"roles/run.invoker\"".to_owned())]
+        [
+            ("roots".to_owned(), invoker.clone()),
+            ("service".to_owned(), invoker)
+        ]
     );
 }
 
 /// The deployer's Cloud Run grants: `run.admin` on the project under a
 /// condition that excludes what carries the instance's tag, which serve,
-/// the converge job and the reconcile job carry, and a staging's service
+/// the converge, reconcile and roots jobs carry, and a staging's service
 /// does not (it stays the deployer's to create and manage); reads of every
 /// Cloud Run resource. IAM conditions match Cloud Run by tag, not by name.
 #[test]
@@ -193,7 +198,7 @@ fn the_deployers_cloud_run_grant_excludes_the_instances_own() {
     assert_eq!(attr(binding, "tag_value"), "google_tags_tag_value.own.id");
     assert_eq!(
         flat(&local(&blocks, "own_run").to_string()),
-        "{serve=\"services/${local.serve}\"converge=\"jobs/${local.converge_job}\"reconcile=\"jobs/${local.reconcile_job}\"}"
+        "{serve=\"services/${local.serve}\"converge=\"jobs/${local.converge_job}\"reconcile=\"jobs/${local.reconcile_job}\"roots=\"jobs/${local.roots_job}\"}"
     );
     // the stagings' services: the example stack tags nothing
     let infra = concat!(

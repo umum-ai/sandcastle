@@ -1,6 +1,6 @@
-# The four identities of PRD §11.3 and their rights: exactly what they need
-# now and for the stagings of the next steps, each grant on the narrowest
-# resource that holds it.
+# The identities of PRD §11.3 but the roots' (roots.tf) and their rights:
+# exactly what they need now and for the stagings of the next steps, each
+# grant on the narrowest resource that holds it.
 
 resource "google_service_account" "service" {
   account_id   = "${var.prefix}-service"
@@ -105,15 +105,17 @@ resource "google_storage_bucket_iam_member" "deployer_store_read" {
   member = google_service_account.deployer.member
 }
 
-# Writes the Store but its trust area: trust/ and config/ are serve's alone.
+# Writes the Store but what no converge execution writes: the trust area
+# (trust/ and config/) and the replies, serve's alone, and the records of the
+# long-lived roots (sandcastle-core's roots/keys.rs, RECORDS).
 resource "google_storage_bucket_iam_member" "deployer_store_write" {
   bucket = google_storage_bucket.bucket["store"].name
   role   = "roles/storage.objectAdmin"
   member = google_service_account.deployer.member
   condition {
-    title       = "not-trust-area"
-    description = "Objects outside trust/ and config/."
-    expression  = "!resource.name.startsWith(\"projects/_/buckets/${local.buckets.store}/objects/trust/\") && !resource.name.startsWith(\"projects/_/buckets/${local.buckets.store}/objects/config/\")"
+    title       = "not-trust-roots-replies"
+    description = "Objects outside trust/, config/, roots/ and replies/."
+    expression  = "!resource.name.startsWith(\"projects/_/buckets/${local.buckets.store}/objects/trust/\") && !resource.name.startsWith(\"projects/_/buckets/${local.buckets.store}/objects/config/\") && !resource.name.startsWith(\"projects/_/buckets/${local.buckets.store}/objects/roots/\") && !resource.name.startsWith(\"projects/_/buckets/${local.buckets.store}/objects/replies/\")"
   }
 }
 
@@ -198,8 +200,8 @@ resource "google_project_iam_member" "deployer" {
 
 # Deploys the stagings' Cloud Run services, but never touches the instance's
 # own service and jobs: it cannot update them, run them with overrides (the
-# reconcile job runs with the App key, PRD §11.3), delete them or change
-# their IAM. The condition excludes what carries the instance's tag
+# reconcile job runs with the App key, the roots job as the roots
+# identity, PRD §11.3), delete them or change their IAM. The condition excludes what carries the instance's tag
 # (tags.tf); a staging's service carries none.
 resource "google_project_iam_member" "deployer_run" {
   project = var.project
@@ -207,7 +209,7 @@ resource "google_project_iam_member" "deployer_run" {
   member  = google_service_account.deployer.member
   condition {
     title       = "not-the-instance"
-    description = "Not what carries the instance's tag: serve, the converge job, the reconcile job."
+    description = "Not what carries the instance's tag: serve, the converge, reconcile and roots jobs."
     expression  = "!resource.matchTagId('${google_tags_tag_key.instance.id}', '${google_tags_tag_value.own.id}')"
   }
 }
