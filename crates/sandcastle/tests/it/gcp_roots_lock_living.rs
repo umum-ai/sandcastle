@@ -112,7 +112,10 @@ async fn gcp_roots_lock_of_a_start_that_lost_its_lease_stays_while_it_renews() {
     let start = roots.stored(&format!("{}{}", keys::ROOT_STARTS, key(&first)));
     let now = roots.stand.clock.now();
     let renewed = Duration::from_secs(start["renewed"].as_u64().unwrap());
-    assert!(now - renewed < LEASE_LIVENESS, "{start}");
+    assert!(
+        now.checked_sub(renewed).unwrap() < LEASE_LIVENESS,
+        "{start}"
+    );
     assert_eq!(start["execution"], json!(first.name));
 
     held.release.send(()).unwrap();

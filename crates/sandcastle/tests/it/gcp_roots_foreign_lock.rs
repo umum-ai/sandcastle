@@ -157,7 +157,10 @@ async fn outlived(verb: &str) {
     let record = if apply { "applies" } else { "runs" };
     let record = roots.stored(&format!("roots/run/{record}/{run}"));
     let renewed = std::time::Duration::from_secs(record["renewed"].as_u64().unwrap());
-    assert!(reads - renewed < LEASE_LIVENESS, "{record}");
+    assert!(
+        reads.checked_sub(renewed).unwrap() < LEASE_LIVENESS,
+        "{record}"
+    );
     roots.pass().await;
     let cause = roots.cause(two, "network").await;
     assert!(cause.contains(&owner(&living)), "{cause}");

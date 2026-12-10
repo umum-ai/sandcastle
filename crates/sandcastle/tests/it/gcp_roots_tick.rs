@@ -21,17 +21,26 @@ async fn gcp_roots_tick_goes_on_after_each_lost_pass_and_overlaps_once() {
     roots.lose_the_next_pass();
     roots.approve(n).await;
     roots.settled().await;
-    assert!(roots.executions("root-run").is_empty());
+    assert_eq!(
+        roots.executions("root-run"),
+        [] as [sandcastle_gcp::double::run::Ran; 0]
+    );
     roots.lose_the_next_pass();
     roots.two_ticks().await;
     assert_eq!(roots.executions("root-run").len(), 1);
-    assert!(roots.record(n).approved.unwrap().sets.is_empty());
+    assert_eq!(
+        roots.record(n).approved.unwrap().sets,
+        [] as [sandcastle_core::roots::PlanSet; 0]
+    );
     roots.two_ticks().await;
     let set = roots.set(n);
     roots.lose_the_next_pass();
     roots.apply(&set).await;
     roots.settled().await;
-    assert!(roots.executions("root-apply").is_empty());
+    assert_eq!(
+        roots.executions("root-apply"),
+        [] as [sandcastle_gcp::double::run::Ran; 0]
+    );
     roots.lose_the_next_pass();
     roots.two_ticks().await;
     assert_eq!(roots.executions("root-apply").len(), 1);
@@ -116,7 +125,7 @@ async fn gcp_roots_tick_hands_what_is_due_past_its_bound_to_another() {
     roots.stand.clock.advance(PASSES);
     let id = roots.record(n).approval.unwrap();
     let login = "demo-approver";
-    assert!(roots.asked("GET", "/v1/config", APPROVER).await.0 == 200);
+    assert_eq!(roots.asked("GET", "/v1/config", APPROVER).await.0, 200);
     ops.approve(login, &id).await.unwrap();
     assert!(!ops.goes_on(began).await);
     roots.settled().await;
