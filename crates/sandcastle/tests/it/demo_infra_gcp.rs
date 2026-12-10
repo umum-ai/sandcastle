@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 
 use crate::bootstrap_gcp::{attr, blocks_of, nested, resource, resources};
 use crate::gcp_world::{
-    IMAGES, JOB, STATE,
+    IMAGES, JOB, RECONCILE_JOB, STATE,
+    roots::ROOTS_JOB,
     walk::{destroyed, events, pass, ready},
 };
 
@@ -263,7 +264,12 @@ async fn the_two_service_example_leaves_nothing() {
     assert!(empty, "{state:?}");
     assert!(stand.google.services.services().is_empty());
     assert!(
-        stand.google.run.jobs().keys().all(|j| j == JOB),
+        stand
+            .google
+            .run
+            .jobs()
+            .keys()
+            .all(|j| [JOB, ROOTS_JOB, RECONCILE_JOB].contains(&j.as_str())),
         "{:?}",
         stand.google.run.jobs()
     );
@@ -274,7 +280,12 @@ async fn the_two_service_example_leaves_nothing() {
     let removed = stand.removed().await.lines.unwrap();
     assert!(stand.google.services.services().is_empty());
     assert!(
-        stand.google.run.jobs().keys().all(|j| j == JOB),
+        stand
+            .google
+            .run
+            .jobs()
+            .keys()
+            .all(|j| [JOB, ROOTS_JOB, RECONCILE_JOB].contains(&j.as_str())),
         "{:?}",
         stand.google.run.jobs()
     );
