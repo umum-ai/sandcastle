@@ -24,7 +24,7 @@ outside the state (`Remnants`, `remnants.rs`,
 untagged and deleted on Artifact Registry (`Images`, `images.rs`,
 [below](#removing-an-image)) by the remover, an execution a pass launches
 ([below](#the-remover)). The reconciler is the reconcile job's pass, every
-5 minutes ([below](#serve-and-the-scheduled-pass)).
+5 minutes and when one is due at once ([passes](gcp-passes.md)).
 
 The asset bundles are on Artifact Registry too (`Registry`, `assets.rs`,
 [below](#asset-bundles)): each incarnation's own package of the images
@@ -84,28 +84,6 @@ The remover (the core's `Remover`) is an execution of the converge job
 too, launched the same way under its launch key: the args `remove
 --settings … --launch <key>`, no GitHub token minted and no environment
 given ([below](#the-remover)).
-
-## `serve` and the scheduled pass
-
-`serve` runs no background loop on `gcp` (`serve::serving` starts one only on
-the local adapter): the reconciler is `sandcastle reconcile`, the reconcile
-job the Scheduler runs every 5 minutes. A request still does its whole command
-before it answers, as on the local adapter: its receipt, its admission, the
-launch of its execution and, for a command with a basis or by comment, its
-first reply. What waits for the next pass: the control repository's config (a
-pending config shows up to 5 minutes after the control repository changed),
-the redelivery of failed webhook deliveries, the receipts left `received`, the
-recovery of a dead execution or launcher, the expiry and the `down` of a
-closed basis, the sweep and the reclamation, every step of the [long-lived
-roots](root-runs.md), and the replies still owed and their later edits (a
-reply edited as its seq moves on is edited at the next pass).
-
-`sandcastle reconcile` prints first `pass of sandcastle reconcile <process
-id>`, the text the `by` of an `expired` event it logs carries, then its
-lines, and exits 0, also with nothing to do, but when the Store (or
-Google's credentials) failed a part of its pass: then non-zero, its lines
-printed all the same, and the reconcile job retries it
-([recovery](gcp-recovery.md#the-tick-and-its-retries)).
 
 ## The remover
 
@@ -363,6 +341,7 @@ the names it creates (its outputs repeat them):
 | `instance` | the value of the label `sandcastle-instance` on what the instance makes: the module's `prefix` |
 | `converge_job` | the Cloud Run job whose executions run `converge` |
 | `roots_job` | the Cloud Run job of the long-lived roots' runs ([gcp roots](gcp-roots.md#the-job)) |
+| `reconcile_job` | the Cloud Run job of `sandcastle reconcile`, which a pass due at once is launched in ([passes](gcp-passes.md#the-passes-launched-at-once)) |
 | `service_account`, `deployer_account`, `builder_account`, `runtime_account`, `roots_account` | the identities of PRD §11.3, by email |
 
 The rest of the settings is as on the local adapter: `public_url` (the

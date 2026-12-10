@@ -11,6 +11,7 @@ mod github;
 pub mod read_state;
 pub mod roots;
 pub mod roots_backend;
+mod roots_flow;
 pub mod roots_kinds;
 pub mod roots_locks;
 pub mod roots_tofu;
@@ -141,8 +142,6 @@ pub struct Stand {
     /// Each execution of the roots job that ran, and what it returned.
     rooted: tokio::sync::Mutex<mpsc::UnboundedReceiver<(Ran, roots::Returned)>>,
     rooted_tell: mpsc::UnboundedSender<(Ran, roots::Returned)>,
-    /// What each execution of the reconcile job said, once it ended.
-    pub passed: Mutex<Vec<Vec<String>>>,
     /// Told of each end of an execution the stand ran.
     ended_one: tokio::sync::Notify,
     migrated: tokio::sync::Mutex<mpsc::UnboundedReceiver<Ran>>,
@@ -237,7 +236,6 @@ impl Stand {
             removed_tell,
             rooted: tokio::sync::Mutex::new(rooted),
             rooted_tell,
-            passed: Mutex::default(),
             ended_one: tokio::sync::Notify::new(),
             migrated: tokio::sync::Mutex::new(migrated),
             migrated_tell,

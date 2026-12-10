@@ -14,6 +14,7 @@ run test:acceptance -- <part of a name>`.
 | `Flow::new(&[branches])`, `Flow::drifting` (`roots/flow_world.rs`) | a `RootsWorld` whose `serve` runs its own background loop; the test lets seconds of the clock go by (`seconds`, `follow`) and never calls a pass | that a step needs no command and no tick |
 | `harness_on(config)` (`roots.rs`) | the core on the GitHub double, no fake GitHub | selection, ids and the reply of a push |
 | `Roots::new()`, `Roots::quiet()` with the day's drift plan recorded already (`crates/sandcastle/tests/it/gcp_world/roots.rs`) | an instance on Google Cloud on the doubles of its APIs, the fake GitHub beside it; passes are `sandcastle reconcile`'s, the runs executions of the roots job, each in an empty directory | the runs, their marks, lease and recovery on Google Cloud |
+| `Roots::flowing()` (`gcp_world/roots_flow.rs`) | the same, its executions run at once, the reconcile job's as `sandcastle reconcile`: one command goes on to where the product stops, `settled` waits for that, `tick` is the scheduler's, `lose_the_next_pass` loses a launch | the flow without a tick, or the tick as its fallback |
 | `crates/sandcastle/tests/it/stack_lib/stand_walks_the_roots_example.rs` | the printed commands of the stand, on shims | what the stand prints |
 
 ## From a branch to a merge

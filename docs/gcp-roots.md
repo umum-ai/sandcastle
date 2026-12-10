@@ -5,8 +5,8 @@ The long-lived roots (PRD §14, [roots](roots.md)) on the `gcp` adapter
 Cloud Run job of their runs and the grants that part their records and states
 from the stagings' (`bootstrap/gcp/roots.tf`); their runs are executions of
 that job, marked, renewed and fenced as below. The passes that start and
-settle them are the scheduled `sandcastle reconcile`'s
-([gcp](gcp.md#serve-and-the-scheduled-pass)).
+settle them are `sandcastle reconcile`'s, launched at once by each command and
+each run's end, and by the tick ([passes](gcp-passes.md)).
 
 ## The identity and its grants
 
@@ -71,6 +71,9 @@ and one variable given as container overrides:
 | `drift-run` | the drift run's id | `SANDCASTLE_GITHUB_TOKENS`, a JSON object of a token by repository | each token its own repository |
 
 Each token reads contents alone, and the pass that starts the run mints it.
+It lasts an hour, GitHub's bound, and is not minted again: a drift run, given
+all of its tokens at its start, reads no repository it comes to later than
+that, whose roots then read failed.
 The run opens no secret but the settings and knows itself by its execution's
 name (`CLOUD_RUN_EXECUTION`), which begins with its job's: so `alive` asks of
 an execution in the job it was launched in.

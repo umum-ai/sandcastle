@@ -147,6 +147,7 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `request_id_reused` | 422 | the request id was used for another command |
 | `config_problems` | 422 | `approve-config` of the pending config while it has problems, each named in the message (its reach problems are judged anew at the approval, whatever the last pass showed); on `gcp` also of one without problems whose repositories span more than one installation of the GitHub App (`its repositories span 2 installations of the GitHub App, …: installation 1 holds …; installation 2 holds …`); the current config is unchanged, nothing starts |
 | `internal` | 500 | Sandcastle failed (the Store, the executor) |
+| `github_unavailable` | 502 | GitHub, or the service that runs the executions, did not answer an approval of a PR's roots, an apply, the roots' status or the start of a drift plan; a drift plan claimed meanwhile goes on if its run was started ([root drift](root-drift.md#the-daily-drift-plan)) |
 | `github` | 502 | GitHub did not answer a resolve: a ref, a default branch, the read of a basis (whether it is an issue or a pull request, and a PR's head), the read of a service repository's open PRs (for the PRs linked to a basis), or the lookup of a service's branch named like the basis PR's head branch ([GitHub](github.md#composition-from-a-basis)); nothing is admitted. On `gcp`, `approve-config` when the App's lookup of a repository's installation fails (GitHub's error or no answer, or the App not installed there); nothing is approved |
 
 A call of each route on the stand:

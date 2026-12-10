@@ -171,8 +171,8 @@ server: it lists no skills.
 
 The reconciler is a pass of `serve`'s background loop and of `sandcastle
 reconcile` (one pass on demand). On `gcp`, `serve` runs no loop: the
-reconcile job's pass, every 5 minutes, is the reconciler there
-([gcp](gcp.md#serve-and-the-scheduled-pass)). `serve` runs a pass at its start, then waits
+reconcile job's pass, every 5 minutes and at once when the roots' flow can go
+on, is the reconciler there ([passes](gcp-passes.md)). `serve` runs a pass at its start, then waits
 the current config's `limits.expiry_interval` (its default, 5m, while nothing
 is approved); a config's approval wakes a waiting loop, so the approved
 interval applies at once. What lets the roots' flow go on ends the wait with

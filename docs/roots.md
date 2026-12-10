@@ -178,8 +178,7 @@ starts is started afresh: [root runs](root-runs.md#a-dead-root-run)), the PR's
 roots reply is edited to show it, and `serve`'s background loop, waiting, runs
 a pass at once, which makes the merge commit and starts the first root run
 ([root runs](root-runs.md#the-root-run)); on Google Cloud, where `serve` runs
-no loop, the passes of the roots are the scheduled `sandcastle reconcile`'s
-([gcp](gcp.md#serve-and-the-scheduled-pass)). The answer names the id, the PR,
+no loop, the request launches that pass ([passes](gcp-passes.md)). The answer names the id, the PR,
 the head, the base branch and its commit, the roots and the approver.
 
 ## The reply on the PR

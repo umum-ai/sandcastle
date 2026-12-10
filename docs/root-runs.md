@@ -50,7 +50,9 @@ branch's commit:
   merge without its commit, or a test merge commit whose parents are not
   the recorded base commit and head (GitHub lags behind a move) is waited
   for: nothing is made or reported, the pass goes on with the other PRs and
-  stagings, and a later pass takes the PR up again;
+  stagings, and a later pass takes the PR up again (on Google Cloud, whose
+  tick is 5 minutes, one every 3 seconds for a minute:
+  [passes](gcp-passes.md#the-passes-of-one-execution));
 - `mergeable: false`: the approval is recorded as unmergeable and the reply
   says the PR cannot be merged onto its base; nothing is made;
 - else Sandcastle creates its own commit (`POST

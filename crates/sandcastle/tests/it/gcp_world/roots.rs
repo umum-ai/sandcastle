@@ -4,7 +4,8 @@
 //! [`STATES`]; their runs are executions of the roots job, each container
 //! with an empty work directory ([`Stand::root_container`]) and the roots'
 //! `tofu` double ([`super::roots_tofu`]). `serve` runs no loop there: a step
-//! is taken by [`Roots::pass`], a `sandcastle reconcile`.
+//! is taken by [`Roots::pass`], one pass of `sandcastle reconcile`, or by the
+//! flow itself ([`super::roots_flow`]).
 //!
 //! Executions stand idle until the test runs their container
 //! ([`Roots::run`]), or run at once, as Cloud Run's do, when told so
@@ -50,6 +51,7 @@ pub const STATES: &str = "platform-states";
 /// The branches a PR comes from, each named after the roots it changes.
 pub const NETWORK: &str = "network";
 pub const NETWORK_DNS: &str = "network-dns";
+pub const NETWORK_APP: &str = "network-app";
 
 /// The code of `root` (its `main.tf`), which `text` tells from another.
 pub fn code(root: &str, text: &str) -> String {
@@ -70,7 +72,7 @@ pub fn platform(repos: &Path) {
         write("main", root, "as it was");
     }
     super::roots_locks::branches(repos);
-    for branch in [NETWORK, NETWORK_DNS] {
+    for branch in [NETWORK, NETWORK_DNS, NETWORK_APP] {
         for root in branch.split('-') {
             write(branch, root, "changed");
         }

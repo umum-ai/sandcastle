@@ -1,0 +1,212 @@
+//! [`Roots`] going on by themselves: every execution of the roots job and of
+//! the reconcile job runs at once, so one command goes as far as the
+//! product takes it and no test calls a pass. [`Roots::settled`] waits for
+//! that; [`Roots::tick`] is the scheduler's. The commands come by comment,
+//! REST and the CLI; a person merges a PR by [`Roots::merge_by_hand`].
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use http_body_util::BodyExt;
+use sandcastle_core::{clock::Clock, roots::DRIFT_CONTEXT, staging::rfc3339, webhook::signature};
+use sandcastle_gcp::double::run::{End, Pause, Ran};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use crate::gcp_installations::cli;
+
+use super::{
+    AGENT, APPROVER, RECONCILE_JOB, Runs, exchange, rest,
+    roots::{PLATFORM, ROOTS_JOB, Roots},
+};
+
+/// A lost answer of `jobs.run`, nothing created.
+const LOST: Pause = Pause::Lost {
+    created: false,
+    then: 0,
+};
+
+impl Roots {
+    /// [`Roots::quiet`], its executions run from now on.
+    pub async fn flowing() -> Self {
+        let roots = Self::quiet().await;
+        // the passes launched so far stand idle for ever
+        for ran in roots.launched() {
+            roots.stand.google.run.end(&ran.name, End::Succeeded);
+        }
+        roots.stand.runs(Runs::Converge);
+        roots
+    }
+
+    /// The executions of the reconcile job, in order.
+    pub fn launched(&self) -> Vec<Ran> {
+        let all = self.stand.google.run.executions().into_iter();
+        all.filter(|e| e.job == RECONCILE_JOB).collect()
+    }
+
+    /// Returns once everything the flow started by itself is over.
+    pub async fn settled(&self) {
+        self.stand.settled(&[ROOTS_JOB, RECONCILE_JOB]).await;
+    }
+
+    /// Returns once no pass runs, whatever run of the roots still does.
+    pub async fn passed(&self) {
+        self.stand.settled(&[RECONCILE_JOB]).await;
+    }
+
+    /// The scheduler's execution of the reconcile job: what it printed.
+    pub async fn tick(&self) -> Vec<String> {
+        let (lines, passed) = self.stand.reconcile_container().await;
+        assert_eq!(passed, Ok(()), "{lines:#?}");
+        lines
+    }
+
+    /// Two ticks at once, each a process of its own, and what they start.
+    pub async fn two_ticks(&self) {
+        let tick = || {
+            let stand = self.stand.clone();
+            tokio::spawn(async move { stand.reconcile_container().await.1 })
+        };
+        let (one, two) = (tick(), tick());
+        assert_eq!((one.await.unwrap(), two.await.unwrap()), (Ok(()), Ok(())));
+        self.settled().await;
+    }
+
+    /// Loses the next launch of a pass.
+    pub fn lose_the_next_pass(&self) {
+        (self.stand.google.run).pause_runs_of(RECONCILE_JOB, LOST);
+    }
+
+    /// `event` of GitHub delivered to `serve`, which took it or left it.
+    async fn deliver(&self, event: &str, body: &Value) {
+        let body = serde_json::to_vec(body).unwrap();
+        let request = Request::post(sandcastle_server::WEBHOOK_PATH)
+            .header("content-type", "application/json")
+            .header("x-github-event", event)
+            .header("x-hub-signature-256", signature(b"hook", &body))
+            .body(Body::from(body))
+            .unwrap();
+        let answer = self.serve.router.clone().oneshot(request).await.unwrap();
+        assert!(answer.status().is_success(), "{}", answer.status());
+    }
+
+    /// The approver's comment `line` on PR `n`.
+    pub async fn comment(&self, n: u64, line: &str) {
+        let user = json!({"login": "demo-approver", "id": 3, "type": "User"});
+        let body = json!({
+            "action": "created",
+            "issue": {"number": n, "title": "a PR", "state": "open", "user": user,
+                      "pull_request": {}},
+            "comment": {"id": 9000 + line.len(), "body": line, "user": user,
+                        "created_at": rfc3339(self.stand.clock.now())},
+            "repository": {"full_name": PLATFORM, "name": "platform"},
+            "sender": user,
+            "installation": {"id": 1},
+        });
+        self.deliver("issue_comment", &body).await;
+    }
+
+    /// `method path` of `serve` over REST as `user`: its status and JSON.
+    pub async fn asked(&self, method: &str, path: &str, user: &str) -> (u16, Value) {
+        let token = exchange(&self.serve.router, user).await;
+        rest(&self.serve.router, method, path, &token, Value::Null).await
+    }
+
+    /// `sandcastle <args>` of the approver: its exit code, standard output
+    /// and standard error.
+    pub async fn cli(&self, args: &[&str]) -> [String; 3] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let served = axum::serve(listener, self.serve.router.clone());
+        let served = tokio::spawn(served.into_future());
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = dir.path().to_str().unwrap();
+        let (login, token) = (["login", "--github-token"], format!("{APPROVER}\n"));
+        let [code, _, err] = cli(&self.stand, &url, tokens, &token, &login).await;
+        assert_eq!(code, "0", "{err}");
+        let out = cli(&self.stand, &url, tokens, "", args).await;
+        served.abort();
+        out
+    }
+
+    /// `method path` of the fake GitHub, with the JSON `body`: its answer.
+    pub async fn github(&self, method: &str, path: &str, body: Value) -> String {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", format!("Bearer {AGENT}"))
+            .header("accept", "application/json")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let answer = self.stand.fake.clone().oneshot(request).await.unwrap();
+        let status = answer.status();
+        let body = answer.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert_eq!(status, StatusCode::OK, "{method} {path}: {body}");
+        body
+    }
+
+    /// `GET path` of the fake GitHub, as JSON.
+    pub async fn read(&self, path: &str) -> Value {
+        serde_json::from_str(&self.github("GET", path, Value::Null).await).unwrap()
+    }
+
+    /// The commit of [`PLATFORM`]'s `main`.
+    pub async fn main(&self) -> String {
+        let branch = self.read(&format!("/repos/{PLATFORM}/branches/main")).await;
+        branch["commit"]["sha"].as_str().unwrap().to_owned()
+    }
+
+    /// The last plan set PR `n`'s reply offers.
+    pub fn set(&self, n: u64) -> String {
+        let sets = self.record(n).approved.expect("approved").sets;
+        sets.last().expect("a plan set").id.clone()
+    }
+
+    /// Holds the test merge of PR `n` as GitHub does while it computes it
+    /// (`pending`), or no more (`none`).
+    pub async fn hold(&self, n: u64, hold: &str) {
+        let path = format!("/_stand/repos/{PLATFORM}/pulls/{n}/test-merge");
+        self.stand.on_fake(&path, &format!("hold={hold}")).await;
+    }
+
+    /// Merges PR `n` as a person does, by a squash, its event delivered: the
+    /// commit that merge put on `main`.
+    pub async fn merge_by_hand(&self, n: u64) -> String {
+        let path = format!("/_stand/repos/{PLATFORM}/pulls/{n}/merge");
+        self.github("POST", &path, json!({"merge_method": "squash"}))
+            .await;
+        let pull = self.read(&format!("/repos/{PLATFORM}/pulls/{n}")).await;
+        let event = json!({
+            "action": "closed",
+            "number": n,
+            "pull_request": pull,
+            "repository": {"full_name": PLATFORM, "name": "platform"},
+            "sender": {"login": "demo-agent", "id": 1, "type": "User"},
+            "installation": {"id": 1},
+        });
+        self.deliver("pull_request", &event).await;
+        pull["merge_commit_sha"].as_str().unwrap().to_owned()
+    }
+
+    /// [`PLATFORM`]'s one drift issue.
+    pub async fn issue(&self) -> Value {
+        let all = self.read(&format!("/repos/{PLATFORM}/issues")).await;
+        let mut all = all.as_array().unwrap().clone();
+        all.retain(|i| i["title"].as_str().unwrap().contains("drift"));
+        let [issue] = all.try_into().expect("one drift issue");
+        issue
+    }
+
+    /// Sandcastle's status on the commit `sha`, and its description.
+    pub async fn status_on(&self, sha: &str) -> (String, String) {
+        let path = format!("/repos/{PLATFORM}/commits/{sha}/status");
+        let combined = self.read(&path).await;
+        let all = combined["statuses"].as_array().unwrap();
+        let ours = all.iter().find(|s| s["context"] == DRIFT_CONTEXT);
+        let word = |key: &str| ours.expect("a status")[key].as_str().unwrap().to_owned();
+        (word("state"), word("description"))
+    }
+}

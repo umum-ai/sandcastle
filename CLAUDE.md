@@ -34,6 +34,7 @@ gets its row in the change that brings it.
 | `docs/root-tests.md` | you add or change an acceptance test of long-lived roots: which helper builds which world, which double to script for which fault, where the scenarios are |
 | `docs/app.md` | a change touches the GitHub App: its credentials, webhook deliveries or replies |
 | `docs/gcp.md` | a change touches the Google Cloud adapter, its credentials, identities or settings, or `bootstrap/gcp` |
+| `docs/gcp-passes.md` | a change touches who runs the reconciler on Google Cloud: `serve` without a loop, the tick, the passes launched at once by a request or a run's end, the passes of one execution |
 | `docs/gcp-tests.md` | a change touches how the Google Cloud adapter is tested: its doubles of Google's APIs, the contract suite against a real project |
 | `docs/gcp-secrets.md` | a change touches the adopter's secrets on Google Cloud: Secret Manager as the `Secrets`, what reach reads and what no pass reads, the bootstrap's `env_secrets` and `build_secrets`, the builds' fetch steps and the builder's minted token, and the bootstrap's `read_state` grants |
 | `docs/gcp-recovery.md` | a change touches how a pass recovers a dead execution on Google Cloud: when it counts dead, how a late container is fenced, the labelled services outside the state and their recovery |

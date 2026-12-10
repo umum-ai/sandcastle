@@ -4,8 +4,7 @@
 //! execution, told by [`Ended`]) or `remove` (the remover, told by
 //! [`Removed`]); one of the roots job the run of its arguments
 //! ([`Stand::root_container`], told with what it returned); one of the
-//! reconcile job the passes of `sandcastle reconcile`, a process of its own
-//! (its lines kept in `Stand::passed`). The first two run on settings whose secret area is empty and in the
+//! reconcile job the passes of `sandcastle reconcile`, a process of its own. The first two run on settings whose secret area is empty and in the
 //! stand's world, stopping at the points `Stand::faults` arms. The test
 //! cancels one ([`Stand::cancel`]) or loses it ([`Stand::lose`]): its run
 //! stops where it is, as Cloud Run's would.
@@ -84,7 +83,7 @@ pub fn execution(stand: &Weak<Stand>, ran: Ran) {
             // held until the run is recorded: a cancel never misses it
             let mut tasks = tasks.lock().unwrap();
             let task = tokio::spawn(async move {
-                let passed = stand.reconcile_container().await;
+                let (_, passed) = stand.reconcile_container().await;
                 stand.ended(&ran.name, ended(passed.is_ok()));
             });
             tasks.insert(name, task);
@@ -145,8 +144,8 @@ impl Stand {
     }
 
     /// The container of an execution of the reconcile job: `sandcastle
-    /// reconcile` with `serve`'s secrets.
-    async fn reconcile_container(&self) -> Result<(), String> {
+    /// reconcile` with `serve`'s secrets. Its lines, and how it ended.
+    pub async fn reconcile_container(&self) -> (Vec<String>, Result<(), String>) {
         let lines = Arc::new(Mutex::new(Vec::new()));
         let said = lines.clone();
         let ops = self.start().reconciler().unwrap();
@@ -155,19 +154,17 @@ impl Stand {
         }));
         let passed = sandcastle_server::passes(&ops).await;
         let lines = std::mem::take(&mut *lines.lock().unwrap());
-        self.passed.lock().unwrap().push(lines);
-        passed
+        (lines, passed)
     }
 
-    /// Returns once no execution of the roots' runs or of a pass runs, nor
-    /// will: each launches what follows it before it ends.
-    pub async fn settled(&self) {
+    /// Returns once no execution of `jobs` runs: each launches what follows
+    /// it before it ends.
+    pub async fn settled(&self, jobs: &[&str]) {
         let google = &self.google.run;
         loop {
             let one = self.ended_one.notified();
-            let of = |e: &Ran| [ROOTS_JOB, RECONCILE_JOB].contains(&e.job.as_str());
-            let all = google.executions().into_iter();
-            if !all.filter(of).any(|e| google.running(&e.name)) {
+            let mut all = google.executions().into_iter();
+            if !all.any(|e| jobs.contains(&e.job.as_str()) && google.running(&e.name)) {
                 return;
             }
             one.await;
