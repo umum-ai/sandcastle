@@ -15,14 +15,13 @@ use super::{
     escape,
     issues::{issue_title, page_path},
     page::{page, with_links},
-    pull_files::served_head,
     request::{Params, Repo, RepoRef, base},
     statuses,
 };
 
 /// `GET /{owner}/{repo}/issues/{number}` and `…/pull/{number}`: the page of
-/// the issue (its body) or PR (its head and that commit's statuses), its
-/// comments and a form to post one as a demo account.
+/// the issue (its body) or PR (its head and its statuses, see `statuses`),
+/// its comments and a form to post one as a demo account.
 pub(super) async fn issue_page(
     State(comments): State<Arc<Comments>>,
     UrlPath((owner, repo, number)): RepoRef,
@@ -77,10 +76,8 @@ pub(super) async fn issue_page(
         ),
     ]
     .concat();
-    let state = comments
-        .states
-        .current(&repo, number)
-        .map_or("open", |s| if s.merged { "merged" } else { s.state() });
+    let status = comments.states.current(&repo, number);
+    let state = (status.as_ref()).map_or("open", |s| if s.merged { "merged" } else { s.state() });
     let about = comments.states.pull(&repo, number).map_or_else(
         || {
             let body = comments.states.issue(&repo, number).map(|i| i.body);
@@ -89,9 +86,8 @@ pub(super) async fn issue_page(
         },
         |p| {
             let gone = if p.head_deleted { " (deleted)" } else { "" };
-            let repos = &comments.tokens.repos;
-            let statuses = served_head(repos, p).map_or_else(String::new, |(_, head)| {
-                statuses::html(repos, &repo, &head.sha)
+            let statuses = status.as_ref().map_or_else(String::new, |s| {
+                statuses::pull_html(&comments.tokens.repos, p, s)
             });
             let head = escape(p.head);
             format!("<p id=\"pull\">head {head}{gone}, {state}</p>{statuses}")

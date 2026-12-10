@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use axum::{body::Body, http::Request};
 use sandcastle_core::roots::{DRIFT_CONTEXT, drift_read};
 
 use crate::common::{
@@ -59,6 +60,22 @@ pub async fn status(w: &RootsWorld, sha: &str) -> Option<(String, String, String
     let ours = statuses.iter().find(|s| s["context"] == DRIFT_CONTEXT)?;
     let text = |key: &str| ours[key].as_str().unwrap().to_owned();
     Some((text("state"), text("description"), text("target_url")))
+}
+
+/// What PR `n`'s page shows of [`DRIFT_CONTEXT`] under the commit `sha`,
+/// its only one there, and nowhere else.
+async fn shown_status(w: &RootsWorld, n: u64, sha: &str) -> String {
+    let page = Request::get(format!("/{PLATFORM}/pull/{n}"));
+    let page = page.body(Body::empty()).unwrap();
+    let (code, page) = send(w.f.fake.clone(), page).await;
+    assert_eq!(code, 200, "{page}");
+    let context = format!("<b class=\"context\">{DRIFT_CONTEXT}</b>");
+    assert_eq!(page.matches(&context).count(), 1, "{page}");
+    let commit = format!("<li>commit <a href=\"/{PLATFORM}/commit/{sha}\">{sha}</a><ul>");
+    let (_, group) = page.split_once(&commit).expect(&page);
+    let (group, _) = group.split_once("</ul>").unwrap();
+    assert!(group.contains(&context), "{page}");
+    group.to_owned()
 }
 
 /// [`merge_as`] by a squash.
@@ -271,7 +288,24 @@ async fn a_squash_merge_is_resolved() {
     let base = w.push("main", &[("README.md", "later\n")]).await;
     w.pass().await;
     assert_eq!(status(&w, &merged).await.unwrap().0, "failure");
+    let red = shown_status(&w, n, &merged).await;
+    assert!(
+        red.contains("<span class=\"state\">failure</span>"),
+        "{red}"
+    );
+    let (number, _) = issue(&w).await.unwrap();
+    let link = format!("/{PLATFORM}/issues/{number}\">Details</a>");
+    assert!(
+        red.contains(": dns, network ") && red.contains(&link),
+        "{red}"
+    );
     apply_all(&mut w, n, &plans).await;
+    let green = shown_status(&w, n, &merged).await;
+    assert!(
+        green.contains("<span class=\"state\">success</span>"),
+        "{green}"
+    );
+    assert!(!green.contains("failure"), "{green}");
     assert_eq!(w.main().await, base, "nothing moves the base");
     assert_eq!(status(&w, &merged).await.unwrap().0, "success");
     assert_eq!(status(&w, &base).await, None);

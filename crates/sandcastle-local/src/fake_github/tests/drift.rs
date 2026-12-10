@@ -14,7 +14,7 @@ use super::*;
 const REPO: &str = "/repos/demo/hello";
 
 /// A token of `router` with `permissions` alone.
-async fn token(router: &Router, permissions: Value) -> String {
+pub(super) async fn token(router: &Router, permissions: Value) -> String {
     let body = json!({"permissions": permissions}).to_string();
     let (status, minted) = mint_on(router, 1, &body).await;
     assert_eq!(status, StatusCode::CREATED, "{minted}");
@@ -22,7 +22,7 @@ async fn token(router: &Router, permissions: Value) -> String {
 }
 
 /// `method path` with `token` and `body` as JSON: its status and its JSON.
-async fn send(
+pub(super) async fn send(
     router: &Router,
     (method, path): (&str, &str),
     token: &str,
@@ -32,19 +32,19 @@ async fn send(
     (status, serde_json::from_str(&answer).unwrap_or_default())
 }
 
-async fn read(router: &Router, path: &str) -> Value {
+pub(super) async fn read(router: &Router, path: &str) -> Value {
     let (status, body) = get_from(router.clone(), path).await;
     assert_eq!(status, StatusCode::OK, "{path}");
     serde_json::from_slice(&body).unwrap()
 }
 
-async fn shown(router: &Router, path: &str) -> String {
+pub(super) async fn shown(router: &Router, path: &str) -> String {
     let (status, body) = get_from(router.clone(), path).await;
     assert_eq!(status, StatusCode::OK, "{path}");
     String::from_utf8(body).unwrap()
 }
 
-async fn stand(router: &Router, path: &str, form: &str) -> (StatusCode, Value) {
+pub(super) async fn stand(router: &Router, path: &str, form: &str) -> (StatusCode, Value) {
     let (status, _, body) = call(router, post(&format!("/_stand/{path}")), form).await;
     (status, serde_json::from_str(&body).unwrap_or_default())
 }

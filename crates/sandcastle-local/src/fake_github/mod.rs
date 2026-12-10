@@ -291,7 +291,7 @@
 //! - issues opened, edited and listed: see `issue_api`; pinned: see `pins`;
 //!   `GET /{owner}/{repo}/issues` is the page that lists them, the pinned
 //!   first
-//! - commit statuses, and a commit's page: see `statuses`
+//! - commit statuses, on a commit's and a PR's pages: see `statuses`
 //! - branches moved (GraphQL `updateRefs`, someone else's push) and the PRs
 //!   a move merges: see `refs`
 //!

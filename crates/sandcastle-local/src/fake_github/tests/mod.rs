@@ -22,6 +22,7 @@ mod kept;
 mod oauth;
 mod pull_events;
 mod pull_files;
+mod pull_page;
 mod pulls;
 mod repositories;
 mod revoke;

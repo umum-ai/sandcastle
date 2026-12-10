@@ -16,7 +16,11 @@
 //!   `failure`, `pending` when there is none or one is pending, else
 //!   `success`
 //! - `GET /{owner}/{repo}/commit/{ref}`, GitHub's web page of a commit: its
-//!   latest statuses, which its PR's page shows too
+//!   latest statuses
+//! - a PR's page shows the latest statuses of its head the same way; a merged
+//!   PR's those of the commit its merge put on the base too (its
+//!   `merge_commit_sha`, when not null), each commit's under a link to its
+//!   page, and once when the merge put the head itself there
 
 use std::{collections::BTreeSet, fmt::Write as _, sync::Arc};
 
@@ -30,13 +34,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    BOT_LOGIN, Repos,
+    BOT_LOGIN, Pull, Repos,
     comments::{Comments, bad_credentials},
     commits::no_commit,
     escape,
     issues::account,
     page::page,
+    pull_files::served_head,
     request::{Params, RepoRef, base, invalid, not_found, paged, paging, parsed, presented},
+    states::Status,
 };
 
 /// The longest description GitHub takes, in characters.
@@ -217,11 +223,11 @@ fn one_page(all: &[CommitStatus], base: &str, params: &Params) -> (Vec<Value>, (
     (listed.map(|s| s.json(base)).collect(), (per_page, page))
 }
 
-/// The latest statuses of the commit `sha` of `repo`, as its pages show
-/// them.
-pub(super) fn html(repos: &Repos, repo: &str, sha: &str) -> String {
+/// The latest statuses of the commit `sha` of `repo`, as the items of a
+/// page's list.
+fn items(repos: &Repos, repo: &str, sha: &str) -> String {
     let latest = repos.latest_statuses(repo, sha);
-    let items = latest.iter().fold(String::new(), |mut out, s| {
+    latest.iter().fold(String::new(), |mut out, s| {
         let details = (s.target_url.as_ref()).map_or_else(String::new, |url| {
             format!(" <a href=\"{}\">Details</a>", escape(url))
         });
@@ -233,8 +239,35 @@ pub(super) fn html(repos: &Repos, repo: &str, sha: &str) -> String {
             escape(s.description.as_deref().unwrap_or_default()),
         );
         out
-    });
+    })
+}
+
+/// The section of a page that lists `items`.
+fn section(items: &str) -> String {
     format!("<h2>Statuses</h2><ul id=\"statuses\">{items}</ul>")
+}
+
+/// The statuses the page of `pull`, now `status`, shows: its head's, and
+/// once merged those of the commit its merge put on the base too, each
+/// under its commit.
+pub(super) fn pull_html(repos: &Repos, pull: &Pull, status: &Status) -> String {
+    let head = served_head(repos, pull).map(|(from, head)| (from, head.sha));
+    if !status.merged {
+        return head.map_or_else(String::new, |(_, sha)| {
+            section(&items(repos, pull.repo, &sha))
+        });
+    }
+    let merge = status.merge_commit.clone().map(|sha| (pull.repo, sha));
+    let mut commits: Vec<_> = head.into_iter().chain(merge).collect();
+    commits.dedup_by(|a, b| a.1 == b.1);
+    let groups = commits.iter().fold(String::new(), |mut out, (from, sha)| {
+        // a fork's head has its page in the fork, its statuses in `pull.repo`
+        let items = items(repos, pull.repo, sha);
+        let commit = format!("commit <a href=\"/{from}/commit/{sha}\">{sha}</a>");
+        let _ = write!(out, "<li>{commit}<ul>{items}</ul></li>");
+        out
+    });
+    section(&groups)
 }
 
 /// `GET /{owner}/{repo}/commit/{ref}`.
@@ -247,7 +280,7 @@ pub(super) async fn commit_page(
     };
     let body = format!(
         "<p><a href=\"/{repo}/tree/{sha}\">Files</a></p>{}",
-        html(&repos, &repo, &sha)
+        section(&items(&repos, &repo, &sha))
     );
     page(StatusCode::OK, &format!("{repo} commit {sha}"), &body)
 }

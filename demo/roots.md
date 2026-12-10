@@ -163,9 +163,11 @@ eval "$SANDCASTLE_ROOTS_NETWORK_HAND_MERGE"   # a squash: one commit on main tha
 The commit that merge put on `main` gets the failing status
 `sandcastle/roots` (`Merged before its roots were applied: network`), and
 `demo/platform` its one drift issue, pinned, which names the PR and the
-root ([root drift](../docs/root-drift.md)). Approve the id the PR's reply
+root ([root drift](../docs/root-drift.md)). The status shows on that commit's
+page and on the PR's (`SANDCASTLE_ROOTS_NETWORK_PAGE`), under the commit's
+SHA there, beside the head's statuses. Approve the id the PR's reply
 asks for now and apply its set as ever (the next start prints both again):
-the status turns to success and the issue's entry to resolved.
+the status turns to success on both pages and the issue's entry to resolved.
 
 ## A root made to drift
 
