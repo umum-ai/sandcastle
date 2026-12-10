@@ -49,6 +49,7 @@ apply or a drift run, for a scenario that holds for each of `Kind::ALL`.
 | on Google Cloud: a launcher killed in a pass; a container killed at a point, or run late whatever Cloud Run reports | `Roots::passing`; `Roots::killed_at`, `Stand::root_container` (`gcp_world/roots.rs`) |
 | on Google Cloud: an answer of `jobs.run` lost, an execution made late | the Cloud Run double's `Pause::Lost`, `Runs::land` (`sandcastle-gcp/src/double/run`) |
 | on Google Cloud: what each `tofu` was given, one held midway | `RootsTofu` (`gcp_world/roots_tofu.rs`): `ran`, `hold` |
+| on Google Cloud: a root's applies that fail, a container whose password file cannot be written | `RootsTofu::fails`, `RootsTofu::lose_the_password_file` |
 | on Google Cloud: a start killed while its `tofu` holds a state's lock; a lock of anyone's on a state; a run that waits for one | `Roots::killed_in`, `Roots::plant`, `Roots::waited` (`gcp_world/roots_locks.rs`) |
 | on Google Cloud: a lock replaced between its read and its delete; a container whose `tofu` does not see the user name its launcher prepared | `Google::replace_after_read` (`sandcastle-gcp/src/double/storage.rs`); `RootsTofu::unprepare` |
 | on Google Cloud: a root with a local state in its repository, or on another kind of backend | the branches `NETWORK_LOCAL`, `NETWORK_S3` (`gcp_world/roots_locks.rs`) |

@@ -49,8 +49,11 @@ fn io(e: impl std::fmt::Display) -> StoreError {
     StoreError::Io(e.to_string())
 }
 
-fn query(text: &str) -> String {
-    byte_serialize(text.as_bytes()).collect()
+/// `text` escaped as one segment of a URL's path, an object's name whole, or
+/// as a query's value: a space is `%20` (a `+` is a plus in a path).
+pub(crate) fn escaped(text: &str) -> String {
+    let form: String = byte_serialize(text.as_bytes()).collect();
+    form.replace('+', "%20")
 }
 
 fn generation(text: &str) -> Result<u64, StoreError> {
@@ -71,10 +74,10 @@ impl GcsStore {
         }
     }
 
-    /// The URL of the object `name`, a path segment of it: a space is no `+`.
+    /// The URL of the object `name`, a path segment of it.
     fn object(&self, name: &str) -> String {
         let (base, bucket) = (&self.base, &self.bucket);
-        let name = query(name).replace('+', "%20");
+        let name = escaped(name);
         format!("{base}/storage/v1/b/{bucket}/o/{name}")
     }
 
@@ -172,7 +175,7 @@ impl Store for GcsStore {
         let (base, bucket) = (&self.base, &self.bucket);
         let url = format!(
             "{base}/upload/storage/v1/b/{bucket}/o?uploadType=media&name={}&ifGenerationMatch={if_generation}",
-            query(key)
+            escaped(key)
         );
         block(async {
             let (status, _, body) = self.send(Method::POST, &url, Some(value.to_vec())).await?;
@@ -197,7 +200,7 @@ impl Store for GcsStore {
         let (base, bucket) = (&self.base, &self.bucket);
         let first = format!(
             "{base}/storage/v1/b/{bucket}/o?prefix={}&fields=items(name),nextPageToken",
-            query(prefix)
+            escaped(prefix)
         );
         block(async {
             let mut names = Vec::new();
@@ -210,7 +213,7 @@ impl Store for GcsStore {
                 let page: Listed = serde_json::from_slice(&body).map_err(io)?;
                 names.extend(page.items.into_iter().map(|o| o.name));
                 match page.next_page_token {
-                    Some(token) => url = format!("{first}&pageToken={}", query(&token)),
+                    Some(token) => url = format!("{first}&pageToken={}", escaped(&token)),
                     None => return Ok(names),
                 }
             }

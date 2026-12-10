@@ -83,6 +83,8 @@ pub struct RootsTofu {
     /// Counts the lock files and plans made: no two have the same bytes.
     made: Mutex<u64>,
     held: Mutex<Option<Hold>>,
+    /// Whether its containers have no password file.
+    no_passwd: Mutex<bool>,
     /// The roots whose applies fail.
     fails: Mutex<Vec<String>>,
 }
@@ -148,7 +150,9 @@ impl RootsTofu {
     /// `dir` for the launcher to prepare.
     pub fn container(self: &Arc<Self>, dir: &Path) -> (Container, Passwd) {
         let (path, uid) = (dir.join("passwd"), 0);
-        std::fs::write(&path, PASSWD).unwrap();
+        if !*self.no_passwd.lock().unwrap() {
+            std::fs::write(&path, PASSWD).unwrap();
+        }
         let passwd = if *self.unprepared.lock().unwrap() {
             let image = dir.join("passwd-of-the-image");
             std::fs::write(&image, PASSWD).unwrap();
@@ -178,6 +182,7 @@ impl RootsTofu {
             unprepared: Mutex::default(),
             made: Mutex::default(),
             held: Mutex::default(),
+            no_passwd: Mutex::default(),
             fails: Mutex::default(),
         }
     }
@@ -185,6 +190,11 @@ impl RootsTofu {
     /// The applies of `root` fail from now on, or no root's.
     pub fn fails(&self, root: Option<&str>) {
         *self.fails.lock().unwrap() = root.map(str::to_owned).into_iter().collect();
+    }
+
+    /// From now on no container's password file can be written.
+    pub fn lose_the_password_file(&self) {
+        *self.no_passwd.lock().unwrap() = true;
     }
 
     /// Every command run in a root's directory so far, in order.

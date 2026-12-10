@@ -41,6 +41,7 @@ mod gcp_removal;
 mod gcp_removal_late_asset;
 mod gcp_roots_drift;
 mod gcp_roots_failed;
+mod gcp_roots_failed_runs;
 mod gcp_roots_flow;
 mod gcp_roots_foreign_lock;
 mod gcp_roots_hand_merge;

@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::gcp_world::{
     APPROVER, CONFIG, Stand, exchange,
     read_state::{
-        FOUNDATION, IN_STATE, IN_STORE, NETWORK, READ_STATE, UNLISTED, object, problematic,
+        FOUNDATION, IN_STATE, IN_STORE, NETWORK, READ_STATE, SPACED, UNLISTED, object, problematic,
     },
     rest,
     walk::pass,
@@ -37,6 +37,7 @@ async fn approval(router: &axum::Router, token: &str, id: &str) -> (u16, String)
 async fn read_state_problems_gcp() {
     let stand = Stand::new(CONFIG).await;
     stand.share(FOUNDATION, "hello");
+    stand.share(SPACED, "hello");
     let serve = stand.serve(Faults::default());
     let path = "/_stand/repos/demo/control/default-branch";
     stand.on_fake(path, &format!("branch={READ_STATE}")).await;

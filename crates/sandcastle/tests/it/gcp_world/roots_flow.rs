@@ -100,7 +100,12 @@ impl Roots {
 
     /// The approver's comment `line` on PR `n`.
     pub async fn comment(&self, n: u64, line: &str) {
-        let user = json!({"login": "demo-approver", "id": 3, "type": "User"});
+        self.comment_by(("demo-approver", 3), n, line).await;
+    }
+
+    /// The comment `line` on PR `n` of the account of that login and id.
+    pub async fn comment_by(&self, (login, id): (&str, u64), n: u64, line: &str) {
+        let user = json!({"login": login, "id": id, "type": "User"});
         let body = json!({
             "action": "created",
             "issue": {"number": n, "title": "a PR", "state": "open", "user": user,

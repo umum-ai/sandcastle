@@ -11,6 +11,9 @@ pub const SHARED: &str = "shared-states";
 /// Two listed states of [`SHARED`].
 pub const FOUNDATION: &str = "gs://shared-states/foundation";
 pub const NETWORK: &str = "gs://shared-states/network";
+/// Listed, its prefix holding what a URL escapes: a space, which the path of
+/// an object's name takes as `%20` alone, and a plus, which is a plus there.
+pub const SPACED: &str = "gs://shared-states/team one/net+work";
 /// Listed, and in buckets the instance writes: the stagings' state's, the
 /// Store's.
 pub const IN_STATE: &str = "gs://state/foundation";
@@ -19,7 +22,7 @@ pub const IN_STORE: &str = "gs://store/foundation";
 pub const UNLISTED: &str = "gs://elsewhere/foundation";
 
 /// What the stand's settings list.
-pub const LISTED: [&str; 4] = [FOUNDATION, NETWORK, IN_STATE, IN_STORE];
+pub const LISTED: [&str; 5] = [FOUNDATION, NETWORK, SPACED, IN_STATE, IN_STORE];
 
 /// A value of the fixtures that nothing Sandcastle writes may hold.
 pub const DISTINCT: &str = "gcp-fixture-4d1e-never-written";
@@ -34,9 +37,9 @@ pub fn reading(sources: &[&str]) -> String {
     CONFIG.replace("limits:", &format!("read_state: [{list}]\nlimits:"))
 }
 
-/// [`CONFIG`] reading a source of each problem and one with none.
+/// [`CONFIG`] reading a source of each problem and two with none.
 pub fn problematic() -> String {
-    reading(&[UNLISTED, IN_STATE, IN_STORE, NETWORK, FOUNDATION])
+    reading(&[UNLISTED, IN_STATE, IN_STORE, NETWORK, FOUNDATION, SPACED])
 }
 
 /// The object of the `gcs` backend's state of `source`.

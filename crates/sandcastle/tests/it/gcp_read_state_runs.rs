@@ -15,8 +15,8 @@ use sandcastle_gcp::{credentials::Credentials, read_state::PERMISSIONS_DEADLINE}
 use serde_json::{Value, json};
 
 use crate::gcp_world::{
-    AGENT, APPROVER, Stand, TOKEN, exchange,
-    read_state::{DISTINCT, FOUNDATION, NETWORK, SHARED, object, reading},
+    AGENT, APPROVER, Serve, Stand, TOKEN, exchange,
+    read_state::{DISTINCT, FOUNDATION, NETWORK, SHARED, SPACED, object, reading},
     rest,
     tofu::DEPLOYER,
     walk::{create, destroyed, last_execution, pass, ready, restarted},
@@ -184,6 +184,37 @@ async fn import(stand: &Stand, command: &str) -> anyhow::Result<String> {
     .await
 }
 
+/// A container of [`NAME`]'s outside the state, so that its update needs the
+/// import whose command it answers.
+async fn stray(stand: &Stand, serve: &Serve) -> String {
+    let labels = [("sandcastle", NAME), ("sandcastle-instance", "sc")];
+    let now = sandcastle_core::clock::Clock::now(&*stand.clock);
+    stand.google.services.service(STRAY, &labels, DEPLOYER, now);
+    let attention = create(stand, serve, NAME, json!({"hello": "feature"})).await;
+    assert_eq!(attention.status, Status::NeedsAttention, "{attention:?}");
+    let [outside] = attention.attention.unwrap().resources.try_into().unwrap();
+    outside.import
+}
+
+/// The state of a prefix holding a space is read by a run and by `sandcastle
+/// import` as any other (its judgement: `read_state_problems_gcp`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_state_prefix_with_a_space() {
+    let stand = Stand::new(&reading(&[SPACED, FOUNDATION])).await;
+    stand.share(SPACED, "spaced");
+    stand.share(FOUNDATION, "found");
+    let serve = stand.serve(Faults::default());
+    ready(&stand, &serve, NAME, json!({})).await;
+    outputs_of(&stand, &given(&stand, "apply"), &[SPACED, FOUNDATION]);
+    assert_eq!(
+        given(&stand, "apply")[0]["outputs"]["greeting"]["value"],
+        "spaced"
+    );
+
+    import(&stand, &stray(&stand, &serve).await).await.unwrap();
+    outputs_of(&stand, &given(&stand, "import"), &[SPACED, FOUNDATION]);
+}
+
 /// Criterion 9: the converge identity's own write on the listed bucket, or
 /// no answer to its question, fails the step `iac` naming the source, as a
 /// state that cannot be read does; another identity's write does not;
@@ -200,20 +231,14 @@ async fn read_state_run_failure_gcp() {
         .grant_bucket(SHARED, TOKEN, &["storage.objects.create"]);
     ready(&stand, &serve, NAME, json!({})).await;
 
-    // a container outside the state: the update needs its import
-    let labels = [("sandcastle", NAME), ("sandcastle-instance", "sc")];
-    let now = sandcastle_core::clock::Clock::now(&*stand.clock);
-    stand.google.services.service(STRAY, &labels, DEPLOYER, now);
-    let attention = create(&stand, &serve, NAME, json!({"hello": "feature"})).await;
-    assert_eq!(attention.status, Status::NeedsAttention, "{attention:?}");
-    let [outside] = attention.attention.unwrap().resources.try_into().unwrap();
+    let command = stray(&stand, &serve).await;
     stand.google.grant_bucket(
         SHARED,
         DEPLOYER,
         &["storage.objects.create", "storage.objects.delete"],
     );
     stand.share(FOUNDATION, "found-2");
-    let output = import(&stand, &outside.import).await.unwrap();
+    let output = import(&stand, &command).await.unwrap();
     assert!(output.contains("Import successful!"), "{output}");
     outputs_of(&stand, &given(&stand, "import"), &[FOUNDATION]);
 
@@ -233,7 +258,7 @@ async fn read_state_run_failure_gcp() {
     let (bucket, name) = object(FOUNDATION);
     stand.google.remove(&bucket, &name);
     let imports = ran(&stand, "import");
-    let refused = import(&stand, &outside.import).await.unwrap_err();
+    let refused = import(&stand, &command).await.unwrap_err();
     let refused = format!("{refused:#}");
     assert!(
         refused.contains(&format!(

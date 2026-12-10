@@ -8,15 +8,12 @@
 
 use std::sync::Arc;
 
-use crate::common::{
-    root_plans::FakePlans,
-    roots_world::{PLATFORM, RootsWorld},
-};
+use crate::common::{root_plans::FakePlans, roots_world::RootsWorld};
 
 use super::*;
 
 use applying::{applied, apply_start, rest_apply, run_apply, shows};
-use holding::{ALL, close, hold, holder, last_plan, passes, plan_next, plan_pr, pr};
+use holding::{ALL, close, holder, last_plan, passes, plan_next, plan_pr, pr};
 use planning::{APPROVER, approve, published};
 use unlock::{comment_unlock, rest_unlock};
 

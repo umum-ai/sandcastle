@@ -3,6 +3,8 @@
 //! alone, without the tick: the tool's error, and a saved plan gone stale
 //! because the root was changed outside Sandcastle.
 
+use sandcastle_core::roots::ROOT_LOCKS;
+
 use crate::gcp_world::{
     roots::{NETWORK_DNS_APP, PLATFORM, Roots, code},
     roots_backend::Backend,
@@ -67,6 +69,29 @@ async fn gcp_roots_failed_by_the_tool_is_unlocked_with_the_cli_and_merged() {
     assert!(out.contains("replanned: true"), "{out}");
     roots.settled().await;
     to_the_merge(&roots, n).await;
+}
+
+/// `demo-outsider` may write to the repository and is no approver.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gcp_roots_failed_root_stays_held_for_an_outsiders_comment() {
+    let cause = "Error creating Network: 403";
+    let (roots, n) = failed(cause, |r| r.tofu().fails(Some("network"))).await;
+    let names = roots.stand.google.names("store").into_iter();
+    let holds: Vec<String> = names.filter(|k| k.starts_with(ROOT_LOCKS)).collect();
+    let before = roots.stored(&holds[0]);
+    let unlock = format!("sandcastle unlock-root {PLATFORM} network");
+    roots.comment_by(("demo-outsider", 2), n, &unlock).await;
+    roots.settled().await;
+    let comments = format!("/repos/{PLATFORM}/issues/{n}/comments");
+    let comments = roots.read(&comments).await;
+    let answer = comments.as_array().unwrap().last().unwrap()["body"].to_string();
+    assert!(answer.contains("(`not_approver`)"), "{answer}");
+    assert_eq!(roots.stored(&holds[0]), before);
+    assert_eq!(
+        before["roots"]["network"]["hold"]["pr"],
+        format!("{PLATFORM}#{n}")
+    );
+    assert_eq!(roots.executions("root-run").len(), 1, "planned again");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

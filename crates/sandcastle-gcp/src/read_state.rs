@@ -21,9 +21,8 @@ use sandcastle_core::{
     providers::{Result, SharedStates},
 };
 use serde::Deserialize;
-use url::form_urlencoded::byte_serialize;
 
-use crate::credentials::Credentials;
+use crate::{credentials::Credentials, storage::escaped};
 
 /// The permissions a read asks for on a listed bucket: holding any is
 /// holding a write there.
@@ -72,10 +71,6 @@ struct Tested {
 fn parts(source: &str) -> Option<(&str, String)> {
     let (bucket, prefix) = source.strip_prefix("gs://")?.split_once('/')?;
     Some((bucket, format!("{prefix}/{STATE_OBJECT}")))
-}
-
-fn escaped(text: &str) -> String {
-    byte_serialize(text.as_bytes()).collect()
 }
 
 impl GcsStates {
