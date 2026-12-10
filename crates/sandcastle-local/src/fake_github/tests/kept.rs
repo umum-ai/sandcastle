@@ -19,7 +19,7 @@ fn fake(dir: &std::path::Path) -> Router {
     kept(demo().with_state_dir(dir).unwrap())
 }
 
-fn kept(repos: Repos) -> Router {
+pub(super) fn kept(repos: Repos) -> Router {
     let installed = Some(installation("http://127.0.0.1:9/github/webhook"));
     router_with_app(repos, None, installed, Arc::new(ManualClock::new(START)))
 }

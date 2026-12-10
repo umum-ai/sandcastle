@@ -28,7 +28,7 @@ use super::states::{close, reopen};
 use super::tampered::tampered_release;
 use super::tokens::{Tokens, guard, tokens_page};
 use super::writes::{reads, switch_reads, switch_writes, writes};
-use super::{hooks, issue_api, issues, pins, repos::Repos, revoke, statuses};
+use super::{hooks, issue_api, issues, pins, repos::Repos, revoke, slow, statuses};
 
 /// Every route of the fake: the repositories', the user authorization's,
 /// the comments' and the App's, behind the guard of installation tokens.
@@ -195,6 +195,8 @@ fn repositories(repos: Arc<Repos>, comments: &Arc<Comments>) -> Router {
             get(download),
         )
         .route("/tampered-releases/{tag}/{file}", get(tampered_release))
+        .route("/roots-wait", get(slow::wait))
+        .route("/_stand/roots-slow", post(slow::arm))
         .route("/silent-releases/{*rest}", get(std::future::pending::<()>))
         .with_state(repos)
 }

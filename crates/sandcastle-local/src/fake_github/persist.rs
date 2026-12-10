@@ -4,7 +4,7 @@
 //! pinned, the states of issues and PRs, the commit statuses, the commits
 //! pushed, made by a merge and created, the trees and test merges shown and
 //! their holds, the branches moved and the moves armed, the moved default
-//! branches, the user and installation tokens with their requests and
+//! branches, the roots example's slow apply, the user and installation tokens with their requests and
 //! revocations, the armed revocation, the switches, the App's delivery log)
 //! is one record, [`KEY`], of a [`Store`]: a directory's
 //! ([`crate::store::FsStore`]), or a bucket's on the Google Cloud stand.
@@ -48,6 +48,7 @@ use super::{
     opened::Opened,
     refs::Refs,
     repos::Branch,
+    slow::Slow,
     states::{Created, Status},
     statuses::CommitStatus,
     tokens::{Record, Tokens},
@@ -123,6 +124,7 @@ struct Snapshot {
     forwarded: BTreeMap<(String, String), String>,
     git: Git,
     refs: Refs,
+    slow: Slow,
     /// Repository → number → status.
     states: BTreeMap<String, BTreeMap<u64, Status>>,
     /// The PRs created, in the order created.
@@ -206,6 +208,7 @@ impl Persist {
             forwarded: self.repos.forwarded.lock().unwrap().clone(),
             git: self.repos.git.lock().unwrap().clone(),
             refs: self.repos.refs.lock().unwrap().clone(),
+            slow: self.repos.slow.lock().unwrap().clone(),
             states,
             pulls: self.repos.states.created(),
             issues: self.repos.states.2.lock().unwrap().clone(),
@@ -230,6 +233,7 @@ impl Persist {
         *self.repos.forwarded.lock().unwrap() = s.forwarded;
         *self.repos.git.lock().unwrap() = s.git;
         *self.repos.refs.lock().unwrap() = s.refs;
+        *self.repos.slow.lock().unwrap() = s.slow;
         let states = (s.states.into_iter())
             .flat_map(|(repo, all)| all.into_iter().map(move |(n, s)| ((repo.clone(), n), s)));
         *self.repos.states.0.lock().unwrap() = states.collect();

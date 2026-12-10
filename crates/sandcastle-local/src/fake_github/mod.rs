@@ -371,6 +371,7 @@ mod repos;
 mod request;
 mod revoke;
 mod routes;
+mod slow;
 mod stand;
 mod states;
 mod statuses;

@@ -28,6 +28,7 @@ mod pulls;
 mod repositories;
 mod revoke;
 mod scopes;
+mod slow;
 mod stand;
 mod states;
 
