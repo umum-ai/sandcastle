@@ -92,13 +92,13 @@ fn late(store: &dyn Store, pr: &RootPr, locks: &RootLocks) -> Result<Vec<Unmerge
         };
         let applied = (apply.roots.iter())
             .find(|r| r.root == *root && r.state == ApplyState::Applied)
-            .filter(|_| pr.approval.as_ref() != Some(&apply.approval));
+            .filter(|_| pr.approval.as_ref() != Some(&apply.admission.approval));
         if let Some(applied) = applied {
             found.push(Unmerged {
                 root: root.clone(),
                 set: hold.set.clone(),
                 merge: set.merge,
-                by: apply.by,
+                by: apply.admission.by,
                 link: applied.link.clone(),
             });
         }

@@ -1,5 +1,5 @@
 //! The outputs of the drift plans ([`super::drift_plan`]), each under
-//! `drift-plans/<run>/<root>`: written by the run, read by the link the
+//! `roots/run/drift-plans/<run>/<root>`: written by the run, read by the link the
 //! drift issue shows, kept while something links it and [`KEPT`] more.
 
 use std::{collections::BTreeSet, time::Duration};
@@ -13,12 +13,10 @@ use crate::{
 
 use super::{
     apply::refused,
-    drift::{DriftState, ROOT_DRIFT, drift_read, update},
+    drift::{DriftState, drift_read, update},
     drift_plan::{DriftRepo, DriftRun, drift_run_read},
+    keys::{DRIFT_PLANS, ROOT_DRIFT},
 };
-
-/// The outputs of the drift plans, `<run>/<root>`.
-pub const DRIFT_PLANS: &str = "drift-plans/";
 
 /// How long an output outlives its last link in the drift issue: whoever
 /// read that link has the time to follow it.
@@ -63,11 +61,10 @@ pub(super) fn output_put(store: &dyn Store, output: &DriftOutput) -> Result<(), 
 
 /// The keys of the outputs `body`, a drift issue's, links.
 pub(super) fn links(body: &str) -> Vec<String> {
-    // as a body holds them: `(<the instance's URL>/v1/<key>)`
-    (body.split("/v1/").skip(1))
-        .filter(|rest| rest.starts_with(DRIFT_PLANS))
+    // as a body holds them: `(<the instance's URL>/v1/drift-plans/<run>/<root>)`
+    (body.split("/v1/drift-plans/").skip(1))
         .filter_map(|rest| rest.split_once(')'))
-        .map(|(key, _)| key.to_owned())
+        .map(|(output, _)| format!("{DRIFT_PLANS}{output}"))
         .collect()
 }
 

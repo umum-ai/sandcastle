@@ -9,7 +9,7 @@ root runs yet, none of it is made.
 
 ## The record
 
-Both reporters write one record per repository, `root-drift/<owner>.<repo>`
+Both reporters write one record per repository, `roots/drift/<owner>.<repo>`
 (`roots/drift.rs`), each by a write conditional on the generation read and taken
 again after another's, so reports that overlap keep every entry. What GitHub
 shows is rendered from that record alone.
@@ -102,7 +102,7 @@ not plan read failed until the next run.
 
 ## The output of a drift plan
 
-Each output (`roots/drift_output.rs`) is kept under `drift-plans/<run>/<root>` while a
+Each output (`roots/drift_output.rs`) is kept under `roots/run/drift-plans/<run>/<root>` while a
 repository's drift, or a body its issue may show, links it, and 7 days more, counted
 on the clock from when GitHub answered the edit that removed its last link, whatever
 its run's age (`unlinked` on the record): a link someone read in the issue still

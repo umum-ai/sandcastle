@@ -23,9 +23,8 @@ use crate::{
 use super::{
     ROOT_PRS,
     apply::apply_read,
-    drift::ROOT_DRIFT,
     drift_plan::drift_run_read,
-    lock::ROOT_LOCKS,
+    keys::{ROOT_DRIFT, ROOT_LOCKS},
     run::{run_read, saved_set},
 };
 

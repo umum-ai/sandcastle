@@ -13,10 +13,11 @@ use crate::{
 
 use super::{
     apply::{
-        ApplyRecord, ApplyState, PlanSetApplied, RootApply, apply_put, apply_read, lost, refused,
+        Admission, ApplyRecord, ApplyState, PlanSetApplied, admission_put, apply_read, lost,
+        refused,
     },
     lock::{Hold, RootLocks, locks_put, locks_read},
-    run::{run_read, saved_set},
+    run::run_read,
 };
 
 impl Ops {
@@ -26,7 +27,7 @@ impl Ops {
     pub(super) async fn admit(
         &self,
         basis: &Basis,
-        admission: ApplyRecord,
+        admission: Admission,
         shown: &str,
     ) -> Result<PlanSetApplied, OpError> {
         let (id, request, actor) = (&admission.set, &admission.request, &admission.by);
@@ -39,7 +40,7 @@ impl Ops {
             return lost(&*self.store, id, request, actor, shown);
         }
         fault!(self.faults, "after-root-hold");
-        if !apply_put(&*self.store, &admission, 0)? {
+        if !admission_put(&*self.store, &admission, 0)? {
             return lost(&*self.store, id, request, actor, shown);
         }
         fault!(self.faults, "after-apply-admission");
@@ -58,7 +59,7 @@ impl Ops {
 pub(super) fn hold(
     store: &dyn Store,
     basis: &Basis,
-    admission: &ApplyRecord,
+    admission: &Admission,
 ) -> Result<bool, OpError> {
     let run = run_read(store, &admission.set)?.map(|(_, r)| r);
     let planned_at = |root: &str| {
@@ -68,7 +69,7 @@ pub(super) fn hold(
     };
     loop {
         let (generation, mut locks) = locks_read(store, &basis.repo)?;
-        let roots = admission.roots.iter().map(|r| r.root.as_str());
+        let roots = admission.roots.iter().map(String::as_str);
         if roots
             .clone()
             .all(|r| locks.hold(r).is_some_and(|h| h.set == admission.set))
@@ -105,6 +106,8 @@ pub(super) fn hold(
             lock.hold = Some(Hold {
                 pr: admission.basis.clone(),
                 set: admission.set.clone(),
+                approval: admission.approval.clone(),
+                roots: admission.roots.clone(),
                 request: admission.request.clone(),
                 by: admission.by.clone(),
                 at: admission.at.clone(),
@@ -131,7 +134,7 @@ pub(super) fn admission_of(
     if let Some(found) = apply_read(store, set)? {
         return Ok(Some(found));
     }
-    let (Some((_, run)), Some(saved)) = (run_read(store, set)?, saved_set(store, set)?) else {
+    let Some((_, run)) = run_read(store, set)? else {
         return Ok(None);
     };
     let repo = run
@@ -143,28 +146,21 @@ pub(super) fn admission_of(
     else {
         return Ok(None);
     };
-    let admission = ApplyRecord {
+    // from the hold alone, which the service wrote
+    let admission = Admission {
         set: set.into(),
-        basis: run.basis.clone(),
-        approval: saved.approval.clone(),
+        basis: hold.pr.clone(),
+        approval: hold.approval.clone(),
+        roots: hold.roots.clone(),
         by: hold.by.clone(),
         at: hold.at.clone(),
         request: hold.request.clone(),
         launcher: None,
         key: None,
         started: None,
-        execution: None,
-        roots: (saved.roots.iter())
-            .map(|r| RootApply {
-                root: r.root.clone(),
-                state: ApplyState::Pending,
-                excerpt: String::new(),
-                link: String::new(),
-            })
-            .collect(),
-        ended: false,
+        withdrawn: false,
     };
-    apply_put(store, &admission, 0)?;
+    admission_put(store, &admission, 0)?;
     apply_read(store, set)
 }
 

@@ -1,0 +1,56 @@
+# Root tests
+
+The acceptance tests of long-lived roots, for whoever adds one: which helper
+builds which world, which double to script for which fault, where the
+scenarios of each subject are. Paths are under
+`crates/sandcastle-server/tests/it` unless given whole. Run some with `mise
+run test:acceptance -- <part of a name>`.
+
+## The worlds
+
+| World | What it is | Take it for |
+|---|---|---|
+| `RootsWorld::new(&[branches], false)` (`common/roots_world.rs`) | `serve`'s router and core on the in-memory Store and the test's clock, acting as the App on the fake GitHub served in the process; the roots `network`, `app` (following it) and `dns` of `demo/hello` (`PLATFORM`), `edge` of a second installation; a pass runs when the test calls `w.pass()` | a scenario step by step: nearly all |
+| `Flow::new(&[branches])`, `Flow::drifting` (`roots/flow_world.rs`) | a `RootsWorld` whose `serve` runs its own background loop; the test lets seconds of the clock go by (`seconds`, `follow`) and never calls a pass | that a step needs no command and no tick |
+| `harness_on(config)` (`roots.rs`) | the core on the GitHub double, no fake GitHub | selection, ids and the reply of a push |
+| `crates/sandcastle/tests/it/stack_lib/stand_walks_the_roots_example.rs` | the printed commands of the stand, on shims | what the stand prints |
+
+## From a branch to a merge
+
+Each step is a helper; a later one takes the steps before it.
+
+| To get | Call |
+|---|---|
+| a branch changing `network` and `dns`, or `network` and `app`, or `network` alone | `planning::NET_DNS`, `planning::NET_APP`, `holding::NET` |
+| a PR opened; approved and its root run started | `w.open`; `planning::approved` |
+| its root run run; its reply after a pass | `planning::run`; `planning::published` |
+| all that, and the id its reply offers | `applying::planned`; for a PR besides others `holding::plan_pr` |
+| a set admitted, run and published | `applying::applied`; by parts `apply_by_comment` or `rest_apply`, `apply_start`, `run_apply` |
+| a hold taken; who holds; unlocked | `holding::hold`; `holding::holder`; `unlock::rest_unlock`, `unlock::comment_unlock` |
+| both sets applied, the base about to advance; merged | `merge_advance::applied_both`; `merge_advance::merged` |
+| a PR merged by hand; its status; the drift issue | `drift::merge_by_hand`; `drift::status`; `drift::issue` |
+| a drift plan run | `drift_plan::ran`, `drift_plan::plan_now` |
+| the roots' status over REST | `status::status`, `status::states` |
+
+## The doubles, by fault
+
+| Fault | Double |
+|---|---|
+| a plan, an apply or a drift plan that fails, a root that drifted, a tool held midway | `FakePlans` (`common/root_plans.rs`): `fails`, `apply_fails`, `drifted`, `hold`; what it was given: `planned`, `applies` |
+| an execution or a process killed, a launch whose answer is lost | `FakeExecutor` (`common/executor.rs`): `kill`, `lose`; what was started: its `roots`, `applies`, `drifts` |
+| an execution or a command stopped at a named point | `w.h.faults.arm(point)`, `.hold(point)`: the points are listed in `sandcastle-core/src/faults.rs` |
+| a write of the Store held, so that another comes first | `w.h.store.hold(\|key, value\| …)`; the keys: `sandcastle_core::roots::keys` |
+| GitHub down, slow, or an answer lost | `w.down(path)`, `w.gate.arm`, `w.gate.answer` then `w.land` |
+| a mergeability GitHub has not computed, a base moved between a read and a write | `w.hold(n, "pending")`; `merge_advance::arm_move`, `w.forward`, `w.push` |
+
+## Where the scenarios are
+
+In `roots/`, by subject: selection and pushes `pushes`, `stale`, `moves`,
+`config`, `fake`; approvals `approvals`, `refusals`; the merge commit
+`merges`; plans `plan`, `dependents`, `void_sets`, and a dead plan run
+`recovery`; applies `apply`, `apply_once`, `apply_void`, `apply_faults`, and
+what counts as applied `admission`; holds `lock`, `unlock`; the base
+`merge_advance`, `moved_base`, `overlaps`; drift `drift`, `drift_lost`,
+`drift_plan`; the flow with no command `flow`, `flow_*`; tokens `tokens`;
+status `status`. The CLI's are `crates/sandcastle/tests/it/cli/roots*.rs`,
+the stand's `crates/sandcastle/tests/it/stack_lib/stand_*roots*.rs`.

@@ -349,6 +349,10 @@ Scheduler tick ───┘     │ authorize · resolve · record · start · r
   it (name, seq). A failed or abandoned claim does not block the key.
 - `bundles/<incarnation>/<digest>` — what re-apply and destroy need (§9.4),
   per staging incarnation (a name from its create to its destroy).
+- `roots/…` — everything of the long-lived roots (§14), apart from every
+  staging's: under `roots/run/` what their runs write (leases, outcomes, plan
+  sets, saved plans, lock files, outputs), beside it what the service alone
+  writes (approvals, admissions, holds, unlocks, drift).
 - `trust/<component-digest>`, `config/current` — in a separate, app-only area.
 
 ### 7.3 Converge

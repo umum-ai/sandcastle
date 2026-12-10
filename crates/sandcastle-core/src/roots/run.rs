@@ -1,6 +1,6 @@
 //! The records of root runs and their plan sets.
 //!
-//! Each plan set has its own root run: `root-runs/<set id>`, written only
+//! Each plan set has its own root run: `roots/run/runs/<set id>`, written only
 //! when absent by the pass that claims it ([`super::start`]), so a second
 //! pass, concurrent or later, claims none and starts none, and two sets
 //! ready at once each get theirs. The record holds what the run plans (the
@@ -19,15 +19,11 @@ use crate::{
     store::{Store, StoreError},
 };
 
-use super::{RootPr, apply::ApplyView};
-
-pub const ROOT_RUNS: &str = "root-runs/";
-pub const PLAN_SETS: &str = "plan-sets/";
-/// The saved plan files: `plans/<plan-set id>/<attempt>/<root>`.
-pub const PLANS: &str = "plans/";
-/// The dependency lock files `init` wrote with them: `locks/<plan-set
-/// id>/<attempt>/<root>`, absent when it wrote none.
-pub const LOCKS: &str = "locks/";
+use super::{
+    RootPr,
+    apply::ApplyView,
+    keys::{LOCKS, PLAN_SETS, PLANS, ROOT_RUNS},
+};
 
 /// How many starts a root run gets before its roots read failed.
 pub const STARTS: u64 = 3;

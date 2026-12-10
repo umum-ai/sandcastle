@@ -1,8 +1,9 @@
 //! An apply run: the execution that applies one plan set's saved plans
 //! (PRD §14), never a new plan.
 //!
-//! It takes its lease in the set's apply record ([`super::apply`]) only
-//! when the record names its launch key and no execution holds it yet. It
+//! It takes its lease in its own record ([`super::apply::Outcomes`]) only
+//! when the set's admission names its launch key and no execution took it
+//! under that key yet. It
 //! finds exactly the binary the plans were made with
 //! ([`crate::binaries::Binaries::exact`]), checks the merge commit out with
 //! the token it was given alone, and applies the set's roots in
@@ -28,7 +29,7 @@ use crate::{
 
 use super::{
     ApplyState, RootRun,
-    apply::{ApplyRecord, apply_put, apply_read},
+    apply::{Outcomes, RootApply, apply_read, outcomes_put, outcomes_read},
     lock_key, plan_key,
     run::{RunRecord, run_read, saved_set},
 };
@@ -42,19 +43,27 @@ impl RootRun {
     /// When the Store fails, or the set's records are missing.
     pub async fn apply(&self, set: &str) -> Result<bool, StoreError> {
         let missing = |what: &str| StoreError::Io(format!("no {what} of the plan set {set}"));
-        // the lease, taken again after a write that came first (the pass
-        // recording this start) while it is still this start's to take
+        let (_, apply) = apply_read(&*self.store, set)?.ok_or_else(|| missing("apply"))?;
+        let (admission, start) = (apply.admission, Some(self.launch.as_str()));
+        if admission.key.as_deref() != start || admission.withdrawn {
+            return Ok(false);
+        }
+        // the lease, taken once: never over this start's own record, which
+        // another execution of it or a pass that ended it wrote
         loop {
-            let (generation, mut apply) =
-                apply_read(&*self.store, set)?.ok_or_else(|| missing("apply"))?;
-            if apply.key.as_deref() != Some(self.launch.as_str())
-                || apply.execution.is_some()
-                || apply.ended
-            {
+            let (generation, found) = outcomes_read(&*self.store, set)?;
+            if found.is_some_and(|o| o.key == self.launch) {
                 return Ok(false);
             }
-            apply.execution = Some(self.execution.clone());
-            if apply_put(&*self.store, &apply, generation)? {
+            let lease = Outcomes {
+                key: self.launch.clone(),
+                execution: Some(self.execution.clone()),
+                roots: (admission.roots.iter())
+                    .map(|r| RootApply::new(r, ApplyState::Pending))
+                    .collect(),
+                ended: false,
+            };
+            if outcomes_put(&*self.store, set, &lease, generation)? {
                 break;
             }
         }
@@ -62,7 +71,8 @@ impl RootRun {
         let saved = saved_set(&*self.store, set)?.ok_or_else(|| missing("saved plans"))?;
         let dir = self.work.join(format!("roots-apply-{set}"));
         let ready = self.applying(&run, saved.binary.as_ref(), &dir).await;
-        for (i, root) in run.plan.iter().enumerate() {
+        let admitted = (run.plan.iter()).filter(|r| admission.roots.contains(&r.name));
+        for (i, root) in admitted.enumerate() {
             if i > 0 {
                 fault!(self.faults, "between-root-applies");
             }
@@ -89,7 +99,7 @@ impl RootRun {
                 Ok(output) => (ApplyState::Applied, output),
                 Err(output) => (ApplyState::Failed, output),
             };
-            let name = format!("roots-apply-{set}");
+            let name = format!("{}apply-{set}", logs::ROOTS);
             let mut link = logs::keep(&*self.store, &name, i as u64 + 1, &output)?;
             logs::under(&self.settings.public_url, &mut link);
             let shown = (logs::excerpt(&output), link);
@@ -158,7 +168,7 @@ impl RootRun {
     }
 
     /// Writes `root`'s `state` (and its output's excerpt and link) on the
-    /// apply's record while this execution holds it: `false` when it does
+    /// run's record while this execution holds it: `false` when it does
     /// not (a pass ended the run).
     fn mark(
         &self,
@@ -182,21 +192,17 @@ impl RootRun {
         self.update(set, |apply| apply.ended = true)
     }
 
-    /// Writes `change` on the apply's record while this execution holds it,
-    /// again when the pass recording the execution's start wrote first.
-    fn update(&self, set: &str, change: impl Fn(&mut ApplyRecord)) -> Result<bool, StoreError> {
-        loop {
-            let Some((generation, mut apply)) = apply_read(&*self.store, set)? else {
-                return Ok(false);
-            };
-            if apply.ended || apply.execution.as_deref() != Some(self.execution.as_str()) {
-                return Ok(false);
-            }
-            change(&mut apply);
-            if apply_put(&*self.store, &apply, generation)? {
-                return Ok(true);
-            }
+    /// Writes `change` on the run's record while this execution holds it.
+    fn update(&self, set: &str, change: impl Fn(&mut Outcomes)) -> Result<bool, StoreError> {
+        let (generation, Some(mut run)) = outcomes_read(&*self.store, set)? else {
+            return Ok(false);
+        };
+        if run.ended || run.key != self.launch || run.execution.as_ref() != Some(&self.execution) {
+            return Ok(false);
         }
+        change(&mut run);
+        // lost to a pass that ended it, the one other writer
+        outcomes_put(&*self.store, set, &run, generation)
     }
 }
 

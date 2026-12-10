@@ -3,7 +3,7 @@
 //! found of each root.
 //!
 //! Both reporters write the one record of the repository,
-//! `root-drift/<owner>.<repo>`, each write conditional on the generation
+//! `roots/drift/<owner>.<repo>`, each write conditional on the generation
 //! read, so overlapping reports keep every entry; one publisher
 //! ([`super::drift_issue`]) renders the repository's drift issue and the
 //! commits' statuses from it. Nothing is recorded on Google Cloud, where no
@@ -24,9 +24,7 @@ use crate::{
     store::{Store, StoreError},
 };
 
-use super::{ApplyState, RootPr, drift_output::links, read};
-
-pub const ROOT_DRIFT: &str = "root-drift/";
+use super::{ApplyState, RootPr, drift_output::links, keys::ROOT_DRIFT, read};
 
 /// What Sandcastle reports of one repository's roots.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

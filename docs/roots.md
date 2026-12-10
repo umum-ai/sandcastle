@@ -110,7 +110,7 @@ App](app.md#failed-deliveries-and-their-redelivery)).
 
 ## The PR's record and its approval id
 
-`root-prs/<owner>.<number>.<repo>` in the Store holds the PR's last
+`roots/prs/<owner>.<number>.<repo>` in the Store holds the PR's last
 selection: its basis (`owner/repo#N`), the head it is of, the base branch
 and that branch's commit, the number of the selection (1 for the first,
 one more for each later one), the roots in `depends_on` order, whether

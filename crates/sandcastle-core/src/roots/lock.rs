@@ -3,7 +3,7 @@
 //! `unlock`.
 //!
 //! The holds of a repository's roots are one record,
-//! `root-locks/<owner>.<repo>`, so an admission takes every root of its set
+//! `roots/holds/<owner>.<repo>`, so an admission takes every root of its set
 //! in one write conditional on the generation read: two admissions sharing a
 //! root never both hold it, and a refused or stopped one holds none. A PR's
 //! roots are all of its own repository. Each root also counts the
@@ -19,9 +19,7 @@ use crate::{
     store::{Store, StoreError},
 };
 
-use super::{ApplyState, RootPr};
-
-pub const ROOT_LOCKS: &str = "root-locks/";
+use super::{ApplyState, RootPr, keys::ROOT_LOCKS};
 
 /// The holds of one repository's roots.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +109,10 @@ pub struct Hold {
     pub pr: String,
     /// The plan set whose admission took it.
     pub set: String,
+    /// The approval the set is of, and the roots the admission took, in
+    /// `depends_on` order.
+    pub approval: String,
+    pub roots: Vec<String>,
     pub request: String,
     pub by: String,
     pub at: String,

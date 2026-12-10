@@ -21,8 +21,9 @@ use crate::{
 };
 
 use super::{
-    drift::{Drift, DriftState, HandMerge, ROOT_DRIFT, drift_read, update},
+    drift::{Drift, DriftState, HandMerge, drift_read, update},
     event::unavailable,
+    keys::ROOT_DRIFT,
 };
 
 /// The context of the status on a commit a hand merge put on a base.

@@ -6,7 +6,7 @@
 //! and base are read from GitHub, then its files at that head, read again
 //! while the head moves, so that the head, the base and the paths recorded
 //! describe one revision. The roots selected, in `depends_on` order, are
-//! recorded in `root-prs/<id>` ([`RootPr`]) with an approval id bound to the
+//! recorded in `roots/prs/<id>` ([`RootPr`]) with an approval id bound to the
 //! head, the base's commit and the selection's number; a new head voids the
 //! id. A delivery whose head is not the PR's current one, or whose head is
 //! recorded already, changes nothing, and one whose record another wrote
@@ -54,6 +54,7 @@ mod drift_plan;
 mod drift_run;
 mod event;
 mod follow;
+pub mod keys;
 mod lock;
 mod merge;
 mod outcomes;
@@ -68,29 +69,25 @@ mod unlock;
 mod waiting;
 
 pub use apply::{
-    ApplyRecord, ApplyState, ApplyView, PlanSetApplied, ROOT_APPLIES, RootApply, admitted,
+    Admission, ApplyRecord, ApplyState, ApplyView, Outcomes, PlanSetApplied, RootApply, admitted,
     apply_read,
 };
 pub use approve::RootsApproved;
-pub use drift::{Drift, DriftState, Found, HandMerge, ROOT_DRIFT, drift_read};
+pub use drift::{Drift, DriftState, Found, HandMerge, drift_read};
 pub use drift_issue::{DRIFT_CONTEXT, DRIFT_MARK};
-pub use drift_output::{DRIFT_PLANS, DriftOutput, KEPT};
+pub use drift_output::{DriftOutput, KEPT};
 pub use drift_plan::{DriftPlanned, DriftRepo, DriftRun, drift_run_read};
 pub use drift_run::DriftExecution;
 pub(crate) use follow::Followed;
 pub use follow::WATCH;
+pub use keys::{ROOT_APPLIES, ROOT_DRIFT, ROOT_LOCKS, ROOT_PRS, ROOT_RUNS};
 pub use lock::{
-    Hold, ROOT_LOCKS, RootLock, RootLocks, RootUnlocked, UnlockAnswer, locks_read, reopened, waits,
+    Hold, RootLock, RootLocks, RootUnlocked, UnlockAnswer, locks_read, reopened, waits,
 };
 pub use plan::RootRun;
 pub use reply::{COMMENT_LIMIT, body};
-pub use run::{
-    LOCKS, PLAN_SETS, PLANS, PlanSet, ROOT_RUNS, RootPlan, RunRecord, STARTS, lock_key, plan_key,
-    run_read, set_id,
-};
+pub use run::{PlanSet, RootPlan, RunRecord, STARTS, lock_key, plan_key, run_read, set_id};
 pub use status::{GitHubView, RootState, RootsStatus, SetState};
-
-pub const ROOT_PRS: &str = "root-prs/";
 
 /// The surface of a PR's roots reply ([`crate::replies::Reply::surface`]).
 pub const ROOTS: &str = "roots";

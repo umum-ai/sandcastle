@@ -113,10 +113,10 @@ receipt is admitted and the reply edited as its seq moves on
 A `pull_request` delivery (`opened`, `synchronize`) reaches the same
 endpoint: `serve` reads the PR's head, base and files from GitHub and
 selects its roots on the current config (`Ops::pull_request_delivered`),
-records them (`root-prs/<id>`) and writes the PR's one roots reply, which
+records them (`roots/prs/<id>`) and writes the PR's one roots reply, which
 the same passes publish ([roots](roots.md)). Once an approver approved the
 PR's id, a pass makes its merge commit, then claims the root run of each
-plan set due (`root-runs/<set id>`; the first set holds every selected root
+plan set due (`roots/run/runs/<set id>`; the first set holds every selected root
 with no selected upstream root), mints its token (contents read of the PR's
 repository alone) and starts it through the `Executor`'s `start_root`: on
 the local adapter `sandcastle root-run`, a process without `serve`'s own
@@ -133,7 +133,7 @@ before each post or edit of a reply showing a plan set
 (`replies/publish.rs`).
 
 An approver's apply of a set (`Ops::apply_set`, `roots/apply.rs`) is one
-write of `root-applies/<set id>`; a pass reads the PR's live revision
+write of `roots/applies/<set id>`; a pass reads the PR's live revision
 (`roots/start.rs`), claims the apply run in that record, mints the same
 read token and starts it through `Executor::start_apply`: on the local
 adapter `sandcastle root-apply`, launched as `root-run` is

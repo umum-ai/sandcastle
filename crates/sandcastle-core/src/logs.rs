@@ -12,8 +12,21 @@ pub const EXCERPT_BYTES: usize = 4096;
 
 pub const LOGS: &str = "logs/";
 
+/// How the name of a roots' run begins in place of a staging's, in a link
+/// and to [`keep`]: no staging's name holds a `.`.
+pub const ROOTS: &str = "roots.";
+
+/// The record's key: a roots' output is among its run's records
+/// ([`crate::roots::keys`]), never among a staging's.
+fn key(name: &str, seq: u64, id: &str) -> String {
+    match name.strip_prefix(ROOTS) {
+        Some(run) => format!("{}{run}/{seq}/{id}", crate::roots::keys::OUTPUTS),
+        None => format!("{LOGS}{name}/{seq}/{id}"),
+    }
+}
+
 /// The link `serve` answers for a record, before its base URL; the path
-/// mirrors the Store key.
+/// mirrors a staging's Store key.
 #[must_use]
 pub fn link(name: &str, seq: u64, id: &str) -> String {
     format!("/{LOGS}{name}/{seq}/{id}")
@@ -28,12 +41,13 @@ pub fn under(base: &str, link: &mut String) {
 }
 
 /// The Store key of a link's path, when the path is one `link` gives: a
-/// valid name, a seq and an id of 32 lowercase hex digits.
+/// valid name (a staging's, or a roots' run's), a seq and an id of 32 lowercase hex digits.
 #[must_use]
 pub fn key_of(name: &str, seq: &str, id: &str) -> Option<String> {
     let id_ok = id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
     let seq: u64 = seq.parse().ok()?;
-    (crate::staging::valid_name(name) && id_ok).then(|| format!("{LOGS}{name}/{seq}/{id}"))
+    let valid = crate::staging::valid_name(name.strip_prefix(ROOTS).unwrap_or(name));
+    (valid && id_ok).then(|| key(name, seq, id))
 }
 
 /// Keeps `output` (bounded) under a new unguessable id; returns its link.
@@ -46,7 +60,7 @@ pub fn keep(store: &dyn Store, name: &str, seq: u64, output: &str) -> Result<Str
     getrandom::fill(&mut bytes).map_err(|e| StoreError::Io(format!("random id: {e}")))?;
     let id = crate::bundles::hex::encode(&bytes);
     let text = bound(output, OUTPUT_LIMIT);
-    store.put(&format!("{LOGS}{name}/{seq}/{id}"), text.as_bytes(), 0)?;
+    store.put(&key(name, seq, &id), text.as_bytes(), 0)?;
     Ok(link(name, seq, &id))
 }
 

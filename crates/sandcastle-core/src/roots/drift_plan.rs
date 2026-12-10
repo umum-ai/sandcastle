@@ -7,7 +7,7 @@
 //! [`DRIFT_RUN`]: its claim is a write conditional on the generation read,
 //! so two passes start one. A root a PR holds is skipped. The execution
 //! ([`super::drift_run`]) writes each root's output under
-//! `drift-plans/<run>/<root>` ([`super::drift_output`]) and ends its record;
+//! `roots/run/drift-plans/<run>/<root>` ([`super::drift_output`]) and ends its record;
 //! a pass then puts the
 //! outcomes on each repository's drift ([`super::drift`]), where a root
 //! found as it was before changes nothing. A run found dead is ended, never
@@ -30,11 +30,9 @@ use super::{
     drift_output::DriftOutput,
     event::unavailable,
     follow::Run,
+    keys::DRIFT_RUN,
     lock::locks_read,
 };
-
-/// The record of the last drift run.
-pub const DRIFT_RUN: &str = "drift-run";
 
 /// A drift run: its claim, its lease and what it plans.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -11,18 +11,18 @@ and the unlock.
 ## The holds
 
 The holds of a repository's roots are one record of the Store,
-`root-locks/<owner>.<repo>` (`roots/lock.rs`): for each root it has held,
+`roots/holds/<owner>.<repo>` (`roots/lock.rs`): for each root it has held,
 the number of admissions that ever took it and of unlocks that released it
 (`taken`), its hold, if any: the PR (`owner/repo#N`), the plan set whose
-admission took it, and that admission itself (its command, approver and
-time); and the last [unlock](#unlock) that released it. A PR's roots are all of
+admission took it, and that admission itself (its approval, roots, command,
+approver and time); and the last [unlock](#unlock) that released it. A PR's roots are all of
 its own repository, so the roots of one set are one record.
 
 An apply's admission (`roots/admission.rs`) takes every root of its set in
 one write of that record, conditional on the generation read: that write is
 the admission's one commit point. Before it nothing is held and no apply can
 run; after it every root of the set is held and the admission stands, its
-record `root-applies/<set id>` written from the holds right after (or, when
+record `roots/applies/<set id>` written from the holds right after (or, when
 the admitter stopped first, by the next pass, or by the same command
 retried, which answers that admission). The test fault points
 `before-root-hold` and `after-root-hold` stop an admission on either side of

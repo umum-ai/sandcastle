@@ -75,7 +75,7 @@ nothing.
 Each pass of `serve` or `sandcastle reconcile`, after the merge commits,
 takes every PR whose current id is approved and has its merge commit, and
 claims the root run of each plan set that is due and has none: the record
-`root-runs/<set id>` in the Store, written only when absent, so a second
+`roots/run/runs/<set id>` in the Store, written only when absent, so a second
 pass, concurrent or later, claims none and starts none (the pass that made
 the merge commit usually claims the first at once). The record is the run's
 journal and lease: the PR, the approval, the head, the base and its commit,
@@ -140,10 +140,10 @@ that fails fails every root of the run with that error.
 ## The plan set
 
 Each root's output is kept behind a link to full output
-(`/logs/roots-<set id>/<n>/<id>`, `n` its place in the run), its saved
-plan under `plans/<set id>/<attempt>/<root>` in the Store and the
-dependency lock file `init` wrote for it beside it, under `locks/<set
-id>/<attempt>/<root>` (none when `init` wrote none). The set, `plan-sets/<id>`,
+(`/logs/roots.plan-<set id>/<n>/<id>`, `n` its place in the run), its saved
+plan under `roots/run/plans/<set id>/<attempt>/<root>` in the Store and the
+dependency lock file `init` wrote for it beside it, under `roots/run/locks/<set
+id>/<attempt>/<root>` (none when `init` wrote none). The set, `roots/run/sets/<id>`,
 written only when absent (the run's commit point: the test fault points
 `before-plan-set-save` and `after-plan-set-save` stop a run on either side
 of it), holds the attempt that saved it, whose files its apply reads and no

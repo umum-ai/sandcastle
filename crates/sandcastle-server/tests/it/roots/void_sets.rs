@@ -65,7 +65,7 @@ async fn roots_newer_plan_voids_older_sets_by_comment() {
     // the comment that applied it, taken again (a redelivery, a reply
     // recovered), answers its own admission
     let admission = sandcastle_core::roots::apply_read(&*w.h.store, &first);
-    let request = admission.unwrap().unwrap().1.request;
+    let request = admission.unwrap().unwrap().1.admission.request;
     let on = basis(PLATFORM, n);
     let again =
         w.f.ops

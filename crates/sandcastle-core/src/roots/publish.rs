@@ -20,9 +20,9 @@ use crate::{
 };
 
 use super::{
-    ApplyState, RootPr,
+    ApplyState, PlanSet, RootPr,
     admission::admission_of,
-    apply::{ApplyRecord, apply_put, apply_read},
+    apply::{ApplyRecord, Outcomes, admission_put, apply_read, outcomes_put, outcomes_read},
     follow::Run,
     lock::locks_read,
     put, read,
@@ -51,7 +51,14 @@ impl Ops {
             && run.head == pr.head
             && run.merge == merge
         {
-            new.extend(saved_set(&*self.store, &id)?);
+            // what the run says of it but its plans is the service's to say
+            new.extend(saved_set(&*self.store, &id)?.map(|saved| PlanSet {
+                id: id.clone(),
+                approval: approval.clone(),
+                merge: merge.clone(),
+                apply: None,
+                ..saved
+            }));
             if new.is_empty() && run.failed.is_none() && run.starts > 0 {
                 self.follow(Run::Plan, &id, &run.key);
             }
@@ -84,12 +91,12 @@ impl Ops {
         for set in sets {
             if let Some((g, apply)) = admission_of(&*self.store, set)?
                 && !apply.ended
-                && pr.approval.as_ref() != Some(&apply.approval)
+                && pr.approval.as_ref() != Some(&apply.admission.approval)
             {
-                done.extend(if apply.launcher.is_some() {
-                    self.interrupted(apply, g).await?
+                done.extend(if apply.admission.launcher.is_some() {
+                    self.interrupted(apply).await?
                 } else {
-                    self.end_interrupted(apply, g)?
+                    self.withdraw(apply, g)?
                 });
             }
         }
@@ -113,11 +120,11 @@ impl Ops {
             return Ok(done);
         }
         for set in pr.approved.iter().flat_map(|a| &a.sets) {
-            if let Some((g, apply)) = apply_read(&*self.store, &set.id)?
-                && apply.launcher.is_some()
+            if let Some((_, apply)) = apply_read(&*self.store, &set.id)?
+                && apply.admission.launcher.is_some()
                 && !apply.ended
             {
-                done.extend(self.interrupted(apply, g).await?);
+                done.extend(self.interrupted(apply).await?);
             }
         }
         let Some((generation, mut pr)) = read(&*self.store, basis)? else {
@@ -144,48 +151,50 @@ impl Ops {
         Ok(done)
     }
 
-    /// Ends `apply`, read at `generation`, when its run is dead: every root
-    /// without an outcome reads `interrupted`. A run whose start is under
-    /// way (its launcher alive, its execution not recorded yet) is left.
-    async fn interrupted(
-        &self,
-        apply: ApplyRecord,
-        generation: u64,
-    ) -> Result<Option<String>, OpError> {
-        self.follow(Run::Apply, &apply.set, apply.key.as_deref().unwrap_or(""));
+    /// Ends `apply` when its run is dead: every root without an outcome
+    /// reads `interrupted`. A run whose start is under way (its launcher
+    /// alive, its execution not recorded yet) is left.
+    async fn interrupted(&self, apply: ApplyRecord) -> Result<Option<String>, OpError> {
+        let admission = &apply.admission;
+        let key = admission.key.as_deref().unwrap_or_default();
+        self.follow(Run::Apply, &admission.set, key);
         if !self.apply_dead(&apply).await? {
             return Ok(None);
         }
-        self.end_interrupted(apply, generation)
+        // read before the outcomes the end is written over: one the run
+        // recorded meanwhile moves the generation
+        let (generation, recorded) = outcomes_read(&*self.store, &admission.set)?;
+        let now = ApplyRecord::new(admission.clone(), recorded);
+        let mut end = Outcomes {
+            key: key.into(),
+            execution: now.execution,
+            roots: now.roots,
+            ended: true,
+        };
+        for root in end.roots.iter_mut().filter(|r| r.state.unsettled()) {
+            root.state = ApplyState::Interrupted;
+        }
+        if now.ended || !outcomes_put(&*self.store, &admission.set, &end, generation)? {
+            return Ok(None);
+        }
+        Ok(Some(ended(&apply)))
     }
 
     /// Whether the claimed run of `apply` is dead ([`Ops::start_dead`]).
     pub(super) async fn apply_dead(&self, apply: &ApplyRecord) -> Result<bool, OpError> {
-        let launcher = apply.launcher.as_deref().unwrap_or_default();
-        let key = apply.key.as_deref().unwrap_or_default();
-        self.start_dead(apply.started.clone(), launcher, key).await
+        let admission = &apply.admission;
+        let launcher = admission.launcher.as_deref().unwrap_or_default();
+        let key = admission.key.as_deref().unwrap_or_default();
+        let id = (apply.execution.clone()).or_else(|| admission.started.clone());
+        self.start_dead(id, launcher, key).await
     }
 
-    /// Ends `apply`, read at `generation`: each root without an outcome
-    /// reads `interrupted`.
-    fn end_interrupted(
-        &self,
-        mut apply: ApplyRecord,
-        generation: u64,
-    ) -> Result<Option<String>, OpError> {
-        for root in &mut apply.roots {
-            if matches!(root.state, ApplyState::Pending | ApplyState::Applying) {
-                root.state = ApplyState::Interrupted;
-            }
-        }
-        apply.ended = true;
-        if !apply_put(&*self.store, &apply, generation)? {
-            return Ok(None);
-        }
-        Ok(Some(format!(
-            "{}: the apply run of the plan set {} ended with no outcome for some of its roots: they wait for an approver",
-            apply.basis, apply.set
-        )))
+    /// Ends `apply`, whose run no pass claimed, on its admission read at
+    /// `generation`: no pass claims it any more.
+    fn withdraw(&self, mut apply: ApplyRecord, generation: u64) -> Result<Option<String>, OpError> {
+        apply.admission.withdrawn = true;
+        let withdrawn = admission_put(&*self.store, &apply.admission, generation)?;
+        Ok(withdrawn.then(|| ended(&apply)))
     }
 
     /// Whether `basis`'s head on GitHub is `pr`'s.
@@ -209,6 +218,13 @@ impl Ops {
         self.roots_reply(basis, pr).await?;
         Ok(lines)
     }
+}
+
+fn ended(apply: &ApplyRecord) -> String {
+    format!(
+        "{}: the apply run of the plan set {} ended with no outcome for some of its roots: they wait for an approver",
+        apply.admission.basis, apply.admission.set
+    )
 }
 
 /// `pr`'s current approval with its merge commit: its id, the merge commit

@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{body::Body, extract::Request};
 use sandcastle_core::{
-    roots::{DriftState, drift_read, drift_run_read},
+    roots::{DriftState, drift_read, drift_run_read, keys},
     store::Store as _,
 };
 
@@ -191,11 +191,11 @@ async fn the_drift_plan_changes_nothing() {
     let body = issue(&w).await.unwrap();
     let writes = issue_writes(&w);
     for prefix in [
-        "plan-sets/",
-        "plans/",
-        "locks/",
-        "root-locks/",
-        "root-runs/",
+        keys::PLAN_SETS,
+        keys::PLANS,
+        keys::LOCKS,
+        keys::ROOT_LOCKS,
+        keys::ROOT_RUNS,
     ] {
         assert_eq!(w.h.store.list(prefix).unwrap(), Vec::<String>::new());
     }
@@ -212,7 +212,7 @@ async fn the_drift_plan_changes_nothing() {
     ran(&w, &plans).await;
     let kept =
         w.h.store
-            .list(&format!("drift-plans/{}/", start.run))
+            .list(&format!("{}{}/", keys::DRIFT_PLANS, start.run))
             .unwrap();
     assert_eq!(kept, Vec::<String>::new(), "nothing links that run");
 }
@@ -272,7 +272,10 @@ async fn no_drift_on_google_cloud() {
     w.h.clock.advance(DAY);
     passes(&w, 2).await;
     assert!(drifts(&w).is_empty());
-    assert_eq!(w.h.store.list("root-drift/").unwrap(), Vec::<String>::new());
+    assert_eq!(
+        w.h.store.list(keys::ROOT_DRIFT).unwrap(),
+        Vec::<String>::new()
+    );
     assert_eq!(issue(&w).await, None);
     let (code, refused) = rest(&w, "POST", Some(APPROVER), "").await;
     assert_eq!((code, &refused["code"]), (501, &json!("roots_unsupported")));

@@ -29,7 +29,7 @@ use super::{
     PlanSet, ROOT_PRS, RootPr,
     admission::{admission_of, interrupted},
     advance::due as every_root_applied,
-    apply::{ApplyRecord, apply_put, apply_read},
+    apply::{Admission, admission_put, apply_read},
     event::unavailable,
     follow::Run,
     lock::{RootLocks, locks_read, reopened, waits},
@@ -213,10 +213,11 @@ impl Ops {
         let mut applies = Vec::new();
         for set in approved.iter().flat_map(|a| &a.sets) {
             if let Some((g, apply)) = admission_of(&*self.store, &set.id)?
-                && apply.launcher.is_none()
-                && apply.approval == approval
+                && apply.admission.launcher.is_none()
+                && !apply.ended
+                && apply.admission.approval == approval
             {
-                applies.push((g, apply));
+                applies.push((g, apply.admission));
             }
         }
         // once it has sets, or roots waiting for a hold, a moved base is
@@ -393,17 +394,17 @@ impl Ops {
         )))
     }
 
-    /// Claims the apply run of the admitted `apply`, read at `generation`,
-    /// starts it and records the execution started.
+    /// Claims the apply run of the admission `apply`, read at
+    /// `generation`, starts it and records the execution started.
     async fn start_apply(
         &self,
-        mut apply: ApplyRecord,
+        mut apply: Admission,
         generation: u64,
         token: &str,
     ) -> Result<Option<String>, OpError> {
         let key = crate::receipts::new_request_id()?;
         (apply.launcher, apply.key) = (Some(self.me.clone()), Some(key.clone()));
-        let claimed = apply_put(&*self.store, &apply, generation)?;
+        let claimed = admission_put(&*self.store, &apply, generation)?;
         // its one start, also when another's pass claimed it
         self.follow(Run::Apply, &apply.set, &key);
         if !claimed {
@@ -411,12 +412,13 @@ impl Ops {
         }
         let start = self.executor.start_apply(&apply.set, &key, token);
         let started = start.await.map_err(|e| unavailable(format!("{e:#}")))?;
-        // the run may write its lease and its roots meanwhile: read again
-        while let Some((g, mut now)) = apply_read(&*self.store, &apply.set)? {
-            now.started = Some(started.clone());
-            if apply_put(&*self.store, &now, g)? {
-                break;
-            }
+        if let Some((generation, claimed)) = apply_read(&*self.store, &apply.set)? {
+            let recorded = Admission {
+                started: Some(started.clone()),
+                ..claimed.admission
+            };
+            // the claim's alone to write from now on
+            admission_put(&*self.store, &recorded, generation)?;
         }
         Ok(Some(format!(
             "{}: started the apply run {started} of the plan set {}",

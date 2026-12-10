@@ -1,7 +1,8 @@
 //! An approver's apply of a plan set (`apply <plan-set id>` by comment on
 //! the PR, over REST and with the CLI; never over MCP): admitted by one
-//! write of `root-applies/<set id>`, only when absent, the only authority
-//! for it. A pass then starts its apply run ([`super::start`]) and
+//! write of `roots/applies/<set id>`, only when absent, the only authority
+//! for it: what its run records (`roots/run/applies/<set id>`) counts with
+//! this admission alone. A pass then starts its apply run ([`super::start`]) and
 //! publishes what it records ([`super::publish`]): the PR's record and its
 //! reply are derived from this record, never written by the admission.
 
@@ -14,19 +15,26 @@ use crate::{
     store::{Store, StoreError},
 };
 
-use super::{admission::admission_of, approve::holder, read, run::saved_set};
+use super::{
+    admission::admission_of,
+    approve::holder,
+    keys::{APPLY_RUNS, ROOT_APPLIES},
+    read,
+    run::saved_set,
+};
 
-pub const ROOT_APPLIES: &str = "root-applies/";
-
-/// The record of a plan set's apply: its admission, then its one apply run
-/// (its journal and its lease) and each root's outcome.
+/// An approver's apply of a plan set: what the service alone writes of it
+/// (`roots/applies/<set>`), its admission and the claim of its one run. It
+/// outlives the holds it took.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ApplyRecord {
+pub struct Admission {
     /// The plan set.
     pub set: String,
     /// `owner/repo#N` of the PR, and the approval the set is of.
     pub basis: String,
     pub approval: String,
+    /// The roots it applies, in `depends_on` order.
+    pub roots: Vec<String>,
     /// The approver who applied it, and when.
     pub by: String,
     pub at: String,
@@ -39,13 +47,35 @@ pub struct ApplyRecord {
     pub key: Option<String>,
     /// The execution the Executor started, once its start returned.
     pub started: Option<String>,
+    /// Its approval went void before a pass claimed its run: none starts it
+    /// any more, its roots read interrupted.
+    pub withdrawn: bool,
+}
+
+/// What an apply run writes (`roots/run/applies/<set>`): its lease and each
+/// root's outcome, or the end a pass gave one found dead. It counts only as
+/// the start its admission names ([`apply_read`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outcomes {
+    /// The launch key of the start.
+    pub key: String,
     /// The execution holding its lease, once taken.
     pub execution: Option<String>,
-    /// Each root of the set, in `depends_on` order, and where its apply
+    pub roots: Vec<RootApply>,
+    /// The run ended (every root has its outcome) or was found dead.
+    pub ended: bool,
+}
+
+/// An admission with the outcomes of the run it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyRecord {
+    pub admission: Admission,
+    /// Each root admitted, in `depends_on` order, and where its apply
     /// stands.
     pub roots: Vec<RootApply>,
-    /// The run ended (every root has its outcome) or was found dead: no
-    /// pass starts it again.
+    /// The execution holding its run's lease, once taken.
+    pub execution: Option<String>,
+    /// No run of it goes on, and no pass starts one.
     pub ended: bool,
 }
 
@@ -88,23 +118,60 @@ pub struct ApplyView {
     pub roots: Vec<RootApply>,
 }
 
-impl ApplyRecord {
-    #[must_use]
-    pub fn view(&self) -> ApplyView {
-        ApplyView {
-            by: self.by.clone(),
-            roots: self.roots.clone(),
-        }
-    }
-
-    /// The answer of its admission, as its command got it.
+impl Admission {
+    /// The answer of it, as its command got it.
     #[must_use]
     pub fn answer(&self) -> PlanSetApplied {
         PlanSetApplied {
             id: self.set.clone(),
             basis: self.basis.clone(),
-            roots: self.roots.iter().map(|r| r.root.clone()).collect(),
+            roots: self.roots.clone(),
             by: self.by.clone(),
+        }
+    }
+}
+
+impl ApplyRecord {
+    /// `admission` with `recorded`, which counts only under the key it
+    /// names; a root without an outcome there is pending.
+    pub(super) fn new(admission: Admission, recorded: Option<Outcomes>) -> Self {
+        let recorded = recorded.filter(|o| admission.key.as_ref() == Some(&o.key));
+        let state = if admission.withdrawn {
+            ApplyState::Interrupted
+        } else {
+            ApplyState::Pending
+        };
+        let outcome = |name: &String| {
+            let found = recorded.iter().flat_map(|o| &o.roots);
+            found.clone().find(|r| r.root == *name).cloned()
+        };
+        Self {
+            roots: (admission.roots.iter())
+                .map(|name| outcome(name).unwrap_or_else(|| RootApply::new(name, state)))
+                .collect(),
+            ended: admission.withdrawn || recorded.as_ref().is_some_and(|o| o.ended),
+            execution: recorded.and_then(|o| o.execution),
+            admission,
+        }
+    }
+
+    #[must_use]
+    pub fn view(&self) -> ApplyView {
+        ApplyView {
+            by: self.admission.by.clone(),
+            roots: self.roots.clone(),
+        }
+    }
+}
+
+impl RootApply {
+    /// `root` in `state`, with no output.
+    pub(super) fn new(root: &str, state: ApplyState) -> Self {
+        Self {
+            root: root.into(),
+            state,
+            excerpt: String::new(),
+            link: String::new(),
         }
     }
 }
@@ -124,6 +191,7 @@ pub fn admitted(
 ) -> Result<Option<PlanSetApplied>, StoreError> {
     let apply = admission_of(store, set)?.map(|(_, a)| a);
     Ok(apply
+        .map(|a| a.admission)
         .filter(|a| a.request == request && a.by == actor)
         .map(|a| a.answer()))
 }
@@ -141,31 +209,70 @@ pub struct PlanSetApplied {
     pub by: String,
 }
 
-/// The apply of the plan set `set` and its generation, if admitted.
+/// The apply of the plan set `set` and its admission's generation, if
+/// admitted: outcomes no admission names are none.
 ///
 /// # Errors
 ///
-/// When the Store fails or the record does not parse.
+/// When the Store fails or a record does not parse.
 pub fn apply_read(store: &dyn Store, set: &str) -> Result<Option<(u64, ApplyRecord)>, StoreError> {
     let key = format!("{ROOT_APPLIES}{set}");
     let Some(record) = store.get(&key)? else {
         return Ok(None);
     };
-    let apply =
+    let admission =
         serde_json::from_slice(&record.value).map_err(|e| StoreError::Io(format!("{key}: {e}")))?;
-    Ok(Some((record.generation, apply)))
+    let (_, recorded) = outcomes_read(store, set)?;
+    Ok(Some((
+        record.generation,
+        ApplyRecord::new(admission, recorded),
+    )))
 }
 
-/// Writes `apply` if its record is still at `generation` (0: only if
-/// absent): `false` when another write came first.
-pub(super) fn apply_put(
+/// The record of `set`'s apply run and its generation (0: none), whatever
+/// start wrote it.
+pub(super) fn outcomes_read(
     store: &dyn Store,
-    apply: &ApplyRecord,
+    set: &str,
+) -> Result<(u64, Option<Outcomes>), StoreError> {
+    let key = format!("{APPLY_RUNS}{set}");
+    let Some(record) = store.get(&key)? else {
+        return Ok((0, None));
+    };
+    let outcomes =
+        serde_json::from_slice(&record.value).map_err(|e| StoreError::Io(format!("{key}: {e}")))?;
+    Ok((record.generation, Some(outcomes)))
+}
+
+/// Writes `outcomes` if the record is still at `generation` (0: only if
+/// absent): `false` when another write came first.
+pub(super) fn outcomes_put(
+    store: &dyn Store,
+    set: &str,
+    outcomes: &Outcomes,
     generation: u64,
 ) -> Result<bool, StoreError> {
-    let key = format!("{ROOT_APPLIES}{}", apply.set);
-    let value = serde_json::to_vec(apply).expect("a record serializes");
-    match store.put(&key, &value, generation) {
+    write(store, &format!("{APPLY_RUNS}{set}"), outcomes, generation)
+}
+
+/// Writes `admission` as [`outcomes_put`] does.
+pub(super) fn admission_put(
+    store: &dyn Store,
+    admission: &Admission,
+    generation: u64,
+) -> Result<bool, StoreError> {
+    let key = format!("{ROOT_APPLIES}{}", admission.set);
+    write(store, &key, admission, generation)
+}
+
+fn write(
+    store: &dyn Store,
+    key: &str,
+    record: &impl Serialize,
+    generation: u64,
+) -> Result<bool, StoreError> {
+    let value = serde_json::to_vec(record).expect("a record serializes");
+    match store.put(key, &value, generation) {
         Ok(_) => Ok(true),
         Err(StoreError::Conflict(_)) => Ok(false),
         Err(e) => Err(e),
@@ -273,26 +380,18 @@ impl Ops {
                 format!("the plan set {id} of {shown} has nothing to apply: a plan of it failed"),
             ));
         }
-        let admission = ApplyRecord {
+        let admission = Admission {
             set: id.into(),
             basis: shown.clone(),
-            approval: set.approval.clone(),
+            approval: pr.approval.clone().unwrap_or_default(),
+            roots: set.roots.iter().map(|r| r.root.clone()).collect(),
             by: actor.into(),
             at: rfc3339(self.clock.now()),
             request: request.into(),
             launcher: None,
             key: None,
             started: None,
-            execution: None,
-            roots: (set.roots.iter())
-                .map(|r| RootApply {
-                    root: r.root.clone(),
-                    state: ApplyState::Pending,
-                    excerpt: String::new(),
-                    link: String::new(),
-                })
-                .collect(),
-            ended: false,
+            withdrawn: false,
         };
         self.admit(&basis, admission, &shown).await
     }
@@ -308,7 +407,14 @@ pub(super) fn lost(
     actor: &str,
     shown: &str,
 ) -> Result<PlanSetApplied, OpError> {
-    let Some((_, admitted)) = apply_read(store, id)? else {
+    let Some((
+        _,
+        ApplyRecord {
+            admission: admitted,
+            ..
+        },
+    )) = apply_read(store, id)?
+    else {
         return Err(refused(
             "unknown_plan_set",
             format!("no pull request shows a plan set {id}"),

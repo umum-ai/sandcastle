@@ -9,6 +9,8 @@
 
 use std::sync::Arc;
 
+use sandcastle_core::roots::keys;
+
 use axum::{body::Body, extract::Request};
 
 use crate::common::{
@@ -104,7 +106,12 @@ async fn raced_over_rest() {
     let plans = FakePlans::new();
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     // the first request held right before its admission's write
-    let held = hold_apply_write(&w, &set, "\"request\":\"api-apply-race\"");
+    let held = hold_apply_write(
+        &w,
+        keys::ROOT_APPLIES,
+        &set,
+        "\"request\":\"api-apply-race\"",
+    );
     let request = Request::post(format!("/v1/plan-sets/{set}/apply"))
         .header("authorization", format!("Bearer {}", w.token(APPROVER)))
         .header("idempotency-key", "apply-race")
@@ -205,9 +212,15 @@ async fn competing() {
     assert!(answer.contains("(`plan_set_applied`)"), "{answer}");
 }
 
-/// Holds the next write of `set`'s apply record whose JSON holds `field`.
-fn hold_apply_write(w: &RootsWorld, set: &str, field: &'static str) -> std::sync::mpsc::Sender<()> {
-    let key = format!("{}{set}", sandcastle_core::roots::ROOT_APPLIES);
+/// Holds the next write of `set`'s record under `records` whose JSON holds
+/// `field`.
+fn hold_apply_write(
+    w: &RootsWorld,
+    records: &str,
+    set: &str,
+    field: &'static str,
+) -> std::sync::mpsc::Sender<()> {
+    let key = format!("{records}{set}");
     w.h.store
         .hold(move |k, value| k == key && String::from_utf8_lossy(value).contains(field))
 }
@@ -218,7 +231,7 @@ async fn lease_after_the_start_recorded() {
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     apply_by_comment(&mut w, APPROVER, n, &set).await;
     // the pass held at its write of the execution it started
-    let recorded = hold_apply_write(&w, &set, "\"started\":\"apply-");
+    let recorded = hold_apply_write(&w, keys::ROOT_APPLIES, &set, "\"started\":\"apply-");
     let pass = {
         let ops = w.f.ops.clone();
         tokio::spawn(async move { sandcastle_server::reconcile(&ops).await })
@@ -227,7 +240,7 @@ async fn lease_after_the_start_recorded() {
     // the run reads the record before that write, and writes its lease
     // after it
     let start = apply_start(&w, &set);
-    let leased = hold_apply_write(&w, &set, "\"execution\":\"apply-");
+    let leased = hold_apply_write(&w, keys::APPLY_RUNS, &set, "\"execution\":\"apply-");
     let running = {
         let run = w.f.root_run(&w.h, &start, PLATFORM, &plans);
         let set = set.clone();

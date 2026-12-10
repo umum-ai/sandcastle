@@ -9,7 +9,7 @@
 //! backend the root's code declares ([`crate::providers::IacRunner::plan`]).
 //! Each plan's output is kept behind a link to full output, its plan file
 //! and the dependency lock file `init` wrote in the Store; the set is saved
-//! under its id (`plan-sets/<id>`), with the exact identity of the binary
+//! under its id (`roots/run/sets/<id>`), with the exact identity of the binary
 //! that made it, and named
 //! on the run's record. A pass, which reads the PR's live head, publishes
 //! it ([`super::publish`]): the run itself writes nothing of the PR.
@@ -31,7 +31,8 @@ use crate::{
 };
 
 use super::{
-    PLAN_SETS, PlanSet, RootPlan, RunRecord,
+    PlanSet, RootPlan, RunRecord,
+    keys::PLAN_SETS,
     run::{lock_key, plan_key, run_put, run_read},
 };
 
@@ -117,7 +118,7 @@ impl RootRun {
                 }
                 Err(e) => (false, e.clone()),
             };
-            let name = format!("roots-{id}");
+            let name = format!("{}plan-{id}", logs::ROOTS);
             let mut link = logs::keep(&*self.store, &name, i as u64 + 1, &output)?;
             logs::under(&self.settings.public_url, &mut link);
             roots.push(RootPlan {

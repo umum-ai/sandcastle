@@ -35,7 +35,7 @@ Refused, changing nothing (the code of each in REST's table):
 
 Otherwise the admission takes the holds of every root of the set in one
 write, its commit point ([root locks](root-locks.md#the-holds)), then writes
-`root-applies/<set id>` (`roots/apply.rs`), only when absent, from them: the
+`roots/applies/<set id>` (`roots/apply.rs`), only when absent, from them: the
 only authority for the apply; a pass, or the same command retried, writes it
 from the holds when the admitter stopped between the two. It
 records the command that made it: `comment-<comment id>` by comment,
@@ -85,7 +85,7 @@ commit of the branch, for an open PR whose base moved as for a merged one:
 
 ## The apply run
 
-A pass claims the set's one apply run by a write of the apply record
+A pass claims the set's one apply run by a write of the admission
 conditional on the generation read, setting the launcher and the launch
 key, mints the token of a root run (an installation token asking
 `contents: read` on the PR's repository alone; never the write token, never
@@ -96,9 +96,14 @@ launched as a root run is (the same filtered environment, its token in
 `SANDCASTLE_GITHUB_TOKEN`), logging to
 `<data>/logs/roots-apply-<set id>.log`.
 
-The run takes its lease only while the record names its launch key and no
-execution holds it, and takes it again after a write that came first (the
-pass recording the execution it started) while that still holds. It finds exactly the binary of the plans
+The run writes a record of its own, `roots/run/applies/<set id>`: its launch
+key, its lease and each root's outcome. It takes the lease only while the
+admission names its key and nothing was recorded under that key yet. What
+the record holds counts (in the reply, the status, the next set, the advance
+of the base) only under the key the service's admission of that PR, set and
+roots names, and goes on counting once the hold that admission took ended
+with a merge or an unlock: an outcome no admission names is none, and the
+next start writes over it. The run finds exactly the binary of the plans
 (`Binaries::exact`: the shipped one if its checksum matches, else a kept
 one, else a download, verified), checks the merge commit out with its
 token into a fresh `<data>/work/roots-apply-<set id>/checkout`, and
@@ -112,9 +117,9 @@ file, no `-backend-config`, `-state=`, `-lock=false` or `force-unlock`, and
 no `-auto-approve`, which a saved plan needs not; the tool's data
 directory and plugin cache go under the work directory.
 
-Each root's state is written on the apply's record before its apply begins
+Each root's state is written on the run's record before its apply begins
 (`applying`) and after it (`applied`, or `failed` with the end of its
-output and its link, `/logs/roots-apply-<set id>/<n>/<id>`). That outcome counts from then
+output and its link, `/logs/roots.apply-<set id>/<n>/<id>`). That outcome counts from then
 on, published by a pass or not (`roots/outcomes.rs`): a selection taken again
 (a push, a moved base) keeps each root applied by then selected and
 `applied_unmerged` with its set and merge commit, and a hand merge reports
@@ -130,9 +135,11 @@ following it waits; an apply of the same set again is refused
 A pass asks the `Executor` whether each claimed apply run not ended lives:
 by the execution id recorded or, when none is and the claiming process is
 dead, by `launched(<launch key>)`. A run reported dead, as `alive` reports
-an exited process and never by a timer, is ended on its record: every root
+an exited process and never by a timer, is ended on the run's record: every root
 without an outcome (`pending` or `applying`) reads `apply interrupted` and
 waits for an approver; roots already applied stay applied and are not
-applied again; no pass starts the run again. An approver's `unlock` of
+applied again; no pass starts the run again. An admission whose approval went
+void before a pass claimed its run is withdrawn instead, its roots reading so
+too. An approver's `unlock` of
 a root plans it again ([root locks](root-locks.md#unlock)). A test fault point,
 `between-root-applies`, stops a run after a root's outcome is written.

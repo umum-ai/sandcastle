@@ -16,7 +16,7 @@ use planning::{
     NET_APP, NET_DNS, approval_of, approve, approved, opened, plan_set, published, run, started,
     starts,
 };
-use sandcastle_core::{providers::Executor as _, store::Store as _};
+use sandcastle_core::{providers::Executor as _, roots::keys, store::Store as _};
 use tokens::minted;
 
 #[tokio::test]
@@ -70,7 +70,7 @@ async fn approval_plans_roots_on_merge_commit() {
         );
     }
     // the plans themselves are kept under the set
-    let kept = w.h.store.list(&format!("plans/{set}/")).unwrap();
+    let kept = w.h.store.list(&format!("{}{set}/", keys::PLANS)).unwrap();
     assert_eq!(kept.len(), 2, "{kept:?}");
     let body = published(&w, n).await;
     assert!(body.contains(&format!("Plan set `{set}`")), "{body}");
@@ -394,7 +394,7 @@ async fn push_after_plan_asks_for_a_new_approval() {
     w.pass().await;
     assert!(
         w.h.store
-            .get(&format!("plan-sets/{late}"))
+            .get(&format!("{}{late}", keys::PLAN_SETS))
             .unwrap()
             .is_some()
     );
