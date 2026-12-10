@@ -160,3 +160,8 @@ makes it a decision by saying so.
    так-то тоже косяк», «я прошу гонять не все тесты намеренно», «те что
    дешево может поправиться "само" - ок, а там где надо уже ручки марать - я
    б хотел чтобы 1 списком потом пришло и поправилось»).
+- **28.** 2026-12-10: the budgets of time hold for a run on the local machine; on
+   GitHub, whose runner is weaker, a run gets a higher one, 15 minutes, the
+   acceptance tests included (the owner: «бюджеты что есть указываются для
+   локального сетапа, на gh же норм выставить таймаут/бюджет выше (15 мин),
+   ибо там машина слабее, c учетом акцептанс тестов»).

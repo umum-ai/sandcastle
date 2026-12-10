@@ -38,6 +38,7 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - [25: a cold `stack-up` has no test in `ci`; the stand is where it starts for real](agents/decisions.md#L145)
 - [26: `v*` tags may be pushed in this program, the first release `v0.1.0`](agents/decisions.md#L151)
 - [27: a whole test suite runs only in the gate; formatting is the hooks', lint the gate's](agents/decisions.md#L154)
+- [28: the budgets of time are the local machine's; 15 minutes for a run on GitHub](agents/decisions.md#L163)
 
 ## Owner's directions
 
@@ -108,53 +109,47 @@ product. Each is in force until what ends it, and its line goes then.
 54. Long-lived roots 2, local: approval, the merge commit, saved plan sets, apply by comment, REST and the CLI — the loops passed, merged by the owner with the stand unfinished, #112.
 55. Long-lived roots 3, local: the base advanced and the PR merged, `applied_unmerged`, the roots' status — passed in QA run 2, #114.
 56. Long-lived roots 4, local: holds, `unlock-root`, an interrupted apply, hand merges and the drift issue, the daily drift plan — passed in QA run 3, #115.
-57. Long-lived roots on Google Cloud: an identity and a job of their own, the flow without the tick, a dead run's `gcs` lock released — the loops passed (1,450 tests), merged with QA unfinished, #117. Seen live there: an approval, the ordered first plan, a hold and the PR waiting for it, a failed apply's cause, an unlock, drift and its output. Not seen live (58 shows it): an apply that succeeds, the dependent root's plan, the merge, the PR's page.
+57. Long-lived roots on Google Cloud: an identity and a job of their own, the flow without the tick, a dead run's `gcs` lock released — the loops passed (1,450 tests), merged with QA unfinished, #117. Its gaps closed by 58.
+58. All the release needs but its tag (the pipeline and its rehearsal on GitHub, the recorded data of 0.1.0, `create-app`, the adopter's guides), a failed apply planned again by `unlock-root`, the Google Cloud roots seen live to the merge — passed in QA run 1 (18/18), #118.
 
 ## What still holds
 
 The process:
 
-- Only `root`. The gate is `./scripts/ci.sh` (1,450 tests in 78 s on the loops' machine, budget 300 s); GitHub's `ci` runs the same and is no gate ([rules](system/rules.md)).
-- GitHub's `ci` ends at the edge of the 300 s: of four runs after 57 two were green (277 s and 297 s) and two stopped at the budget, no test failed. About 115 s go to the lint and the build, the rest to the tests (711 s of them on 4 cores; the stack scripts' 173 s and the roots' are the dearest). To repair in 58; decision 19 fixes the budget.
-- Sessions ran out of context on 54, 56 and 57: one item of the plan a round, split by subject. 57's `ci` stopped twice at lint before any test ran. A `stack-up` that fails (not exit 75) goes to a short loop of the root first: a gate test running the script as the stand does, then the fix.
+- Only `root`. The gate is `./scripts/ci.sh` (1,520 tests, budget 300 s); GitHub's `ci` runs the same and is no gate ([rules](system/rules.md)). There it took 182 and 224 s with a warm cache at 58's end, and with a cold one both runs of 58's merge (`194d3755`) stopped at the 300 s, clippy alone done at 186 s: red, no test failed. Its own budget of 15 minutes (decision 28) is built in 59.
+- Sessions ran out of context on 54 and 56–58: one item of the plan a round, split by subject. 57's `ci` stopped twice at lint before any test ran. A `stack-up` that fails (not exit 75) goes to a short loop of the root first: a gate test running the script as the stand does, then the fix.
 - A milestone's epic may stop short of its task (53, 54): a task lists the whole of what it asks, so that what is left out is named.
 - A milestone that changes what every create goes through makes every test and stand walk that creates a staging meet it: plan that churn.
 - `docs/system/overview.md` is in every prompt: keep it short. Stand fixtures differ by a file, not a copied tree.
-- The agents' choices of 20–57 (the "Needs the owner" lists of their issues) are described in the system documents and stand until the owner corrects them; those up to 20 the owner accepted as agents' choices. The owner has said nothing of those of 53–57 yet.
+- The agents' choices of 20–58 (the "Needs the owner" lists of their issues) are described in the system documents and stand until the owner corrects them; those up to 20 the owner accepted as agents' choices. The owner has said nothing of those of 53–58 yet.
 
 The stands:
 
-- `fixmate-r0` (decisions 4 and 18): nothing of the stand left after 57; spend $3.65 of the $10 on 2026-12-10, an estimate that may undercount (the billing export is unreadable to the account). The $10 is read as the program's whole spend there. The bucket `fixmate-r0-tfstate` is the owner's, never touched. A stand is never left running between milestones. A stand of 57's image or older goes by `gcp-down` before a new one (the fake GitHub's stored format changed).
+- `fixmate-r0` (decisions 4 and 18): nothing of the stand left after 58; spend $3.69 of the $10 on 2026-12-10, an estimate that may undercount (the billing export is unreadable to the account). The $10 is read as the program's whole spend there. The bucket `fixmate-r0-tfstate` is the owner's, never touched. A stand is never left running between milestones. A stand of 57's image or older goes by `gcp-down` before a new one (the fake GitHub's stored format changed).
 - A stand's image needs a GitHub credential that pushes `stand/**`, or the image published; without it the stand stops for the owner (decision 24). The host is `aarch64`, Cloud Run runs `amd64`.
-- QA's browser answers no HTTP sign-in prompt: the Google Cloud stand's fake GitHub, behind HTTP Basic, could not be looked at in 57 (58 repairs it).
 - On a fresh stand the first staging waits for the approval of its stack and module code; QA approves with the approver's login the start prints. Published ports are reached as `host.docker.internal`.
 - The local stand's fake GitHub keeps its PRs, pushes, tokens and delivery log in memory; the Google Cloud one in its bucket. It invents what GitHub does not document: the error types of a refused `updateRefs`, PRs sharing a head branch.
 - The only HTTPS to a real service on the local stand is the IaC binary's download; GitHub's own API stays unexercised: no real App in this program ([the owner's direction](#owners-directions)).
 
-The product's known limits (58's Operations and Security model say those an operator meets; a line goes once they do):
+The product's known limits (those an operator meets are in [Operations](guide/operations.md#limits) and the [Security model](guide/security.md#accepted-risks), told once there):
 
-- One live `serve` per Store: no lease covers receipts and the signing key. MCP sessions are lost when `serve` restarts; one unreproduced `wait_staging` hang is watched.
-- Tokens (decision 11): HS256, one hour, no key rotation; refresh families not revoked on reuse; pending authorizations in memory; client metadata documents fetched uncached, private addresses not filtered.
-- Trust: no revocation, its records never removed. The config has no history, rollback, diff or revocation, and a pending one is announced nowhere but `GET /v1/config` and `sandcastle config`.
-- What the IaC prints shows in events and errors to every account in `allow`, unmasked (decision 1), a value of `env` or of an `env_secrets` variable the stack does not mark sensitive among it; Sandcastle itself shows neither.
-- Who may read the project's Cloud Run executions may read an execution's GitHub read token for its hour: converge's, and a roots execution's through the deployer's project-wide `run.viewer` ([gcp roots](gcp-roots.md#what-the-deployer-and-the-service-can)).
-- Locally a root run is a process of `serve`'s host and user. A lock left in a backend other than `gcs` is released by nobody. A foreign lock taken between Sandcastle's check and the tool's start fails that attempt. A drift run's GitHub token lives an hour and is not minted again.
-- A commit pushed straight to a root's base is flagged by nothing but the daily drift plan (open, below).
-- One App installation per config on `gcp`. A root keeps its state where its own code declares it.
+- One unreproduced `wait_staging` hang is watched. Pending browser authorizations are in memory.
+- The config has no history, rollback, diff or revocation, and a pending one is announced nowhere but `GET /v1/config` and `sandcastle config`.
+- A root keeps its state where its own code declares it.
 - Removal leaves Store tombstones, sweep records of hand-moved tags and empty registry repositories; a reclamation stops the local registry for seconds. `launches/` records are never removed.
-- `validate` checks nothing that needs the network. `approve-config` into a closed pipe panics. Import on the local adapter covers `docker_container` only.
-- Unproven against Google: the Scheduler's retries, Cloud Run's answers to a stale `etag` and a cancelled execution, whether an execution inherits its job's tag, whether a deleted tag key's name is free at once.
+- `validate` checks nothing that needs the network. Import on the local adapter covers `docker_container` only.
+- Unproven against Google: the Scheduler's retries, Cloud Run's answers to a stale `etag` and a cancelled execution, whether an execution inherits its job's tag, whether a deleted tag key's name is free at once. 59's contract points answer all but the first.
+- Once `v0.1.0` is out, its recorded data, its assets and its image never change: a fault found after it is repaired in a next version.
 
 ## Ahead
 
-Forecast on 2026-12-10: 58, then 59, the last one.
+Forecast on 2026-12-10: 59 is the last one; one more only if the release or the end-to-end set shows a fault of the product, which then goes out as the next version.
 
-58. What 57 left open (GitHub's `ci` with room in its budget, a failed apply planned again, the Google Cloud roots flow seen live to the merge, the small gaps), then all a release needs but its tag: the pipeline with a rehearsal that publishes nothing, a staging outliving an upgrade (scenario 6), the App created by the manifest flow, the documents of PRD §15.
-59. The first release `v0.1.0` (decision 26: the tag pushed, what it published checked), what 58 left open before it, and the owner's set of end-to-end smoke tests, one per scenario ([the owner's directions](#owners-directions)), real OpenTofu's saved-plan apply and merge among them.
+59. The first release `v0.1.0` (decision 26: the tag pushed, what it published checked), GitHub's `ci` on its own budget (decision 28) and the last small gaps before it (a link password on Google Cloud, the skill's links to the guides), then the owner's set of end-to-end smoke tests, one per scenario ([the owner's directions](#owners-directions)), on the milestone's stand.
 
 Open, asked and unanswered; the assumption stands until the owner says otherwise:
 
-- 59: whether the release waits for the end-to-end set (assumed not).
+- 59: whether the release waits for the end-to-end set (assumed not: the owner's direction puts the set after every milestone).
 - 59: whether the tag goes on the program's branch or on `main` once the owner merged the program's pull request #31 (assumed the branch).
 - Whether the deployer may go on reading a roots execution's GitHub read token (asked with 57; assumed yes, as it reads converge's).
 - Whether a direct push to a root's base turns the commit red too (asked with 56; assumed not).
