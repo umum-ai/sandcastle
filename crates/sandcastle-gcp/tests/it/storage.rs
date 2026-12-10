@@ -17,7 +17,7 @@ async fn the_cloud_storage_store_keeps_the_contract() {
     sandcastle_core::store::contract(&store);
     assert_eq!(
         google.names("store"),
-        ["journal/a", "journal/ab", "other/b"]
+        ["journal/a", "journal/ab", "receipts/b"]
     );
     // the generations are Cloud Storage's, not a count
     assert!(store.get("journal/ab").unwrap().unwrap().generation > 1_000);
