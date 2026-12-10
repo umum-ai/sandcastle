@@ -435,8 +435,7 @@ async fn a_merge_delivers_pull_request_closed() {
 }
 
 /// The statuses, the issues opened, the pins and a merge are in the kept
-/// state; a fake that keeps one makes no commit of a merge, and refuses a
-/// squash.
+/// state.
 #[tokio::test]
 async fn a_restarted_fake_keeps_statuses_issues_and_pins() {
     let dir = tempfile::tempdir().unwrap();
@@ -457,12 +456,9 @@ async fn a_restarted_fake_keeps_statuses_issues_and_pins() {
     let path = format!("{REPO}/issues");
     let (code, _) = send(&first, ("POST", &path), &token, issue).await;
     assert_eq!(code, StatusCode::CREATED);
-    for (path, form, code) in [
-        ("repos/demo/hello/issues/12/pin", "", 200),
-        ("repos/demo/hello/pulls/9/merge", "", 200),
-        ("repos/demo/hello/pulls/3/merge", "merge_method=squash", 501),
-    ] {
-        assert_eq!(stand(&first, path, form).await.0.as_u16(), code, "{path}");
+    for path in ["issues/12/pin", "pulls/9/merge"] {
+        let (code, _) = stand(&first, &format!("repos/demo/hello/{path}"), "").await;
+        assert_eq!(code, StatusCode::OK, "{path}");
     }
     let seen = async |router: &Router| {
         let mut seen = vec![shown(router, "/demo/hello/issues").await];
@@ -479,8 +475,6 @@ async fn a_restarted_fake_keeps_statuses_issues_and_pins() {
         before[0].contains("#12 Drift</a> <b class=\"pinned\">"),
         "{before:?}"
     );
-    for part in ["\"merged\":true", "\"merge_commit_sha\":null"] {
-        assert!(before[2].contains(part), "{part}: {before:?}");
-    }
+    assert!(before[2].contains("\"merged\":true"), "{before:?}");
     assert!(before[3].contains("\"total_count\":1"), "{before:?}");
 }

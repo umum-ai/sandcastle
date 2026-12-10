@@ -477,24 +477,23 @@ Scheduler job that runs it every 5 minutes). The stand overrides a size but the 
 `SANDCASTLE_GCP_<SIZE>` and prints what it deployed ([the
 stand](../demo/gcp.md#what-it-prints)).
 
-The stand's fake GitHub is no part of the module: `gcp-up.sh` deploys it
-beside it, one instance with CPU always allocated. Cloud Run replaces an
-instance at will (48's first walk saw it twice in ten minutes) and a
-replacement starts empty, possibly while the old instance still serves. So the
-fake keeps what it records (the PRs' and issues' states and comments, the
-default branches the stand moved, the installation tokens with their reads,
-writes and refusals, the App's delivery log) in one record of a Store: a
-directory's on the local stand (`fake-github --state-dir`), here an object of
-a bucket of the stand, `<prefix>-github-state-<number>` (`fake-github
---state-bucket`, through Cloud Storage's JSON API with the metadata server's
-token), which only the fake's own account reads and writes and `gcp-down.sh`
-removes and counts with the other buckets. Each change (a request answered, a
-delivery attempt logged) is a transaction: the fake reads the record, makes
-the change, and writes it only over the generation it read
-(`ifGenerationMatch`, as the Store's every write); when another instance wrote
-it meanwhile, the change is made again on that state, and only then answered
-and its deliveries sent: no acknowledged change is lost, and each comment's,
-token's and delivery's id is given once. A read or write Cloud Storage fails
-(it answers 429 to more than about one write a second of one object) is tried
-again five times, after waits from half a second, doubled each time; then the
-request is answered 503.
+The stand's fake GitHub is no part of the module: `gcp-up.sh` deploys it beside
+it, one instance with CPU always allocated. Cloud Run replaces an instance at
+will (48's first walk saw it twice in ten minutes) and a replacement starts
+empty, possibly while the old instance still serves. So the fake keeps what it
+records (PRs, issues, pins, comments, commit statuses, each commit pushed,
+merged or created with its tree, the branches moved, the tokens and their
+requests, the App's delivery log) in one record of a Store: a directory's
+(`fake-github --state-dir`), here an object of a bucket of the stand,
+`<prefix>-github-state-<number>` (`fake-github --state-bucket`, through Cloud
+Storage's JSON API with the metadata server's token), which only the fake's own
+account reads and writes and `gcp-down.sh` removes and counts with the other
+buckets. Each change (a request answered, a delivery attempt logged) is a
+transaction: the fake reads the record, makes the change, and writes it only
+over the generation it read (`ifGenerationMatch`, as the Store's every write);
+when another instance wrote it meanwhile, the change is made again on that
+state, and only then answered and its deliveries sent: no acknowledged change is
+lost, and each comment's, token's and delivery's id is given once. A read or
+write Cloud Storage fails (it answers 429 to more than about one write a second
+of one object) is tried again five times, after waits from half a second,
+doubled each time; then the request is answered 503.

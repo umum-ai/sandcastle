@@ -133,7 +133,8 @@ which the image's `/stand/control/demo/control/main/sandcastle.yaml` links
 to, so that two keys starting at once each serve their own),
 and its state in a bucket of its own, `<prefix>-github-state-<number>`
 (`fake-github --state-bucket`), which only its account reads and writes:
-Cloud Run replaces its instance at will, and the replacement reads it back;
+Cloud Run replaces its instance at will, and the replacement reads it back,
+the commits its merges and pushes made and the branches they moved included;
 outside the module's state); applies the second step with the image by
 digest; waits for `/v1/health` over HTTPS; runs the reconcile job once
 and waits for it (`gcloud run jobs execute … --wait`: `serve` runs no

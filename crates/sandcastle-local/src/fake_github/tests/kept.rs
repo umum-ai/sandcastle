@@ -171,9 +171,22 @@ async fn overlapping_fakes_keep_each_others_changes() {
 /// armed: the process that reads it answers on a state another one
 /// replaced meanwhile, as a replacement does whose request read the state
 /// just before the retiring instance wrote its own.
-struct Late {
+pub(super) struct Late {
     store: Arc<MemStore>,
     armed: std::sync::Mutex<Option<Versioned>>,
+}
+
+impl Late {
+    pub(super) fn over(store: Arc<MemStore>) -> Self {
+        Self {
+            store,
+            armed: std::sync::Mutex::default(),
+        }
+    }
+
+    pub(super) fn arm(&self) {
+        *self.armed.lock().unwrap() = self.store.get(super::super::persist::KEY).unwrap();
+    }
 }
 
 impl Store for Late {
@@ -200,13 +213,10 @@ impl Store for Late {
 async fn overlapping_comments_get_their_own_ids() {
     let store = Arc::new(MemStore::default());
     let retiring = kept(demo().with_state(store.clone()));
-    let late = Arc::new(Late {
-        store: store.clone(),
-        armed: std::sync::Mutex::default(),
-    });
+    let late = Arc::new(Late::over(store.clone()));
     let replacement = kept(demo().with_state(late.clone()));
     comment(&retiring, "a first").await;
-    *late.armed.lock().unwrap() = store.get(super::super::persist::KEY).unwrap();
+    late.arm();
     let first = comment(&retiring, "the retiring's").await;
     let second = comment(&replacement, "the replacement's").await;
     assert_ne!(first, second);

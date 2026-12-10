@@ -36,8 +36,8 @@
 //!   number `/_stand/tokens` gives the token that created it
 //! - a push of files to any branch, and a branch moved: see `refs`
 //!
-//! What these change lives in memory only: the kept state (`persist`) keeps
-//! none of it, and a push of files is refused 501 by a fake that keeps one.
+//! What these change or show lives in memory, and in the kept state
+//! (`persist`).
 
 use std::{collections::BTreeMap, fmt::Write as _, sync::Arc};
 
@@ -47,12 +47,14 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 
 use super::{
     Pull, Repos,
     comments::bad_credentials,
+    persist::pairs,
     pull_files::served_head,
     pulls::pull_of,
     repos::{Branch, File},
@@ -62,7 +64,7 @@ use super::{
 
 /// A commit of the Git database the fake shows beyond its branches': a
 /// test merge, or one created.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Commit {
     repo: String,
     tree: String,
@@ -73,26 +75,27 @@ struct Commit {
 }
 
 /// A PR's test merge as GitHub shows it: whether it merges, and its commit.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct TestMerge {
     mergeable: bool,
     sha: Option<String>,
 }
 
 /// How a PR's test merge is held ([`Git::holds`]).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 enum Hold {
     Pending,
     Frozen(TestMerge),
 }
 
 /// The trees and commits shown, the commits created and the holds.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub(super) struct Git {
     trees: BTreeMap<String, BTreeMap<String, File>>,
     commits: BTreeMap<String, Commit>,
     /// The SHAs of the commits created, oldest first.
     created: Vec<String>,
+    #[serde(with = "pairs")]
     holds: BTreeMap<(String, u64), Hold>,
 }
 

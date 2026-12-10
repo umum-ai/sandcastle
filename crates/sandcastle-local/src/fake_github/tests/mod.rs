@@ -19,6 +19,7 @@ mod drift;
 mod git;
 mod hooks;
 mod kept;
+mod kept_merges;
 mod oauth;
 mod pull_events;
 mod pull_files;

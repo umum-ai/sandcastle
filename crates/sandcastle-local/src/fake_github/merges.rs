@@ -8,16 +8,14 @@
 //! which: `merge`, the default, a merge commit, its parents the base's tip
 //! before it and the head; `squash` one whose only parent is that tip, so
 //! that the base does not contain the head. 422 for another value or a PR
-//! that does not merge. A fake that keeps a state keeps no such commit: its
-//! `merge` marks the PR merged alone, its base where it is and its
-//! `merge_commit_sha` null as a fixture's, and a squash is refused 501.
+//! that does not merge.
 
 use std::sync::Arc;
 
 use axum::{
     Form, Json,
     extract::{FromRequest, Path as UrlPath, Request, State},
-    http::{StatusCode, header},
+    http::header,
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
@@ -79,19 +77,12 @@ pub(super) async fn merge(
     let Some(pull) = pull_of(repos, &owner, &repo, &number) else {
         return not_found("Not Found");
     };
-    if squash && repos.state.is_some() {
-        let message = "a squash's commit is not kept: only a fake without a kept state makes one";
-        let message = Json(json!({"message": message}));
-        return (StatusCode::NOT_IMPLEMENTED, message).into_response();
-    }
     let moving = repos.moving.lock().unwrap();
     let open = (repos.states.current(pull.repo, pull.number)).is_some_and(|s| s.open);
     if !open {
         return unprocessable("Only an open pull request can be merged");
     }
-    if repos.state.is_some() {
-        repos.states.merged(pull.repo, pull.number, None);
-    } else if !repos.merge(pull, squash) {
+    if !repos.merge(pull, squash) {
         return unprocessable("The pull request does not merge onto its base");
     }
     drop(moving);

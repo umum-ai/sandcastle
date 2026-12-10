@@ -1,12 +1,13 @@
 //! The fake's kept state ([`Repos::with_state`]): what it records, kept
 //! across a restart. Everything a request or a delivery changes (the
 //! comments and their deliveries, the PRs created, the issues opened and
-//! pinned, the states of issues and PRs, the commit statuses, the pushes,
-//! the moved default branches, the user and installation tokens with their
-//! requests and revocations, the armed revocation, the switches, the
-//! App's delivery log) is one record, [`KEY`],
-//! of a [`Store`]: a directory's ([`crate::store::FsStore`]) on the local stand, a
-//! bucket's on the Google Cloud stand.
+//! pinned, the states of issues and PRs, the commit statuses, the commits
+//! pushed, made by a merge and created, the trees and test merges shown and
+//! their holds, the branches moved and the moves armed, the moved default
+//! branches, the user and installation tokens with their requests and
+//! revocations, the armed revocation, the switches, the App's delivery log)
+//! is one record, [`KEY`], of a [`Store`]: a directory's
+//! ([`crate::store::FsStore`]), or a bucket's on the Google Cloud stand.
 //!
 //! The record, not the memory, is the state: Cloud Run replaces the fake's
 //! instance at will and may start the new one while the old one still
@@ -41,9 +42,12 @@ use serde::{Deserialize, Serialize};
 use super::{
     Repos,
     comments::{Comment, Comments},
+    git::Git,
     hook_log::Entry,
     oauth::Oauth,
     opened::Opened,
+    refs::Refs,
+    repos::Branch,
     states::{Created, Status},
     statuses::CommitStatus,
     tokens::{Record, Tokens},
@@ -58,13 +62,67 @@ const RETRIES: u32 = 5;
 /// The first wait before a try again, doubled each time.
 pub(super) const BACKOFF: Duration = Duration::from_millis(500);
 
+/// A map of a key that is no string, as JSON holds it: the list of its
+/// pairs.
+pub(super) mod pairs {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(in crate::fake_github) fn serialize<K: Serialize, V: Serialize, S: Serializer>(
+        map: &BTreeMap<K, V>,
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        to.collect_seq(map)
+    }
+
+    pub(in crate::fake_github) fn deserialize<'de, K, V, D>(
+        from: D,
+    ) -> Result<BTreeMap<K, V>, D::Error>
+    where
+        K: Deserialize<'de> + Ord,
+        V: Deserialize<'de>,
+        D: Deserializer<'de>,
+    {
+        Ok(Vec::deserialize(from)?.into_iter().collect())
+    }
+}
+
+/// A file's bytes, as JSON holds them: base64.
+pub(super) mod bytes {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub(in crate::fake_github) fn serialize<S: Serializer>(
+        bytes: &[u8],
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub(in crate::fake_github) fn deserialize<'de, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Vec<u8>, D::Error> {
+        STANDARD
+            .decode(String::deserialize(from)?)
+            .map_err(D::Error::custom)
+    }
+}
+
 /// Everything the fake records, as [`KEY`] holds it.
+///
+/// shortcut: each commit pushed and each PR merged holds its whole tree, a
+/// few KiB on the stand. Name the trees by their SHA if a stand serves big
+/// ones.
 #[derive(Default, Serialize, Deserialize)]
 struct Snapshot {
     moved: BTreeMap<String, String>,
-    /// Repository → branch → count: the pushes are made again on a restore,
-    /// each the same commit as before.
-    pushes: BTreeMap<String, BTreeMap<String, usize>>,
+    #[serde(with = "pairs")]
+    pushes: BTreeMap<(String, String), Vec<Branch>>,
+    #[serde(with = "pairs")]
+    forwarded: BTreeMap<(String, String), String>,
+    git: Git,
+    refs: Refs,
     /// Repository → number → status.
     states: BTreeMap<String, BTreeMap<u64, Status>>,
     /// The PRs created, in the order created.
@@ -135,11 +193,6 @@ impl Persist {
     }
 
     fn snapshot(&self) -> Snapshot {
-        let mut pushes = BTreeMap::<_, BTreeMap<_, _>>::new();
-        for ((repo, branch), commits) in self.repos.pushes.lock().unwrap().iter() {
-            let counts = pushes.entry(repo.clone()).or_default();
-            counts.insert(branch.clone(), commits.len());
-        }
         let mut states = BTreeMap::<_, BTreeMap<_, _>>::new();
         for ((repo, n), status) in self.repos.states.0.lock().unwrap().iter() {
             states
@@ -149,7 +202,10 @@ impl Persist {
         }
         Snapshot {
             moved: self.repos.moved.lock().unwrap().clone(),
-            pushes,
+            pushes: self.repos.pushes.lock().unwrap().clone(),
+            forwarded: self.repos.forwarded.lock().unwrap().clone(),
+            git: self.repos.git.lock().unwrap().clone(),
+            refs: self.repos.refs.lock().unwrap().clone(),
             states,
             pulls: self.repos.states.created(),
             issues: self.repos.states.2.lock().unwrap().clone(),
@@ -170,33 +226,10 @@ impl Persist {
         self.repos.states.restore_created(s.pulls);
         *self.repos.states.2.lock().unwrap() = s.issues;
         *self.repos.statuses.lock().unwrap() = s.statuses;
-        let mut made = self.repos.pushes.lock().unwrap();
-        for ((repo, branch), commits) in made.iter_mut() {
-            let kept = s.pushes.get(repo).and_then(|b| b.get(branch));
-            commits.truncate(kept.copied().unwrap_or(0));
-        }
-        made.retain(|_, commits| !commits.is_empty());
-        drop(made);
-        for (repo, branches) in s.pushes {
-            for (branch, count) in branches {
-                let pulls = self.repos.states.pulls().into_iter();
-                let pull = pulls
-                    .filter(|p| p.fork.is_none())
-                    .find(|p| p.repo == repo && p.head == branch);
-                let key = (repo.clone(), branch);
-                let made = || {
-                    self.repos
-                        .pushes
-                        .lock()
-                        .unwrap()
-                        .get(&key)
-                        .map_or(0, Vec::len)
-                };
-                while let Some(pull) = pull.filter(|_| made() < count) {
-                    self.repos.push(pull);
-                }
-            }
-        }
+        *self.repos.pushes.lock().unwrap() = s.pushes;
+        *self.repos.forwarded.lock().unwrap() = s.forwarded;
+        *self.repos.git.lock().unwrap() = s.git;
+        *self.repos.refs.lock().unwrap() = s.refs;
         let states = (s.states.into_iter())
             .flat_map(|(repo, all)| all.into_iter().map(move |(n, s)| ((repo.clone(), n), s)));
         *self.repos.states.0.lock().unwrap() = states.collect();

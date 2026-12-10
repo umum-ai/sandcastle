@@ -11,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, bail};
+use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
 mod history;
@@ -49,7 +50,7 @@ pub struct Repos {
     pub(super) pushes: Mutex<BTreeMap<(String, String), Vec<Branch>>>,
     /// The branch each branch was fast-forwarded to last
     /// ([`Repos::fast_forward`]), by repository and branch.
-    forwarded: Mutex<BTreeMap<(String, String), String>>,
+    pub(super) forwarded: Mutex<BTreeMap<(String, String), String>>,
     /// Which issues and PRs were closed, reopened or merged
     /// (`/_stand/…`); shared with the comments' routes.
     pub(super) states: std::sync::Arc<super::states::States>,
@@ -77,15 +78,16 @@ impl std::fmt::Debug for Repos {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Branch {
     pub(super) sha: String,
     /// Path (with `/`) → contents and exec bit, sorted by path.
     pub(super) files: BTreeMap<String, File>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct File {
+    #[serde(with = "super::persist::bytes")]
     pub(super) contents: Vec<u8>,
     pub(super) exec: bool,
 }

@@ -50,7 +50,7 @@ pub(super) struct States(
 );
 
 /// A created PR as the kept state holds it (`persist`).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Created {
     repo: String,
     number: u64,
@@ -135,15 +135,15 @@ impl States {
     }
 
     /// Puts `kept` in place of the PRs created, leaking only those not in
-    /// memory yet (the kept state is restored at every request).
+    /// memory yet (the kept state is restored at every request). One of the
+    /// same number may be another PR, of a change made here and dropped.
     pub(super) fn restore_created(&self, kept: Vec<Created>) {
         let mut created = self.1.lock().unwrap();
         let restored = kept
             .into_iter()
             .map(|c| {
-                let known = created.iter().copied();
-                let mut known = known.filter(|p| p.repo == c.repo && p.number == c.number);
-                known.next().unwrap_or_else(|| c.leak())
+                let known = created.iter().copied().find(|p| Created::of(p) == c);
+                known.unwrap_or_else(|| c.leak())
             })
             .collect();
         *created = restored;

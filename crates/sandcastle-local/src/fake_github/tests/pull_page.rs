@@ -102,16 +102,11 @@ async fn a_pr_merged_at_its_head_shows_its_statuses_once() {
 }
 
 /// A PR merged with no `merge_commit_sha` (a fixture, its branch deleted or
-/// not, or one a fake that keeps a state marks merged) shows its head's
-/// statuses alone.
+/// not) shows its head's statuses alone.
 #[tokio::test]
 async fn a_pr_merged_by_no_commit_shows_its_heads_statuses() {
-    let dir = tempfile::tempdir().unwrap();
-    let repos = demo().with_state_dir(dir.path()).unwrap();
-    let kept = app_of(repos);
-    let (code, _) = stand(&kept, "repos/demo/hello/pulls/9/merge", "").await;
-    assert_eq!(code, StatusCode::OK);
-    for (router, n) in [(&app_router(), 6), (&app_router(), 11), (&kept, 9)] {
+    let router = &app_router();
+    for n in [6, 11] {
         let merged = pull(router, n).await;
         assert_eq!(
             (&merged["merged"], &merged["merge_commit_sha"]),

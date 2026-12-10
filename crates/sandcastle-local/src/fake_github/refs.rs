@@ -22,8 +22,8 @@
 //!   to a commit created (`git`) serves that commit's tree wherever a
 //!   branch's is served. Each call is counted, refused or not
 //! - `GET /_stand/update-refs` → `{calls, drop_next, armed: [{repo, branch,
-//!   move}]}`: the `updateRefs` calls received since the fake started, and
-//!   what is armed; `POST /_stand/update-refs/drop-next` → `{drop_next:
+//!   move}]}`: how many `updateRefs` calls the fake received, and what is
+//!   armed; `POST /_stand/update-refs/drop-next` → `{drop_next:
 //!   true}`: the next `updateRefs` takes effect, then is answered 502, as an
 //!   answer lost on its way
 //! - `POST /_stand/repos/{owner}/{repo}/branches/{branch}/push`, someone
@@ -52,9 +52,7 @@
 //! as GitHub's does not: it is that branch's commit when the PR was opened
 //! or its head last moved, for an open PR as for a merged one.
 //!
-//! What these change lives in memory only: the kept state (`persist`) keeps
-//! none of it (but the PRs' states), and a push is refused 501 by a fake
-//! that keeps one.
+//! What these change lives in memory, and in the kept state (`persist`).
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -64,12 +62,14 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{
     Pull, Repos,
     git::unprocessable,
     graphql,
+    persist::pairs,
     pulls::repo_id,
     repos::{Branch, File, commit_sha},
     request::{RepoRef, not_found},
@@ -77,7 +77,7 @@ use super::{
 };
 
 /// A move of a branch by someone else.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 enum Move {
     /// A commit of these edits (a text, or `null` to remove).
     Files(Map<String, Value>),
@@ -86,20 +86,23 @@ enum Move {
 }
 
 /// The `updateRefs` calls received and the moves armed.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub(super) struct Refs {
     calls: u64,
     drop_next: bool,
+    #[serde(with = "pairs")]
     armed: BTreeMap<(String, String), Move>,
     /// The head of each PR a move merged, as it was then: what the PR
     /// shows from then on, whatever its head branch does after.
+    #[serde(with = "pairs")]
     pub(super) merged: BTreeMap<(String, u64), Branch>,
     /// The commit each PR a move merged had its changes compared from just
     /// before that move: its files stay those of the merge, whatever its
     /// base branch does after (a fast-forward to its head branch included).
+    #[serde(with = "pairs")]
     pub(super) merged_from: BTreeMap<(String, u64), Branch>,
-    /// The `base.sha` of each PR created, or whose head moved, since the
-    /// start ([`Repos::shown_base`]).
+    /// The `base.sha` of each PR created, or whose head moved ([`Repos::shown_base`]).
+    #[serde(with = "pairs")]
     bases: BTreeMap<(String, u64), String>,
 }
 
@@ -289,14 +292,6 @@ pub(super) async fn push_files(
     UrlPath((owner, repo, branch)): RepoRef,
     Json(body): Json<Value>,
 ) -> Response {
-    if repos.state.is_some() {
-        let message = "a push of files is not kept: only a fake without a kept state takes one";
-        return (
-            StatusCode::NOT_IMPLEMENTED,
-            Json(json!({"message": message})),
-        )
-            .into_response();
-    }
     let full_name = format!("{owner}/{repo}");
     let moving = repos.moving.lock().unwrap();
     if let Some(to) = body["to"].as_str() {

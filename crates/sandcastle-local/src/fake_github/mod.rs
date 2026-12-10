@@ -307,11 +307,11 @@
 //! it keeps a state ([`Repos::with_state`]; `fake-github --state-dir` or
 //! `--state-bucket`): then everything a request or a delivery changes (the
 //! comments and deliveries, the PRs created, the issues opened and pinned,
-//! the issues' and PRs' states, the commit statuses, the pushes,
-//! the moved default branches, the user and installation tokens with their
-//! requests and revocations, the armed revocation, the switches, the App's
-//! delivery log) is one record of a Store, and each change a transaction on
-//! it (`persist`).
+//! the issues' and PRs' states, the commit statuses, the commits pushed,
+//! merged and created, the branches moved, the moved default branches, the
+//! user and installation tokens with their requests and revocations, the
+//! armed revocation, the switches, the App's delivery log) is one record of
+//! a Store, and each change a transaction on it (`persist`).
 //!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
 //!
