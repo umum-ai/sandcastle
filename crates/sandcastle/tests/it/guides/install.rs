@@ -1,7 +1,11 @@
 //! The install guide's example, from a fresh project to its config's approval: what the guide has
 //! the reader make and grant is what the example config needs.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use sandcastle_core::{
     clock::ManualClock,
@@ -11,7 +15,33 @@ use sandcastle_core::{
 };
 use sandcastle_gcp::{credentials::Credentials, double::Google, secrets::SecretManager};
 
+use xtask::release::{BINARIES, SUMS};
+
 use super::{archive, blocks, read};
+
+/// The guide has its reader download the release's files, each under its name there, and no other: no
+/// name of a file of the release stands in it that the release does not publish.
+#[test]
+fn the_install_guide_downloads_the_assets_of_the_release() {
+    let guide = read("docs/guide/install.md");
+    let before = guide.split("\n## 1. ").next().unwrap();
+    let (_, listed) = before
+        .split_once("](https://github.com/umum-ai/sandcastle/releases)")
+        .unwrap();
+    let named = |text: &str| -> BTreeSet<String> {
+        (text.split('`').skip(1).step_by(2))
+            .filter(|code| code.starts_with("sandcastle-") || code.contains("SUMS"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let assets = BINARIES.into_iter().chain([xtask::archive::NAME, SUMS]);
+    let assets: BTreeSet<String> = assets.map(str::to_owned).collect();
+    assert_eq!(named(listed), assets);
+    // and nothing is downloaded from a release by an address of its own
+    for rest in guide.split("sandcastle/releases").skip(1) {
+        assert!(rest.starts_with(')'), "{rest:.40}");
+    }
+}
 
 /// The variables file the guide gives for `bootstrap/gcp`.
 fn variables(guide: &str) -> BTreeMap<String, hcl::Value> {

@@ -10,9 +10,10 @@ end](#on-one-machine).
 You need `gcloud`, OpenTofu 1.13 or later (`tofu`), `crane`, and from the
 [release](https://github.com/umum-ai/sandcastle/releases) you install:
 
-- the `sandcastle` binary for your machine (on macOS
-  `sandcastle-aarch64-apple-darwin`), made executable and put on your `PATH` as
-  `sandcastle`;
+- the `sandcastle` binary for your machine, made executable and put on your
+  `PATH` as `sandcastle`: `sandcastle-aarch64-apple-darwin` for macOS,
+  `sandcastle-x86_64-unknown-linux-musl` or
+  `sandcastle-aarch64-unknown-linux-musl` for Linux;
 - `sandcastle-docs.tar.gz`, unpacked: these documents, `bootstrap/gcp` and the
   example stack. Keep the directory: you apply `bootstrap/gcp` from it.
 
