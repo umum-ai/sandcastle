@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 
 use super::{End, Pause, Ran};
 
+pub(super) type Change = Box<dyn FnOnce(&super::Runs) + Send>;
+
 #[derive(Default)]
 pub(super) struct Inner {
     /// Each job by its full name.
@@ -30,8 +32,8 @@ pub(super) struct Inner {
     /// arguments and environment.
     pub lost: Option<(String, Vec<String>, BTreeMap<String, String>)>,
     pub page: Option<usize>,
-    /// A job made anew right after a `GET` of it answers.
-    pub replace: Option<String>,
+    /// What happens to a job right before its next run ([`super::Runs::before_run`]).
+    pub before: Option<(String, Change)>,
     /// Counts what was made, so that no `uid`, `etag` or name repeats.
     pub made: u64,
     /// Times what is made and ended (else the system's clock).
@@ -44,7 +46,13 @@ pub(super) struct Job {
     pub creator: String,
     pub created: String,
     pub etag: String,
+    /// Moved by a change of its template ([`super::Runs::change`]).
+    pub generation: u64,
     pub tasks: usize,
+    /// The name and `createTime` of the last execution made of it, and how
+    /// many were.
+    pub latest: Option<(String, String)>,
+    pub runs: u64,
 }
 
 pub(super) struct Execution {
@@ -83,14 +91,22 @@ impl Job {
             creator: creator.into(),
             created: rfc3339(at),
             etag: format!("\"j{made}\""),
+            generation: 1,
             tasks,
+            latest: None,
+            runs: 0,
         }
     }
 
     pub fn resource(&self, name: &str) -> Value {
-        json!({"name": name, "uid": self.uid, "labels": self.labels, "creator": self.creator,
-            "createTime": self.created, "etag": self.etag,
-            "template": {"taskCount": self.tasks}})
+        let mut body = json!({"name": name, "uid": self.uid, "labels": self.labels,
+            "creator": self.creator, "createTime": self.created, "etag": self.etag,
+            "generation": self.generation.to_string(), "template": {"taskCount": self.tasks}});
+        if let Some((execution, at)) = &self.latest {
+            body["latestCreatedExecution"] = json!({"name": execution, "createTime": at});
+            body["executionCount"] = json!(self.runs);
+        }
+        body
     }
 }
 
@@ -108,20 +124,9 @@ impl Inner {
         execution.unwrap_or_else(|| panic!("no execution {name}"))
     }
 
-    /// Makes the job `name` anew with its labels and tasks, as its creator
-    /// now.
-    pub fn replace(&mut self, name: &str) {
-        let Some(old) = self.jobs.get(name) else {
-            return;
-        };
-        let (labels, creator, tasks) = (old.labels.clone(), old.creator.clone(), old.tasks);
-        let now = self.now();
-        let job = Job::new(&mut self.made, labels, &creator, now, tasks);
-        self.jobs.insert(name.into(), job);
-    }
-
     /// A new execution of `job`, named as Cloud Run names them: the job's
-    /// name, `-`, five lowercase letters or digits.
+    /// name, `-`, five lowercase letters or digits. It leaves its trace on
+    /// the job: its latest execution and a new `etag`, nothing else.
     pub fn create(&mut self, job: &str, args: Vec<String>, env: BTreeMap<String, String>) -> Ran {
         self.made += 1;
         // An odd constant: a bijection, so no two executions share a suffix
@@ -139,12 +144,19 @@ impl Inner {
             args,
             env,
         };
-        let tasks = self.jobs.get(job).map_or(1, |j| j.tasks);
+        let created = rfc3339(self.now());
+        let mut tasks = 1;
+        if let Some(job) = self.jobs.get_mut(job) {
+            tasks = job.tasks;
+            job.etag = format!("\"j{}\"", self.made);
+            job.latest = Some((ran.name.clone(), created.clone()));
+            job.runs += 1;
+        }
         self.executions.push(Execution {
             job: job.into(),
             ran: ran.clone(),
             uid: uid(self.made),
-            created: rfc3339(self.now()),
+            created,
             tasks: vec![None; tasks],
             ended: None,
             cancelled: false,

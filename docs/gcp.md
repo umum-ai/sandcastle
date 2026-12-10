@@ -249,17 +249,31 @@ before the probes (`CloudRunJobs`, `jobs.rs`, Cloud Run Admin API v2, as
 the converge identity). For each job, in the declared order:
 
 - `jobs.get`: a job not labelled both `sandcastle=<name>` and
-  `sandcastle-instance=<instance>` is refused naming it, never run (a stack
-  cannot have Sandcastle run another staging's or instance's job);
+  `sandcastle-instance=<instance>` is refused naming it, nothing run (a stack
+  cannot have Sandcastle run another staging's or instance's job; one that
+  becomes another's in the moment of its start is below);
 - `executions.list`, every page: each execution with no `completionTime`,
   whichever start or seq launched it, is awaited to its end first, so two
   never run at once ([recovery](gcp-recovery.md#mid-migration));
-- `jobs.run` with the `etag` read: a job changed or replaced since its
-  labels were checked is refused by Cloud Run (`409 ABORTED`) and the
-  migration names it, nothing run;
+- `jobs.get` again, right before the start: a job whose labels, `uid` or
+  `generation` are no longer those of the first read is refused naming it,
+  nothing run. The labels are compared themselves, as no document says that a
+  change of them moves the `generation`; what a run leaves on the job (its
+  latest execution, its `etag`) is no change;
+- `jobs.run`, with no `etag`: Cloud Run ignores one and runs the job as it is
+  at that moment ([`contract_stale_etag`](gcp-tests.md#the-contract-tests));
+- `jobs.get` once more, right after the start was accepted. A job found
+  changed, gone or not to be read leaves the execution unconfirmed: it may have
+  run another staging's job. It is awaited to its end as any other, never
+  cancelled, and only then the migration fails with Sandcastle's own message,
+  which names the job and says why. Cloud Logging is not asked for its
+  output, since the log view holds every job of the project;
 - the execution is read every second on the clock until its
   `completionTime`, never until its first finished task (a job may have
-  several); cancelled as a whole (its `Completed` condition's
+  several). A read that fails is asked again: the staging's lease is not given
+  up while a migration may still run. An execution Cloud Run no longer knows
+  (`404`) is awaited no more, and the migration fails at once, saying it is
+  gone. Cancelled as a whole (its `Completed` condition's
   `executionReason: CANCELLED`) it "was cancelled", whatever its tasks did;
   else its counts: a failed task's last attempt's `exitCode` (`tasks.list`)
   where Google reports one ("exited with code N"), else "failed with no
@@ -283,6 +297,18 @@ failing migration ends the seq `failed` at `migrate` with its message, the
 excerpt and that link, the same over MCP, REST and the CLI. The job is the
 stack's: a destroy removes it with the IaC destroy, and no pass sweeps
 Cloud Run jobs ([removal](removal.md)).
+
+Two things the read after the start does not hold:
+
+- A change undone before that read is not seen when it moved neither `uid` nor
+  `generation`, such as labels changed and put back: the run counts as the
+  migration, and its output is shown.
+- The failure holds once the converge has recorded it. One killed before that
+  (at the start, during the wait, right before its record) leaves what it saw
+  unrecorded: the next start awaits the execution, checks the job and runs it
+  anew, and the seq may reach `ready` by that checked run.
+
+The acceptance tests `gcp_migrations` hold each refusal and failure.
 
 ## The Store's and the buckets' keys
 

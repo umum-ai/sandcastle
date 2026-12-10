@@ -6,7 +6,7 @@
 //!
 //! - reads the job (`GET …/jobs/{job}`) and refuses it unless it is
 //!   labelled `sandcastle=<name>` and `sandcastle-instance=<instance>`: a
-//!   stack cannot have Sandcastle run another staging's or instance's job;
+//!   stack cannot name another staging's or instance's job to have it run;
 //! - settles every execution of the job that has not completed (no
 //!   `completionTime`), on every page of `executions.list`, whichever start
 //!   or seq launched it: it awaits each to its end. A converge killed after
@@ -14,9 +14,22 @@
 //!   with no record of Sandcastle's own; awaited, never cancelled, as a
 //!   migration stopped half-way may leave half its changes, and Cloud Run
 //!   may start a cancelled execution's container late. Never two at once;
-//! - runs the version read: `jobs.run` carries its `etag`, which Cloud Run
-//!   refuses (`409 ABORTED`) once the job changed since;
-//! - awaits the execution's end on the clock, every [`POLL`]: its
+//! - reads the job again right before its start and refuses it, nothing run,
+//!   when its labels, `uid` or `generation` are no longer those checked: the
+//!   wait may have been long;
+//! - starts it (`jobs.run`). No call of Cloud Run's starts a job only as it
+//!   was read: `jobs.run` ignores the `etag` it is given (`docs/gcp-tests.md`,
+//!   `contract_stale_etag`), so none is sent;
+//! - reads the job once more right after the start. Found changed, gone or not
+//!   read, the execution is not confirmed as the staging's migration, and the
+//!   migration fails once it ended. Its output is never asked for: the log
+//!   view holds every job of the project, and it may be another staging's. A
+//!   change undone before this read that moved neither `uid` nor `generation`
+//!   (labels changed and put back) is not seen;
+//! - awaits the execution's end on the clock, every [`POLL`], before it tells
+//!   any failure, as the staging's lease must not go while a migration may
+//!   run: a read that fails is asked again, and only an execution Cloud Run no
+//!   longer knows (404) is awaited no more. Its end is its
 //!   `completionTime`, never its first finished task (a job may have
 //!   several), its result cancelled when its `Completed` condition says
 //!   the execution was (`executionReason: CANCELLED`), else its counts: a
@@ -61,13 +74,16 @@ pub struct CloudRunJobs {
     clock: Arc<dyn Clock>,
 }
 
-/// The fields of a `Job` read here.
-#[derive(Deserialize)]
+/// What of a `Job` two reads of it compare. Its labels too: no document says
+/// that a change of them moves the `generation`. A run moves none of the
+/// three, only the job's `etag` and its latest execution.
+#[derive(Deserialize, PartialEq, Eq)]
 struct Job {
     #[serde(default)]
     labels: std::collections::BTreeMap<String, String>,
-    #[serde(default)]
-    etag: String,
+    uid: String,
+    /// An int64, which the proto3 JSON mapping gives as a string.
+    generation: String,
 }
 
 /// The fields of an `Execution` read here (proto3 JSON leaves a count at 0
@@ -177,13 +193,7 @@ impl CloudRunJobs {
         body: Option<&Value>,
     ) -> anyhow::Result<T> {
         let (status, answer) = self.send(method.clone(), url, body).await?;
-        if !status.is_success() {
-            bail!(
-                "{method} {url}: {status}: {}",
-                String::from_utf8_lossy(&answer).trim()
-            );
-        }
-        serde_json::from_slice(&answer).with_context(|| format!("the answer of {method} {url}"))
+        parsed(&method, url, status, &answer)
     }
 
     /// Every item of a list at `url`, every page read: its executions or
@@ -205,14 +215,26 @@ impl CloudRunJobs {
         }
     }
 
+    /// The resource at `url`, `None` when Cloud Run knows none (404).
+    async fn get<T: DeserializeOwned>(&self, url: &str) -> anyhow::Result<Option<T>> {
+        let (status, answer) = self.send(Method::GET, url, None).await?;
+        if status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        parsed(&Method::GET, url, status, &answer).map(Some)
+    }
+
     /// The execution `execution` once it completed: read now, then every
-    /// [`POLL`] on the clock.
-    async fn completed(&self, execution: &Execution) -> anyhow::Result<Execution> {
+    /// [`POLL`] on the clock; `None` when Cloud Run no longer knows it. A
+    /// read that fails says nothing of its end: it is asked again.
+    async fn completed(&self, execution: &Execution) -> Option<Execution> {
         let url = format!("{}/v2/{}", self.run, execution.name);
         loop {
-            let read: Execution = self.call(Method::GET, &url, None).await?;
-            if read.completion_time.is_some() {
-                return Ok(read);
+            match self.get::<Execution>(&url).await {
+                Ok(None) => return None,
+                Ok(Some(read)) if read.completion_time.is_some() => return Some(read),
+                Ok(Some(_)) => {}
+                Err(e) => eprintln!("awaiting a migration, asked again: {e:#}"),
             }
             self.clock.sleep(POLL).await;
         }
@@ -245,6 +267,22 @@ impl CloudRunJobs {
     }
 }
 
+/// The JSON of `answer` when `status` is a success.
+fn parsed<T: DeserializeOwned>(
+    method: &Method,
+    url: &str,
+    status: StatusCode,
+    answer: &[u8],
+) -> anyhow::Result<T> {
+    if !status.is_success() {
+        bail!(
+            "{method} {url}: {status}: {}",
+            String::from_utf8_lossy(answer).trim()
+        );
+    }
+    serde_json::from_slice(answer).with_context(|| format!("the answer of {method} {url}"))
+}
+
 /// How long a failed execution's output is read again at most, after its
 /// end; how far apart two reads that agree must be; how often it is read.
 const SETTLE_MAX: Duration = Duration::from_mins(2);
@@ -259,18 +297,13 @@ impl Jobs for CloudRunJobs {
         }
         let full = format!("{}/jobs/{job}", self.parent);
         let url = format!("{}/v2/{full}", self.run);
-        let (status, body) = self.send(Method::GET, &url, None).await?;
-        if status == StatusCode::NOT_FOUND {
-            bail!("migration job {job}: no Cloud Run job {full}");
-        }
-        anyhow::ensure!(
-            status.is_success(),
-            "migration job {job}: GET {url}: {status}: {}",
-            String::from_utf8_lossy(&body).trim()
-        );
-        let found: Job =
-            serde_json::from_slice(&body).with_context(|| format!("the answer of GET {url}"))?;
-        let label = |key: &str| found.labels.get(key).map(String::as_str);
+        let read = async || {
+            let found = self.get::<Job>(&url).await;
+            let found = found.with_context(|| format!("migration job {job}"))?;
+            found.with_context(|| format!("migration job {job}: no Cloud Run job {full}"))
+        };
+        let checked = read().await?;
+        let label = |key: &str| checked.labels.get(key).map(String::as_str);
         if label("sandcastle") != Some(name) || label("sandcastle-instance") != Some(&self.instance)
         {
             bail!(
@@ -281,30 +314,40 @@ impl Jobs for CloudRunJobs {
         let pages = self.pages(&format!("{url}/executions")).await?;
         let unfinished = pages.into_iter().flat_map(|p| p.executions);
         for execution in unfinished.filter(|e| e.completion_time.is_none()) {
-            self.completed(&execution).await?;
+            self.completed(&execution).await;
         }
-        let body = json!({ "etag": found.etag });
-        let (status, answer) = self
-            .send(Method::POST, &format!("{url}:run"), Some(&body))
-            .await?;
-        if matches!(
-            status,
-            StatusCode::CONFLICT | StatusCode::PRECONDITION_FAILED
-        ) {
+        if read().await? != checked {
             bail!(
                 "migration job {job}: the Cloud Run job {full} changed since its labels were checked; not run"
             );
         }
-        anyhow::ensure!(
-            status.is_success(),
-            "migration job {job}: POST {url}:run: {status}: {}",
-            String::from_utf8_lossy(&answer).trim()
-        );
-        let operation: Operation = serde_json::from_slice(&answer)
-            .with_context(|| format!("the answer of POST {url}:run"))?;
-        let execution = self.completed(&operation.metadata).await?;
-        let exit = self.exit(&execution).await?;
-        let output = self.output(job, &execution, exit != Exit::Code(0)).await?;
-        Ok(JobRun { exit, output })
+        let run = format!("{url}:run");
+        let started = self.call(Method::POST, &run, Some(&json!({}))).await;
+        let started: Operation = started.with_context(|| format!("migration job {job}"))?;
+        let unconfirmed = match self.get::<Job>(&url).await {
+            Ok(Some(now)) if now == checked => None,
+            Ok(Some(_)) => Some(format!(
+                "the Cloud Run job {full} changed between the read right before its start and the one right after it"
+            )),
+            Ok(None) => Some(format!("the Cloud Run job {full} is gone since its start")),
+            Err(e) => Some(format!(
+                "the Cloud Run job {full} could not be read again after its start, so the run could not be confirmed ({e:#})"
+            )),
+        };
+        let id = started.metadata.id();
+        match (self.completed(&started.metadata).await, unconfirmed) {
+            (Some(execution), None) => {
+                let exit = self.exit(&execution).await?;
+                let output = self.output(job, &execution, exit != Exit::Code(0)).await?;
+                Ok(JobRun { exit, output })
+            }
+            (Some(_), Some(why)) => bail!(
+                "migration job {job}: {why}; its execution {id} has ended and does not count as the migration, and its output is not shown"
+            ),
+            (None, why) => bail!(
+                "migration job {job}: the execution {id} of the Cloud Run job {full} is gone, Cloud Run no longer knows it{}",
+                why.map_or_else(String::new, |why| format!("; {why}"))
+            ),
+        }
     }
 }

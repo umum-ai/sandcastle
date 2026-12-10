@@ -1,6 +1,7 @@
 //! A converge execution killed mid-migration on `gcp` settings
 //! (`docs/gcp-recovery.md`): once Cloud Run accepted its `jobs.run`, its
-//! answer held (never read), or once the execution it read shows running.
+//! answer held (never read), once the execution it read shows running, or
+//! while it awaits the execution of a job it found changed.
 //! The next pass counts it dead and starts the seq again; that start finds
 //! the migration's execution on Cloud Run with no record of Sandcastle's own
 //! and awaits it to its end before it runs the job again: never two
@@ -60,7 +61,7 @@ async fn recovers(stand: &Arc<Stand>) {
 async fn killed_once_cloud_run_accepted_the_run_its_answer_held() {
     let (stand, serve) = stand(1).await;
     stand.google.run.pause_runs_of(MIGRATE, Pause::After);
-    hold(&stand, &serve).await;
+    hold(&stand, &serve, Migrations::Hold).await;
     stand.google.run.paused().await;
     recovers(&stand).await;
 }
@@ -68,9 +69,25 @@ async fn killed_once_cloud_run_accepted_the_run_its_answer_held() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn killed_once_the_execution_shows_running() {
     let (stand, serve) = stand(1).await;
-    hold(&stand, &serve).await;
+    hold(&stand, &serve, Migrations::Hold).await;
     stand.migration().await;
     // the run answered: the execution awaited on the clock
+    stand
+        .clock
+        .until_sleeping_within(Duration::from_secs(1))
+        .await;
+    recovers(&stand).await;
+}
+
+/// The job changed right before its start, which the converge saw right after
+/// it and did not record: the next start checks the job as it is now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn killed_while_it_awaits_the_execution_of_a_job_found_changed() {
+    let (stand, serve) = stand(1).await;
+    (stand.google.run).before_run(MIGRATE, |runs| runs.change(MIGRATE));
+    hold(&stand, &serve, Migrations::Hold).await;
+    stand.migration().await;
+    // it read the job again before its first wait on the clock
     stand
         .clock
         .until_sleeping_within(Duration::from_secs(1))

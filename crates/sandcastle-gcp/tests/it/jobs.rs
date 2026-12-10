@@ -1,8 +1,9 @@
 //! The `Jobs` on Cloud Run jobs against the double: how long a failed
-//! execution's output is read again.
+//! execution's output is read again; and the double's own `jobs.run`.
 
 use std::{sync::Arc, time::Duration};
 
+use reqwest::Method;
 use sandcastle_core::{
     clock::{Clock, ManualClock},
     providers::{Exit, Jobs},
@@ -13,6 +14,7 @@ use sandcastle_gcp::{
     double::{Google, run::End},
     jobs::{CloudRunJobs, view},
 };
+use serde_json::{Value, json};
 
 const JOB: &str = "projects/p/locations/europe-west1/jobs/migrate";
 
@@ -91,4 +93,42 @@ async fn read_failed(late: Option<u64>) -> (String, usize) {
     };
     assert!(uri.contains("logs/viewer?execution="), "{uri}");
     (last.to_owned(), google.logging.requests().len())
+}
+
+/// The double itself: a run request with an `etag` no longer the job's, or one
+/// that never was, starts the job as it stands now, as Cloud Run did
+/// (`contract_stale_etag`), and leaves its trace on the job.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_double_ignores_the_etag_of_a_run_and_runs_the_job_as_it_stands() {
+    let google = Arc::new(Google::default());
+    google.accept("token");
+    let base = google.clone().serve().await;
+    let labels = [("sandcastle", "demo")];
+    let call = async |method, path: &str, body: Value| -> Value {
+        let request = reqwest::Client::new().request(method, format!("{base}/v2/{path}"));
+        let request = request
+            .bearer_auth("token")
+            .header("Content-Type", "application/json");
+        let answer = request.body(body.to_string()).send().await.unwrap();
+        assert_eq!(answer.status(), 200, "{path}");
+        serde_json::from_slice(&answer.bytes().await.unwrap()).unwrap()
+    };
+    (google.run).labelled_job(JOB, &labels, "deployer", Duration::ZERO, 1);
+    let read = call(Method::GET, JOB, json!({})).await;
+    (google.run).labelled_job(JOB, &labels, "deployer", Duration::ZERO, 2);
+    for etag in [read["etag"].clone(), json!("\"never\"")] {
+        let before = call(Method::GET, JOB, json!({})).await;
+        assert_ne!(before["etag"], etag);
+        let run = format!("{JOB}:run");
+        let started = call(Method::POST, &run, json!({"etag": etag})).await;
+        assert_eq!(started["metadata"]["taskCount"], 2, "{started}");
+        let after = call(Method::GET, JOB, json!({})).await;
+        let last = google.run.executions().pop().unwrap().name;
+        assert_eq!(after["latestCreatedExecution"]["name"], last, "{after}");
+        assert_ne!(after["etag"], before["etag"]);
+        for kept in ["uid", "generation", "labels"] {
+            assert_eq!(after[kept], before[kept], "{kept}");
+        }
+    }
+    assert_eq!(google.run.executions().len(), 2);
 }

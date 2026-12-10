@@ -3,19 +3,22 @@
 //! of it is an execution of that job, after the apply and before the probes,
 //! its result the execution's (not its first task's), its output read from
 //! Cloud Logging through the instance's log view. A failing migration reads
-//! the same over REST, MCP and the CLI. A job without both labels, or
-//! replaced after its labels were checked, is refused naming it, never run.
+//! the same over REST, MCP and the CLI. A job without both labels when it is
+//! checked, or changed while an earlier execution of it is awaited, is refused
+//! naming it, never run; one found changed, or not to be read, right after its
+//! start fails the migration once its execution ended, its output not asked
+//! for.
 
 use std::{sync::Arc, time::Duration};
 
-use axum::body::Body;
+use axum::{body::Body, http::StatusCode};
 use http_body_util::BodyExt;
 use sandcastle_core::{
     clock::Clock,
     faults::Faults,
     staging::{ResultBlock, Status},
 };
-use sandcastle_gcp::double::run::{End, Ran};
+use sandcastle_gcp::double::run::{End, Ran, Runs};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -23,7 +26,7 @@ use crate::{
     common::router::call_as,
     gcp_installations::cli,
     gcp_world::{
-        AGENT, CONFIG, Ended, Migrations, Serve, Stand, exchange,
+        AGENT, CONFIG, Ended, Migrations, Serve, Stand, TOKEN, exchange,
         executions::MIGRATED,
         rest,
         walk::{create, events, get, ready},
@@ -33,6 +36,10 @@ use crate::{
 pub const NAME: &str = "first";
 pub const SHORT: &str = "sc-first-hello-migrate";
 pub const MIGRATE: &str = "projects/p/locations/europe-west1/jobs/sc-first-hello-migrate";
+
+/// The labels of `NAME`'s migration job, and of another staging's.
+const OWN: [(&str, &str); 2] = [("sandcastle", NAME), ("sandcastle-instance", "sc")];
+const ANOTHERS: [(&str, &str); 2] = [("sandcastle", "other"), ("sandcastle-instance", "sc")];
 
 /// The stand, its stack declaring hello's migration job of `tasks` tasks,
 /// and its `serve`.
@@ -76,16 +83,16 @@ pub async fn opened(serve: &Serve, link: &str) -> String {
 /// A create of `NAME` that approves nothing (the stack approved by a ready
 /// staging `warm` first), its migration held: the execution of the job.
 async fn held(stand: &Arc<Stand>, serve: &Serve) -> Ran {
-    hold(stand, serve).await;
+    hold(stand, serve, Migrations::Hold).await;
     stand.migration().await
 }
 
 /// A create of `NAME` begun, the stack approved by a ready staging `warm`
-/// first, the migrations held from now on.
-pub async fn hold(stand: &Arc<Stand>, serve: &Serve) {
+/// first, the migrations held, or `doing` otherwise, from now on.
+pub async fn hold(stand: &Arc<Stand>, serve: &Serve, doing: Migrations) {
     ready(stand, serve, "warm", json!({})).await;
     stand.migration().await;
-    *stand.migrations.lock().unwrap() = Migrations::Hold;
+    *stand.migrations.lock().unwrap() = doing;
     let agent = exchange(&serve.router, AGENT).await;
     let body = json!({"name": NAME});
     let (status, handle) = rest(&serve.router, "POST", "/v1/stagings", &agent, body).await;
@@ -167,7 +174,12 @@ async fn create_then_update_runs_the_recorded_job_on_both_seqs() {
         "{update:?}"
     );
     assert_eq!(stand.google.run.jobs()[MIGRATE], uid);
-    assert_eq!(runs_of(&stand, MIGRATE).len(), 2);
+    let runs = runs_of(&stand, MIGRATE);
+    assert_eq!(runs.len(), 2);
+    // each run left its trace on the job, which is no change of it
+    let (_, job) = called(&stand, reqwest::Method::GET, MIGRATE).await;
+    assert_eq!(job["executionCount"], 2, "{job}");
+    assert_eq!(job["latestCreatedExecution"]["name"], runs[1].name, "{job}");
     for seq in [1, 2] {
         let events = events(&serve, NAME, seq).await;
         let ended = events
@@ -275,37 +287,192 @@ async fn an_execution_cancelled_after_a_task_failed_reads_cancelled() {
 }
 
 /// The job relabelled after the apply: with another instance, then with
-/// another staging; then replaced between the check of its labels and its
-/// run. Each update is refused naming the job, and runs no execution of it.
+/// another staging. Each update is refused naming the job, and runs no
+/// execution of it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_mislabelled_or_replaced_job_is_refused_and_never_run() {
     let (stand, serve) = stand(1).await;
     ready(&stand, &serve, NAME, json!({})).await;
-    let wrong: [&[(&str, &str)]; 2] = [
-        &[("sandcastle", NAME), ("sandcastle-instance", "other")],
-        &[("sandcastle", "other"), ("sandcastle-instance", "sc")],
-    ];
-    for (seq, labels) in (2..).zip(wrong) {
+    let instance = [("sandcastle", NAME), ("sandcastle-instance", "other")];
+    for (seq, labels) in (2..).zip([instance, ANOTHERS]) {
         // relabelled in place: the state still holds its uid
-        stand.google.run.relabel(MIGRATE, labels);
+        stand.google.run.relabel(MIGRATE, &labels);
         let result = create(&stand, &serve, NAME, json!({})).await;
-        let error = result.error.clone().unwrap();
-        assert_eq!(
-            (result.seq, error.step.as_str()),
-            (seq, "migrate"),
-            "{result:?}"
-        );
-        assert!(error.message.contains(MIGRATE), "{}", error.message);
-        assert!(error.message.contains("not labelled"), "{}", error.message);
+        assert_eq!(result.seq, seq, "{result:?}");
+        refused(&result, "not labelled");
         assert_eq!(runs_of(&stand, MIGRATE).len(), 1, "{result:?}");
     }
-    let labels = [("sandcastle", NAME), ("sandcastle-instance", "sc")];
-    stand.google.run.relabel(MIGRATE, &labels);
-    stand.google.run.replace_after_get(MIGRATE);
-    let result = create(&stand, &serve, NAME, json!({})).await;
+}
+
+/// `method` of the Cloud Run resource `path`: its status and body.
+async fn called(stand: &Stand, method: reqwest::Method, path: &str) -> (u16, Value) {
+    let url = format!("{}/v2/{path}", stand.base);
+    let request = reqwest::Client::new().request(method, url);
+    let request = request.bearer_auth(TOKEN).json(&json!({}));
+    let answer = request.send().await.unwrap();
+    (answer.status().as_u16(), answer.json().await.unwrap())
+}
+
+/// `result` failed at `migrate`, its message Sandcastle's own: it names the
+/// job and says `why`, and stands alone where an output would.
+fn refused(result: &ResultBlock, why: &str) {
+    assert_eq!(result.status, Status::Failed, "{result:?}");
     let error = result.error.clone().unwrap();
     assert_eq!(error.step, "migrate", "{result:?}");
     assert!(error.message.contains(MIGRATE), "{}", error.message);
-    assert!(error.message.contains("changed since"), "{}", error.message);
-    assert_eq!(runs_of(&stand, MIGRATE).len(), 1);
+    assert!(error.message.contains(why), "{}", error.message);
+    assert_eq!(error.excerpt, error.message);
+}
+
+/// Nobody asked Cloud Logging for the execution `ran`.
+fn unasked(stand: &Stand, ran: &Ran) {
+    let asked = stand.google.logging.requests();
+    let of_it = |r: &&Value| r["filter"].as_str().unwrap().contains(&ran.name);
+    assert_eq!(asked.iter().find(of_it), None);
+}
+
+/// For 3 s `NAME`'s seq `seq` runs on and `only` is the one execution of its
+/// job, still running.
+async fn waits(stand: &Stand, serve: &Serve, seq: u64, only: &Ran) {
+    for _ in 0..3 {
+        let clock = &stand.clock;
+        clock.until_sleeping_within(Duration::from_secs(1)).await;
+        let now = get(serve, NAME).await;
+        assert_eq!(
+            (&now["seq"], &now["status"]),
+            (&json!(seq), &json!("converging"))
+        );
+        assert_eq!(runs_of(stand, MIGRATE), std::slice::from_ref(only));
+        assert!(stand.google.run.running(&only.name));
+        clock.advance(Duration::from_secs(1));
+    }
+}
+
+/// A change of `NAME`'s migration job by another writer.
+type Change = fn(&Runs);
+
+const RELABELLED: Change = |runs| runs.relabel(MIGRATE, &ANOTHERS);
+const CHANGED: Change = |runs| runs.change(MIGRATE);
+
+/// Another execution of the job is held open as an update checks the job and
+/// awaits it. Meanwhile the job is relabelled, its template changed, or the
+/// job replaced by one of the same labels, in place or deleted first, with its
+/// executions: refused naming it once the earlier execution is over, no other
+/// made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_changed_while_an_earlier_execution_is_awaited_is_refused() {
+    let replaced: Change = |runs| {
+        runs.labelled_job(MIGRATE, &OWN, "deployer", Duration::ZERO, 1);
+    };
+    let made_anew: Change = |runs| {
+        runs.drop_job(MIGRATE);
+        runs.labelled_job(MIGRATE, &OWN, "deployer", Duration::ZERO, 1);
+    };
+    for change in [RELABELLED, CHANGED, replaced, made_anew] {
+        let (stand, serve) = stand(1).await;
+        ready(&stand, &serve, NAME, json!({})).await;
+        stand.migration().await;
+        *stand.migrations.lock().unwrap() = Migrations::Hold;
+        let path = format!("{MIGRATE}:run");
+        let (status, body) = called(&stand, reqwest::Method::POST, &path).await;
+        assert_eq!(status, 200, "{body}");
+        let earlier = stand.migration().await;
+        let agent = exchange(&serve.router, AGENT).await;
+        let update = json!({"name": NAME});
+        let (status, handle) = rest(&serve.router, "POST", "/v1/stagings", &agent, update).await;
+        assert_eq!(status, 200, "{handle}");
+        let clock = &stand.clock;
+        clock.until_sleeping_within(Duration::from_secs(1)).await;
+
+        change(&stand.google.run);
+        let gone = runs_of(&stand, MIGRATE).is_empty();
+        if !gone {
+            clock.advance(Duration::from_secs(1));
+            clock.until_sleeping_within(Duration::from_secs(1)).await;
+            assert_eq!(get(&serve, NAME).await["status"], "converging");
+            stand.google.run.end(&earlier.name, End::Succeeded);
+        }
+        let result = drive(&stand).await.result.unwrap();
+        refused(&result, "changed since");
+        let runs = runs_of(&stand, MIGRATE);
+        assert_eq!(runs.len(), if gone { 0 } else { 2 }, "{runs:?}");
+    }
+}
+
+/// Between the last check of the job and its start its template is changed, its
+/// labels are, or another staging's job takes its place: its one execution is
+/// awaited to its end, the seq running, and the migration fails, nothing of
+/// the execution's output asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_found_changed_after_its_start_fails_the_migration_and_shows_no_output() {
+    let replaced: Change = |runs| {
+        runs.labelled_job(MIGRATE, &ANOTHERS, "deployer", Duration::ZERO, 1);
+    };
+    for change in [CHANGED, RELABELLED, replaced] {
+        let (stand, serve) = stand(1).await;
+        stand.google.run.before_run(MIGRATE, change);
+        let ran = held(&stand, &serve).await;
+        waits(&stand, &serve, 1, &ran).await;
+        stand.google.run.end(&ran.name, End::Succeeded);
+        let result = drive(&stand).await.result.unwrap();
+        refused(&result, "changed between");
+        unasked(&stand, &ran);
+        assert_eq!(runs_of(&stand, MIGRATE), [ran]);
+    }
+}
+
+/// The one read of the job after its start fails: the execution is awaited all
+/// the same, and only then the migration fails, as not confirmed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_migration_whose_job_cannot_be_read_again_fails_once_its_execution_ended() {
+    let (stand, serve) = stand(1).await;
+    let unread: Change = |runs| runs.fail_runs(StatusCode::SERVICE_UNAVAILABLE);
+    stand.google.run.before_run(MIGRATE, unread);
+    let ran = held(&stand, &serve).await;
+    waits(&stand, &serve, 1, &ran).await;
+    stand.google.run.end(&ran.name, End::Succeeded);
+    let result = drive(&stand).await.result.unwrap();
+    refused(&result, "could not be confirmed");
+    unasked(&stand, &ran);
+    assert_eq!(runs_of(&stand, MIGRATE), [ran]);
+}
+
+/// The job deleted with its execution right after the start: nothing is left
+/// to await, and the migration fails with the clock standing still. An
+/// execution deleted alone, while it is awaited, fails it at the next read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_migration_whose_execution_is_gone_fails_at_once() {
+    let (stand, serve) = stand(1).await;
+    hold(&stand, &serve, Migrations::Vanish).await;
+    let before = stand.clock.now();
+    let result = stand.finished().await.result.unwrap();
+    assert_eq!(stand.clock.now(), before);
+    refused(&result, "is gone, Cloud Run no longer knows it");
+    unasked(&stand, &stand.migration().await);
+
+    let (stand, serve) = self::stand(1).await;
+    let ran = held(&stand, &serve).await;
+    waits(&stand, &serve, 1, &ran).await;
+    stand.google.run.delete(&ran.name);
+    let result = drive(&stand).await.result.unwrap();
+    refused(&result, "is gone, Cloud Run no longer knows it");
+    unasked(&stand, &ran);
+}
+
+/// A read of the awaited execution that fails says nothing of its end: it is
+/// asked again, and the migration counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_read_of_the_awaited_execution_is_asked_again() {
+    let (stand, serve) = stand(1).await;
+    let ran = held(&stand, &serve).await;
+    stand
+        .clock
+        .until_sleeping_within(Duration::from_secs(1))
+        .await;
+    stand.google.run.fail_runs(StatusCode::SERVICE_UNAVAILABLE);
+    stand.clock.advance(Duration::from_secs(1));
+    waits(&stand, &serve, 1, &ran).await;
+    stand.google.run.end(&ran.name, End::Succeeded);
+    let result = drive(&stand).await.result.unwrap();
+    assert_eq!(result.status, Status::Ready, "{result:?}");
 }

@@ -39,6 +39,8 @@ pub enum Migrations {
     Succeed,
     /// Runs until the test ends it.
     Hold,
+    /// Is deleted with its job before its run request is answered.
+    Vanish,
 }
 
 /// The lines hello's migration logs ([`Migrations::Succeed`]).
@@ -65,12 +67,17 @@ pub fn execution(stand: &Weak<Stand>, ran: Ran) {
     let Some(stand) = stand.upgrade() else { return };
     if ![JOB, ROOTS_JOB, RECONCILE_JOB].contains(&ran.job.as_str()) {
         let _ = stand.migrated_tell.send(ran.clone());
-        if *stand.migrations.lock().unwrap() == Migrations::Succeed {
-            let job = ran.job.rsplit('/').next().unwrap();
-            for line in MIGRATED {
-                (stand.google.logging).line(job, &ran.name, line, stand.clock.now());
+        let migrations = *stand.migrations.lock().unwrap();
+        match migrations {
+            Migrations::Succeed => {
+                let job = ran.job.rsplit('/').next().unwrap();
+                for line in MIGRATED {
+                    (stand.google.logging).line(job, &ran.name, line, stand.clock.now());
+                }
+                stand.google.run.end(&ran.name, End::Succeeded);
             }
-            stand.google.run.end(&ran.name, End::Succeeded);
+            Migrations::Hold => {}
+            Migrations::Vanish => stand.google.run.drop_job(&ran.job),
         }
         return;
     }

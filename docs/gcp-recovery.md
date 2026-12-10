@@ -57,12 +57,16 @@ It awaits, never cancels: a migration stopped half-way may leave half its
 changes, and Cloud Run may start a cancelled execution's container late (as
 49's walk saw of converge's), which would then run beside the new one. Two
 executions of one job never run at once, and the seq reaches `ready` with no
-manual action. The boundary: an execution of the job that someone else
-started is awaited the same (the job is the staging's own, both labels
-checked); one that never ends holds the start until Cloud Run's task timeout
-ends it. The acceptance test `gcp_recovery_migrate` holds both kills (the
-Run double holding the launch's answer, and once the execution shows
-running).
+manual action. A dead start that had found the job changed right after its
+start ([migrations](gcp.md#migrations)) and died before it recorded that
+failure is recovered the same: nothing tells the next start of it, which
+awaits the execution, checks the job as it is now and, unless it refuses it,
+runs it anew and may reach `ready`. The boundary: an execution of the job that
+someone else started is awaited the same (the job is the staging's own, both
+labels checked); one that never ends holds the start until Cloud Run's task
+timeout ends it. The acceptance test `gcp_recovery_migrate` holds the kills (the
+Run double holding the launch's answer, once the execution shows running, and
+while the execution of a job found changed is awaited).
 
 ## Remnants
 

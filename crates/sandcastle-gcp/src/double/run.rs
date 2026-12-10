@@ -2,11 +2,16 @@
 //! hold on them.
 //!
 //! As documented: `jobs.get` (a `Job`: `name`, `uid`, `labels`, `creator`,
-//! `createTime`, `etag`, `template.taskCount`); `jobs.run` (`POST
-//! …/jobs/{job}:run`, a `RunJobRequest` whose `etag`, when given, must be the
-//! job's, else `409 ABORTED`, and whose `overrides.containerOverrides[0]`
+//! `createTime`, `etag`, `generation`, `template.taskCount`, and once it ran
+//! `latestCreatedExecution` and `executionCount`); `jobs.run` (`POST
+//! …/jobs/{job}:run`, a `RunJobRequest` whose `overrides.containerOverrides[0]`
 //! replaces the container's `args` and adds its `env`; it answers a
-//! long-running `Operation` whose `metadata` is the new `Execution`);
+//! long-running `Operation` whose `metadata` is the new `Execution`, and
+//! gives the job a new `etag`, its `uid`, labels and `generation` kept). The
+//! request's `etag` is documented as a guard and is none: Cloud Run ignored
+//! one no longer current and one that never was (2026-12-10,
+//! `contract_stale_etag` in `docs/gcp-tests.md`), and so does the double.
+//! Further as documented:
 //! `jobs.executions.get` (404 for an unknown one), `jobs.executions.list`
 //! (in pages, by `nextPageToken`), `jobs.executions.cancel` (`POST
 //! …/executions/{e}:cancel`: its running tasks end cancelled, and once
@@ -144,23 +149,34 @@ impl Runs {
     }
 
     /// Gives the job `name` the labels `labels` in place of its own, as an
-    /// update of it does: its `uid` kept, a new `etag`.
+    /// update of it does: its `uid` kept, a new `etag`. Its `generation` is
+    /// kept too: no document says that a change of labels moves it.
     ///
     /// # Panics
     ///
     /// When there is no such job, or the lock is poisoned.
     pub fn relabel(&self, name: &str, labels: &[(&str, &str)]) {
+        let labels = labels.iter().map(|(k, v)| ((*k).into(), (*v).into()));
+        self.update(name, |job| job.labels = labels.collect());
+    }
+
+    /// Updates the template of the job `name`: its `uid` and labels kept, a
+    /// new `generation` and `etag`.
+    ///
+    /// # Panics
+    ///
+    /// When there is no such job, or the lock is poisoned.
+    pub fn change(&self, name: &str) {
+        self.update(name, |job| job.generation += 1);
+    }
+
+    fn update(&self, name: &str, change: impl FnOnce(&mut Job)) {
         let mut state = self.state.lock().unwrap();
         state.made += 1;
         let etag = format!("\"j{}\"", state.made);
-        let job = state
-            .jobs
-            .get_mut(name)
-            .unwrap_or_else(|| panic!("no job {name}"));
-        job.labels = labels
-            .iter()
-            .map(|(k, v)| ((*k).into(), (*v).into()))
-            .collect();
+        let job = state.jobs.get_mut(name);
+        let job = job.unwrap_or_else(|| panic!("no job {name}"));
+        change(job);
         job.etag = etag;
         drop(state);
     }
@@ -189,15 +205,15 @@ impl Runs {
         all
     }
 
-    /// Makes the job `name` anew with its labels and tasks (a new `uid` and
-    /// `etag`), right after the next `GET` of it has answered: another
-    /// writer between a client's read and its run.
+    /// Does `change` once the next run request of the job `name` is accepted,
+    /// right before its execution is created: another writer between a
+    /// client's last read of the job and its start.
     ///
     /// # Panics
     ///
     /// When the lock on the double's state is poisoned.
-    pub fn replace_after_get(&self, name: &str) {
-        self.state.lock().unwrap().replace = Some(name.into());
+    pub fn before_run(&self, name: &str, change: impl FnOnce(&Self) + Send + 'static) {
+        self.state.lock().unwrap().before = Some((name.into(), Box::new(change)));
     }
 
     /// Every execution, in the order they were created.

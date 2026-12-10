@@ -33,7 +33,6 @@ pub(in crate::double) fn routes() -> Router<Arc<Google>> {
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct RunJobRequest {
-    etag: Option<String>,
     overrides: Option<Overrides>,
 }
 
@@ -88,8 +87,7 @@ fn paged(field: &str, all: Vec<Value>, token: Option<String>, page: Option<usize
     Json(body).into_response()
 }
 
-/// `jobs.get`; a job set to be replaced ([`super::Runs::replace_after_get`])
-/// is made anew once this answer is read.
+/// `jobs.get`.
 async fn job(
     State(google): Shared,
     Path((project, location, job)): Path<(String, String, String)>,
@@ -99,11 +97,8 @@ async fn job(
     if let Some(refused) = google.run.admit(&headers, &google, &job) {
         return refused;
     }
-    let mut state = google.run.state.lock().unwrap();
+    let state = google.run.state.lock().unwrap();
     let found = state.jobs.get(&job).map(|j| j.resource(&job));
-    if state.replace.take_if(|n| *n == job).is_some() {
-        state.replace(&job);
-    }
     drop(state);
     found.map_or_else(
         || error(StatusCode::NOT_FOUND, &format!("Job {job} does not exist.")),
@@ -117,7 +112,8 @@ fn broken() -> ! {
     std::panic::resume_unwind(Box::new("the double breaks the connection"))
 }
 
-/// `jobs.run`: the path's last segment is `{job}:run`.
+/// `jobs.run`: the path's last segment is `{job}:run`. The request's `etag`
+/// is not read, as Cloud Run ignores it: the job runs as it stands.
 async fn run(
     State(google): Shared,
     Path((project, location, segment)): Path<(String, String, String)>,
@@ -137,13 +133,6 @@ async fn run(
             return error(
                 StatusCode::FORBIDDEN,
                 &format!("Permission 'run.jobs.runWithOverrides' denied on resource '{job}'"),
-            );
-        }
-        let current = state.jobs.get(&job).map(|j| j.etag.clone());
-        if request.etag.is_some_and(|e| current.is_none_or(|c| c != e)) {
-            return error(
-                StatusCode::CONFLICT,
-                "ABORTED: the etag is not the job's: it changed since it was read",
             );
         }
         let pause = state
@@ -167,6 +156,10 @@ async fn run(
             google.run.state.lock().unwrap().lost = Some(lost);
             broken();
         }
+    }
+    let before = (google.run.state.lock().unwrap().before).take_if(|(of, _)| *of == job);
+    if let Some((_, change)) = before {
+        change(&google.run);
     }
     let (ran, mut metadata) = {
         let mut state = google.run.state.lock().unwrap();

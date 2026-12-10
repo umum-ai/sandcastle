@@ -214,8 +214,9 @@ resource "google_project_iam_member" "deployer_run" {
   }
 }
 
-# Reads every Cloud Run resource, the instance's own among them (their
-# executions too, whether or not they inherit the job's tag): reads only.
+# Reads every Cloud Run resource, the instance's own among them: reads only.
+# Their executions too, which inherit their job's tag and so are outside the
+# grant above (docs/gcp-tests.md, contract_job_tag).
 resource "google_project_iam_member" "deployer_run_reads" {
   project = var.project
   role    = "roles/run.viewer"

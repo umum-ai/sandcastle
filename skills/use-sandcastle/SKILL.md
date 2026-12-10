@@ -111,8 +111,13 @@ each step with duration and links, for any seq from 1 to the latest.
   failed with no exit code or was cancelled. There the excerpt and the link
   hold its lines from Cloud Logging, the last line naming the execution's
   `logUri`, where lines that arrived later are (it needs Google project
-  access). A job not labelled for the staging and the instance is refused
-  naming it, never run: that is the stack's to fix.
+  access). A job not labelled for the staging and the instance when it is
+  checked is refused naming it, not run: that is the stack's to fix. A
+  `message` that the job changed, is gone or could not be read again after its
+  start, or that its execution is gone, means that the run could not be
+  confirmed as this staging's: it does not count, and its output is not shown.
+  Create again; if it repeats, tell a human that something else changes the
+  job.
 - `probe`: the staging deployed but a probe never got the expected status or
   content before its deadline. The excerpt shows the URL, status and body. Fix
   the service (or its probe, which lives in the stack), push, create again.

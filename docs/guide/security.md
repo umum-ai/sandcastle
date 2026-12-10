@@ -165,6 +165,17 @@ Known, and left as they are in this version. Weigh them before you install.
   contents of the config's repositories (a root run's: of the pull request's
   repository; a drift run's: one token for each repository with roots), and
   writes nothing.
+- Sandcastle runs a migration job only after it checked that the job carries
+  the staging's and the instance's labels, but Cloud Run cannot be told to
+  start a job only if it is still the one that was checked. Whoever may change
+  the project's Cloud Run jobs, the stagings' deployer and so any approved
+  stack included, may put another job in its place in the moment of the start,
+  and that one runs, once. Sandcastle reads the job again right after the
+  start: if it changed, the migration fails once that run ended, and its
+  output is not shown. Labels changed and put back before that read are not
+  seen: the run counts, and its output is shown. Nor is a change told of when
+  Sandcastle's own run was killed before it recorded that failure: the next
+  one checks the job again and runs it anew.
 - `serve` is reachable from the internet: it checks the callers itself, as
   above.
 

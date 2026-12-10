@@ -61,8 +61,8 @@ the image's digest.
 - **Label everything** the provider lets you label `sandcastle = var.name` and
   `"sandcastle-instance" = <the instance's prefix>`. By both labels
   Sandcastle finds the Cloud Run services and jobs (locally the containers) a
-  broken run or a destroy left, and it runs no migration without them; your
-  other resources you find by them yourself.
+  broken run or a destroy left, and a migration job that lacks them when it is
+  checked is refused; your other resources you find by them yourself.
 - **Make it destroyable**: `deletion_protection = false` on Cloud Run services
   and jobs, `force_destroy` on buckets.
 - **Declare no backend.** Sandcastle keeps each staging's state itself.
@@ -88,6 +88,14 @@ A migration is a job the stack declares and does not start:
 
 It runs on every apply, so it must be safe to run again. A failing migration
 fails the staging, with its output behind a link.
+
+On Google Cloud leave the job alone while a staging is being made. Sandcastle
+checks it right before its start and refuses one that was changed since it was
+first read. It cannot stop a change in the very moment of the start: Cloud Run
+then runs the job as it is. Sandcastle looks again right after the start, and
+if the job changed, or cannot be read, it waits for that run to end and fails
+the staging at `migrate`, without the run's output. Create the staging again
+once nobody else changes the job.
 
 ## Static files
 
