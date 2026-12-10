@@ -1,8 +1,8 @@
 name: ci
 on:
   push:
-    # a stand/<tag> branch only brings a commit to image.yml
-    branches-ignore: ['stand/**']
+    # these only bring a commit to image.yml and to release.yml
+    branches-ignore: ['stand/**', 'rehearsal/**']
   pull_request:
 jobs:
   ci:

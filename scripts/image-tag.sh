@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prints the tag of the sandcastle image (bootstrap/gcp/Dockerfile) of HEAD:
+# Prints the tag of the stand's image (bootstrap/gcp/Dockerfile) of HEAD:
 # src- and 16 hex of the SHA-256 of git's entries (mode, object, path) of
 # the image's inputs, so that the same inputs give the same tag on any
 # commit, and a mode or a link target changed alone gives another. GitHub

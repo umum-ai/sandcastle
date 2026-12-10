@@ -16,6 +16,7 @@
 //! Before any check, `xtask ci` requires that every member of the workspace take the workspace's
 //! lints ([`members`]), and that no file the repository tracks (`git ls-files`) be over 500 lines,
 //! but the two exceptions decision 14 names ([`lengths`]).
+//! `xtask release …` is the release workflow's ([`xtask::release`]), no part of the gate.
 //! The run's last line names the commit it ran on and its exit status; the line before it, once
 //! the tests ran, their count.
 
@@ -89,6 +90,11 @@ struct Test {
 
 fn main() -> ExitCode {
     let since = Instant::now();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // the release workflow's own calls, no checks of the gate
+    if let Some(("release", rest)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) {
+        return xtask::release::tools::main(rest);
+    }
     kill_groups_on_signals();
     let var = |k| std::env::var(k).ok();
     let (test_b, ci_b, before) = match (
@@ -102,7 +108,6 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let selection: Option<(&[&str], Option<&str>)> = match args
         .iter()
         .map(String::as_str)

@@ -133,7 +133,7 @@ fn image(dir: &std::path::Path, secrets: &std::path::Path) -> std::path::PathBuf
     let (_, after) = dockerfile
         .split_once("COPY demo/repos /stand/repos\nRUN ")
         .unwrap();
-    let (run, _) = after.split_once("\nENTRYPOINT").unwrap();
+    let (run, _) = after.split_once("\n\n").unwrap();
     let served = dir.join("control");
     let run = run
         .replace("/stand/control", &served.display().to_string())

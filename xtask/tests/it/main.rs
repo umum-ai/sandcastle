@@ -2,6 +2,8 @@
 //! watchdog: the test decides when the deadline comes, and nothing waits for real time. And the
 //! built xtask's `ci` on a workspace of its own, with doubles for `cargo` and `git`.
 
+mod release;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

@@ -1,0 +1,211 @@
+//! What a release is made of, read from its files: the image's one recipe, which the stand's image is
+//! built upon (`bootstrap/gcp/Dockerfile`), the workflows that build it, and the archive of the
+//! adopter's documents. What is published, and when, is `xtask`'s own tests' to hold.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde_yaml::Value;
+use xtask::release::{BINARIES, IMAGES};
+
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+fn read(path: &str) -> String {
+    std::fs::read_to_string(format!("{ROOT}/{path}")).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+fn workflow(name: &str) -> Value {
+    serde_yaml::from_str(&read(&format!(".github/workflows/{name}.yml"))).unwrap()
+}
+
+/// The steps of a workflow's job.
+fn steps<'a>(workflow: &'a Value, job: &str) -> &'a [Value] {
+    workflow["jobs"][job]["steps"].as_sequence().unwrap()
+}
+
+/// The stages of the Dockerfile in their order: the name (empty for the last), what it is from, and
+/// its instructions, comments left out and continued lines joined.
+fn stages() -> Vec<(String, String, String)> {
+    let text = read("bootstrap/gcp/Dockerfile").replace("\\\n", " ");
+    let mut stages: Vec<(String, String, String)> = Vec::new();
+    for line in text.lines().filter(|line| !line.starts_with('#')) {
+        if let Some(from) = line.strip_prefix("FROM ") {
+            let (from, name) = from.split_once(" AS ").unwrap_or((from, ""));
+            stages.push((name.into(), from.into(), String::new()));
+        } else if let Some((_, _, body)) = stages.last_mut() {
+            body.push_str(&line.split_whitespace().collect::<Vec<_>>().join(" "));
+            body.push('\n');
+        }
+    }
+    stages
+}
+
+#[test]
+fn the_image_holds_the_binary_tofu_the_skills_and_the_secret_links() {
+    let stages = stages();
+    let stage = |name: &str| stages.iter().find(|(n, ..)| n == name).unwrap();
+    let (_, _, image) = stage("image");
+    for line in [
+        "COPY --from=binary /sandcastle /usr/local/bin/sandcastle",
+        "COPY --from=tofu /usr/local/bin/tofu /usr/local/bin/tofu",
+        "COPY skills /usr/share/sandcastle/skills",
+        "ENV SANDCASTLE_SKILLS_DIR=/usr/share/sandcastle/skills",
+        "ENTRYPOINT [\"sandcastle\"]",
+    ] {
+        assert!(image.lines().any(|l| l == line), "{line} in {image}");
+    }
+    // docs/gcp.md, "The secrets"
+    let names =
+        "signing-key github-app-id github-app-key github-app-client-secret github-webhook-secret";
+    assert!(image.contains(&format!("for f in {names}; do")), "{image}");
+    assert!(
+        image.contains("ln -s \"/secrets/$f/$f\" \"/var/lib/sandcastle/secrets/$f\""),
+        "{image}"
+    );
+    // the binary is the one a release publishes, and both tools are mise.toml's: tofu's image and
+    // the Rust's hold every platform, so the recipe names none
+    assert!(
+        stage("binary")
+            .2
+            .contains("/release/sandcastle /sandcastle")
+    );
+    let mise: String = read("mise.toml");
+    let pinned = |tool: &str| {
+        let line = mise.lines().find(|l| l.starts_with(&format!("{tool} = ")));
+        let versions = line.unwrap().split('"');
+        versions.into_iter().nth(1).unwrap().to_owned()
+    };
+    let tofu = format!("ghcr.io/opentofu/opentofu:{}-minimal", pinned("opentofu"));
+    assert_eq!(stage("tofu").1, tofu);
+    let rust = &stage("chef").1;
+    assert!(
+        rust.contains(&format!("-rust-{}-alpine", pinned("rust"))),
+        "{rust}"
+    );
+    let text = read("bootstrap/gcp/Dockerfile");
+    for platform in ["--platform", "amd64", "x86_64", "arm64", "aarch64"] {
+        assert!(!text.contains(platform), "{platform}");
+    }
+}
+
+#[test]
+fn the_stands_image_is_the_released_one_and_its_own_parts() {
+    let stages = stages();
+    let (stand, from, body) = &stages[stages.len() - 2];
+    assert_eq!((stand.as_str(), from.as_str()), ("stand", "image"));
+    assert!(body.contains("COPY demo/repos /stand/repos"), "{body}");
+    for (name, _, body) in stages.iter().filter(|(name, ..)| name != "stand") {
+        assert!(
+            !body.contains("demo") && !body.contains("/stand"),
+            "{name}: {body}"
+        );
+    }
+    // a build that names no stage makes the released image
+    let last = (String::new(), "image".to_owned(), String::new());
+    assert_eq!(stages.last(), Some(&last));
+    let image = workflow("image");
+    let build = steps(&image, "build").last().unwrap();
+    assert_eq!(build["with"]["file"], "bootstrap/gcp/Dockerfile");
+    assert_eq!(build["with"]["target"], "stand");
+    // its inputs' tag alone: the commit's is the released image's
+    assert_eq!(
+        build["with"]["tags"],
+        "ghcr.io/${{ github.repository }}:${{ steps.tag.outputs.tag }}"
+    );
+}
+
+#[test]
+fn the_release_builds_every_target_natively_and_only_its_last_job_publishes() {
+    let release = workflow("release");
+    let on = &release["on"];
+    assert_eq!(on["push"]["tags"][0], "v*");
+    assert_eq!(on["push"]["branches"][0], "rehearsal/**");
+    let jobs = &release["jobs"];
+    assert_eq!(jobs["macos"]["runs-on"], "macos-latest");
+    let mut binaries = vec![jobs["macos"]["env"]["ASSET"].as_str().unwrap().to_owned()];
+    let mut runners = BTreeMap::new();
+    let matrix = jobs["linux"]["strategy"]["matrix"]["include"].as_sequence();
+    for (row, image) in matrix.unwrap().iter().zip(IMAGES) {
+        let text = |key: &str| row[key].as_str().unwrap().to_owned();
+        assert_eq!(format!("image-{}.tar", text("platform")), image);
+        binaries.push(format!("dist/sandcastle-{}", text("target")));
+        runners.insert(text("target"), text("runner"));
+    }
+    assert_eq!(binaries, BINARIES.map(|name| format!("dist/{name}")));
+    let expected = [
+        ("x86_64-unknown-linux-musl", "ubuntu-24.04"),
+        ("aarch64-unknown-linux-musl", "ubuntu-24.04-arm"),
+    ];
+    let expected = expected.map(|(target, runner)| (target.into(), runner.into()));
+    assert_eq!(runners, BTreeMap::from(expected));
+
+    // no builder can write to GitHub or the registry, and none pushes
+    for (name, job) in jobs.as_mapping().unwrap() {
+        let writes = job["permissions"].as_mapping().unwrap().values();
+        let writes = writes.filter(|access| *access == "write").count();
+        assert_eq!(writes, if name == "publish" { 2 } else { 0 }, "{name:?}");
+        for step in job["steps"].as_sequence().unwrap() {
+            assert_eq!(step["with"]["push"], Value::Null, "{name:?}");
+        }
+    }
+    // the tag's version is compared before any build, and the publication comes after them all
+    let check = steps(&release, "check").last().unwrap();
+    assert!(check["run"].as_str().unwrap().contains("-- release check"));
+    assert_eq!(jobs["macos"]["needs"], "check");
+    assert_eq!(jobs["linux"]["needs"], "check");
+    let needs: Value = serde_yaml::from_str("[check, macos, linux]").unwrap();
+    assert_eq!(jobs["publish"]["needs"], needs);
+    let publishes = |step: &&Value| {
+        let run = step["run"].as_str().unwrap_or_default();
+        run.ends_with("-- release publish dist")
+    };
+    assert_eq!(
+        steps(&release, "publish").iter().filter(publishes).count(),
+        1
+    );
+}
+
+#[test]
+fn the_rehearsal_builds_the_stands_image_on_the_released_one() {
+    let release = workflow("release");
+    let builds: Vec<_> = steps(&release, "linux")
+        .iter()
+        .filter(|step| step["with"]["file"] == "bootstrap/gcp/Dockerfile")
+        .map(|step| (step["with"]["target"].as_str().unwrap(), &step["if"]))
+        .collect();
+    let rehearsed: Value = "matrix.platform == 'amd64' && github.ref_type != 'tag'".into();
+    assert_eq!(
+        builds,
+        [
+            ("binary", &Value::Null),
+            ("image", &Value::Null),
+            ("stand", &rehearsed)
+        ]
+    );
+}
+
+#[test]
+fn the_archive_holds_what_an_adopter_needs() {
+    let files = xtask::archive::files(Path::new(ROOT)).unwrap();
+    for path in [
+        "README.md",
+        "LICENSE",
+        "docs/gcp.md",
+        "docs/release.md",
+        "skills/use-sandcastle/SKILL.md",
+        "skills/adopt-sandcastle/SKILL.md",
+        "bootstrap/gcp/main.tf",
+        "bootstrap/gcp/.terraform.lock.hcl",
+        "demo/README.md",
+        "demo/repos/demo/infra-gcp/main/stack/main.tf",
+        "demo/repos/demo/infra-gcp/main/modules/run/main.tf",
+    ] {
+        assert!(files.contains(path), "{path} in {files:?}");
+    }
+    for path in &files {
+        assert!(
+            !path.starts_with("crates/") && !path.starts_with("docs/contract/"),
+            "{path}"
+        );
+    }
+}

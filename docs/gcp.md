@@ -413,13 +413,14 @@ kept) makes an instance in a project, in two steps of its variable `image`:
    images and asset bundles, `<prefix>-instance` for Sandcastle's own image),
    the secrets and the settings. The image is then
    copied by its digest into `<prefix>-instance` from
-   `ghcr.io/umum-ai/sandcastle`, which Cloud Run cannot pull from. GitHub
-   Actions builds it there (`.github/workflows/image.yml`, decision 20)
-   from the repository root (`bootstrap/gcp/Dockerfile`: the release binary
-   for `linux/amd64`, its dependencies a layer of their own, the pinned
-   `tofu`, the secret links, the stand's repositories), tagged by its
-   commit and by its inputs (`scripts/image-tag.sh`), the same image for
-   every stand.
+   `ghcr.io/umum-ai/sandcastle`, which Cloud Run cannot pull from: the
+   `linux/amd64` image of a [release](release.md#what-a-release-is), or a
+   stand's. Both are built by GitHub Actions from one recipe
+   (`bootstrap/gcp/Dockerfile`: the static release binary, its dependencies a
+   layer of their own, the pinned `tofu`, the skills, the secret links); a
+   stand's is that image with the stand's repositories added
+   (`.github/workflows/image.yml`, decision 20), tagged by its inputs
+   (`scripts/image-tag.sh`), the same for every stand.
 2. `image` by digest (`…@sha256:…`, the variable refuses another form):
    `serve`'s Cloud Run service (from zero to one instance, CPU only during
    requests: it runs no reconciler of its own on `gcp`; public with the

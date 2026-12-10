@@ -1,11 +1,13 @@
-# The sandcastle image: serve, the converge job and the stand's fake GitHub
-# on Cloud Run (bootstrap/gcp), the same for every stand. GitHub Actions
-# builds it from the repository root (.github/workflows/image.yml).
+# The sandcastle image, one recipe for a release and a stand, by its stages:
+# `binary`, the static binary a release publishes; `image`, the released
+# image (serve and the jobs of bootstrap/gcp); `stand`, that image with the
+# stand's parts. GitHub Actions builds it from the repository root, each
+# platform on its own machine (.github/workflows/release.yml and image.yml).
 
 # cargo-chef on the Rust of mise.toml's [tools] rust: the dependencies are
 # a layer of their own, built again only when a manifest or the lock changes.
-FROM lukemathwalker/cargo-chef:0.1.78-rust-1.100.0-trixie AS chef
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+# Alpine's Rust builds for musl, its binary static.
+FROM lukemathwalker/cargo-chef:0.1.78-rust-1.100.0-alpine3.24 AS chef
 WORKDIR /src
 
 FROM chef AS plan
@@ -22,21 +24,16 @@ COPY crates crates
 COPY xtask xtask
 RUN cargo build --release --locked -p sandcastle
 
-# The pinned OpenTofu (mise.toml's), checked against its release's sums.
-FROM chef AS tofu
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-ARG TOFU_VERSION=1.13.11
-WORKDIR /tofu
-RUN base="https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}" \
- && curl -fsSLO "$base/tofu_${TOFU_VERSION}_linux_amd64.tar.gz" \
- && curl -fsSLO "$base/tofu_${TOFU_VERSION}_SHA256SUMS" \
- && grep " tofu_${TOFU_VERSION}_linux_amd64.tar.gz\$" "tofu_${TOFU_VERSION}_SHA256SUMS" | sha256sum -c - \
- && tar -xzf "tofu_${TOFU_VERSION}_linux_amd64.tar.gz" tofu
+FROM scratch AS binary
+COPY --from=build /src/target/release/sandcastle /sandcastle
 
-FROM debian:trixie-slim
+# The default OpenTofu, mise.toml's, of the platform that is built.
+FROM ghcr.io/opentofu/opentofu:1.13.11-minimal AS tofu
+
+FROM debian:trixie-slim AS image
 COPY --from=chef /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=tofu /tofu/tofu /usr/local/bin/tofu
-COPY --from=build /src/target/release/sandcastle /usr/local/bin/sandcastle
+COPY --from=tofu /usr/local/bin/tofu /usr/local/bin/tofu
+COPY --from=binary /sandcastle /usr/local/bin/sandcastle
 # The data directory's secret files, each a link to the volume Cloud Run
 # mounts it in, so the local adapter's secret() reads them as they are.
 RUN mkdir -p /var/lib/sandcastle/secrets \
@@ -46,6 +43,9 @@ RUN mkdir -p /var/lib/sandcastle/secrets \
 # The skills serve serves over MCP.
 COPY skills /usr/share/sandcastle/skills
 ENV SANDCASTLE_SKILLS_DIR=/usr/share/sandcastle/skills
+ENTRYPOINT ["sandcastle"]
+
+FROM image AS stand
 # The fake GitHub's repositories on the stand: demo/repos, and the control
 # repository (stack-lib/settings.sh's CONTROL_REPO and CONTROL_PATH), whose
 # file on each branch links to the stand's secret that Cloud Run mounts
@@ -67,4 +67,6 @@ RUN mkdir -p /stand/control/demo/control/main /stand/control/demo/control/two-in
  && ln -s /secrets/roots-network-change/roots-network-change "$p"/network-change/roots/network/main.tf \
  && ln -s /secrets/roots-network-change/roots-network-change "$p"/network-app-change/roots/network/main.tf \
  && ln -s /secrets/roots-app-change/roots-app-change "$p"/network-app-change/roots/app/main.tf
-ENTRYPOINT ["sandcastle"]
+
+# What a build that names no stage makes.
+FROM image

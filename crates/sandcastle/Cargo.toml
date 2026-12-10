@@ -36,6 +36,8 @@ jsonwebtoken.workspace = true
 libc.workspace = true
 tempfile.workspace = true
 tower.workspace = true
+# the archive of the documents a release publishes, and its assets' names
+xtask = { path = "../../xtask" }
 
 [lints]
 workspace = true

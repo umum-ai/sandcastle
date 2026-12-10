@@ -202,10 +202,12 @@ a walk makes it the default branch (`POST
 runs the reconcile job, sees it pending without problems and
 `approve-config` refuse it `config_problems`, and moves `main` back.
 
-The instance's image is the same for every stand: GitHub Actions builds it
+The instance's image is the same for every stand, the
+[released image](../docs/release.md#what-a-release-is) with the stand's parts
+on top, by one recipe: GitHub Actions builds it
 for `linux/amd64` (`.github/workflows/image.yml`, decision 20) into
-`ghcr.io/umum-ai/sandcastle`, tagged by its commit and by its inputs'
-hash, `src-<16 hex>` (`scripts/image-tag.sh`: their modes and symlink
+`ghcr.io/umum-ai/sandcastle`, tagged by its inputs'
+hash alone, `src-<16 hex>` (`scripts/image-tag.sh`: their modes and symlink
 targets too; `demo/repos`, the example stack among them, is an input), and
 `gcp-up.sh` reads it there anonymously (`crane`), so the package must be
 public: a refused read stops the start and names the package's settings.

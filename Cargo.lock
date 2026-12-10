@@ -2083,6 +2083,7 @@ dependencies = [
  "tokio",
  "tower",
  "url",
+ "xtask",
 ]
 
 [[package]]
@@ -3280,8 +3281,11 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "libc",
  "serde_json",
+ "sha2",
+ "tar",
  "tempfile",
  "toml",
 ]
