@@ -13,6 +13,7 @@ use serde::Deserialize;
 use super::{
     Context, Failure, Res,
     at::At,
+    loopback::until,
     output, said,
     tokens::{Stored, Tokens},
 };
@@ -227,17 +228,7 @@ async fn redirected(
         }
     };
     let app = axum::Router::new().route(CLI_CALLBACK_PATH, axum::routing::get(callback));
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = stopped.await;
-            })
-            .into_future(),
-    );
-    let params = rx.recv().await;
-    // a graceful end: the connection that brought the redirect sends its page first
-    let _ = stop.send(());
-    let _ = server.await;
-    params.ok_or_else(|| said("the loopback listener stopped"))
+    until(listener, app, rx.recv())
+        .await
+        .ok_or_else(|| said("the loopback listener stopped"))
 }

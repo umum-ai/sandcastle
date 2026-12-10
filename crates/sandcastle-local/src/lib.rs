@@ -6,6 +6,7 @@ pub mod adapters;
 pub mod env_file;
 pub mod fake_github;
 pub mod gate;
+pub mod new_files;
 pub mod process;
 pub mod read_state;
 pub mod registry;

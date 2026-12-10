@@ -28,7 +28,7 @@ use super::states::{close, reopen};
 use super::tampered::tampered_release;
 use super::tokens::{Tokens, guard, tokens_page};
 use super::writes::{reads, switch_reads, switch_writes, writes};
-use super::{hooks, issue_api, issues, pins, repos::Repos, revoke, slow, statuses};
+use super::{hooks, issue_api, issues, manifest, pins, repos::Repos, revoke, slow, statuses};
 
 /// Every route of the fake: the repositories', the user authorization's,
 /// the comments' and the App's, behind the guard of installation tokens.
@@ -88,6 +88,7 @@ pub(super) fn all(
         .route("/_stand/tokens", get(tokens_page))
         .route("/_stand/tokens/revoke-next", post(revoke::revoke_next))
         .route("/_stand/tokens/{id}/revoke", post(revoke::revoke))
+        .merge(manifest::routes())
         .with_state(tokens.clone());
     let authorize = get(authorize_page).post(authorize_decision);
     let oauth = Router::new()

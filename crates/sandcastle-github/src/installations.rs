@@ -7,7 +7,7 @@
 //! execution that may not act as the App, minted anew each time.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -40,8 +40,48 @@ pub(crate) enum Grant<'a> {
     Write(&'a [String]),
 }
 
-/// The permissions of the reads, an execution's aside.
-const READ: &str = r#"{"contents": "read", "issues": "read", "pull_requests": "read"}"#;
+impl Grant<'_> {
+    /// The permissions a token of this use asks, as GitHub names them.
+    const fn permissions(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Read => &[
+                ("contents", "read"),
+                ("issues", "read"),
+                ("pull_requests", "read"),
+            ],
+            Self::Reply => &[("issues", "write")],
+            Self::Status => &[("statuses", "write")],
+            Self::Write(_) => &[("contents", "write")],
+        }
+    }
+
+    /// The use after this one, from [`Grant::Read`] through every use: a use
+    /// added has its place here, and so in [`app_permissions`].
+    const fn next(self) -> Option<Self> {
+        match self {
+            Self::Read => Some(Self::Reply),
+            Self::Reply => Some(Self::Status),
+            Self::Status => Some(Self::Write(&[])),
+            Self::Write(_) => None,
+        }
+    }
+}
+
+/// The permissions the App itself is created with: each one a token of some
+/// use asks, at the highest level asked.
+#[must_use]
+pub fn app_permissions() -> BTreeMap<&'static str, &'static str> {
+    let mut all = BTreeMap::new();
+    for grant in std::iter::successors(Some(Grant::Read), |grant| grant.next()) {
+        for (name, level) in grant.permissions() {
+            let held = all.entry(*name).or_insert(*level);
+            if *level == "write" {
+                *held = level;
+            }
+        }
+    }
+    all
+}
 
 /// The App's id and key, and what they found and minted, in memory.
 pub(crate) struct Installations {
@@ -89,22 +129,19 @@ impl Installations {
         grant: Grant<'_>,
     ) -> anyhow::Result<String> {
         let id = self.installation(client, base, repo).await?;
-        let body = match grant {
-            Grant::Read => json!({"permissions": serde_json::from_str::<Value>(READ)?}),
-            Grant::Reply => json!({"permissions": {"issues": "write"}}),
-            Grant::Status => json!({"permissions": {"statuses": "write"}}),
-            Grant::Write(repos) => {
-                let mut names = Vec::new();
-                for other in repos {
-                    if self.installation(client, base, other).await? == id {
-                        names.push(other.split_once('/').map_or(other.as_str(), |(_, n)| n));
-                    }
+        let permissions: BTreeMap<_, _> = grant.permissions().iter().copied().collect();
+        let mut body = json!({"permissions": permissions});
+        if let Grant::Write(repos) = grant {
+            let mut names = Vec::new();
+            for other in repos {
+                if self.installation(client, base, other).await? == id {
+                    names.push(other.split_once('/').map_or(other.as_str(), |(_, n)| n));
                 }
-                names.sort_unstable();
-                names.dedup();
-                json!({"repositories": names, "permissions": {"contents": "write"}})
             }
-        };
+            names.sort_unstable();
+            names.dedup();
+            body["repositories"] = json!(names);
+        }
         let key = (id, body.to_string());
         let now = self.clock.now();
         let held = self.tokens.lock().unwrap().get(&key).cloned();

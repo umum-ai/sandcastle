@@ -294,6 +294,7 @@
 //! - commit statuses, on a commit's and a PR's pages: see `statuses`
 //! - branches moved (GraphQL `updateRefs`, someone else's push) and the PRs
 //!   a move merges: see `refs`
+//! - a GitHub App created from a manifest: see `manifest`
 //! - the Google Cloud stand's slow apply of the roots example
 //!   (`/roots-wait`, `/_stand/roots-slow`): see `slow`
 //!
@@ -314,7 +315,7 @@
 //! merged and created, the branches moved, the moved default branches, the
 //! slow apply armed and the resources that asked of it, the user and
 //! installation tokens with their requests and revocations, the armed
-//! revocation, the switches, the App's delivery log) is one record of a
+//! revocation, the switches, the App's delivery log, the Apps created) is one record of a
 //! Store, and each change a transaction on it (`persist`).
 //!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
@@ -360,6 +361,7 @@ mod hooks;
 mod issue_api;
 mod issue_page;
 mod issues;
+mod manifest;
 mod merges;
 mod oauth;
 mod opened;

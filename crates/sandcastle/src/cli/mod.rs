@@ -1,6 +1,7 @@
 //! The command-line client (PRD §6.4).
 //!
-//! `validate` runs offline (its own module); `login`, `create`, `destroy`,
+//! `validate` runs offline (its own module); `create-app` creates the GitHub
+//! App of an instance to be ([`create_app`]); `login`, `create`, `destroy`,
 //! `status`, `wait`, `logs`, `list`, `approve`, `unlock`, `config` and
 //! `approve-config` run against an instance, each command the REST route of
 //! the same operation (`docs/rest.md`) with its answer printed as YAML in the
@@ -27,7 +28,9 @@
 mod at;
 mod auth;
 mod command;
+mod create_app;
 mod instance;
+mod loopback;
 mod tokens;
 
 use std::{

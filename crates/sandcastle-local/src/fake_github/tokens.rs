@@ -29,6 +29,7 @@ use super::{
     app::permissions as installation_permissions,
     comments::{bad_credentials, unavailable},
     escape,
+    manifest::Made,
     oauth::Oauth,
     page::page,
     request::{not_found, presented, wants_json},
@@ -52,6 +53,8 @@ pub(super) struct Tokens {
     /// Whether the API reads are refused (503): the stand's switch.
     pub(super) reads_refused: AtomicBool,
     pub(super) record: Mutex<Record>,
+    /// The Apps made of a manifest, beside `app`.
+    pub(super) made: Mutex<Vec<Made>>,
 }
 
 /// shortcut: every request is kept as long as the process lives; a stand
@@ -160,6 +163,7 @@ impl Tokens {
             oauth,
             reads_refused: AtomicBool::new(false),
             record: Mutex::default(),
+            made: Mutex::default(),
         }
     }
 

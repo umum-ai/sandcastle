@@ -2,12 +2,7 @@
 //! instance's data directory, outside the Store, readable only by their
 //! owner.
 
-use std::{
-    fs::{self, OpenOptions},
-    io::Write,
-    os::unix::fs::OpenOptionsExt,
-    path::Path,
-};
+use std::{fs, path::Path};
 
 use anyhow::{Context, ensure};
 use aws_lc_rs::{
@@ -16,6 +11,8 @@ use aws_lc_rs::{
     signature::KeyPair as _,
 };
 use base64::Engine as _;
+
+use crate::new_files::write_new;
 
 /// The file of the key that signs the instance's access tokens.
 pub const SIGNING_KEY: &str = "signing-key";
@@ -33,8 +30,8 @@ pub const GITHUB_WEBHOOK_SECRET: &str = "github-webhook-secret";
 /// The file of the GitHub App's id, the `iss` of its JWTs.
 pub const GITHUB_APP_ID: &str = "github-app-id";
 
-/// The file of the GitHub App's private key (PKCS#8 PEM), which signs its
-/// JWTs: Sandcastle authenticates as the App with it, and acts on GitHub
+/// The file of the GitHub App's private key (RSA, PEM: PKCS#1 as GitHub
+/// gives it, or PKCS#8 as [`app_key`] makes it), which signs its JWTs: Sandcastle authenticates as the App with it, and acts on GitHub
 /// with the installation tokens those JWTs mint.
 pub const GITHUB_APP_KEY: &str = "github-app-key";
 
@@ -91,26 +88,11 @@ pub fn signing_key(data: &Path) -> anyhow::Result<Vec<u8>> {
 }
 
 /// Writes `content` as the secret `name` of the area `data` (mode 0600)
-/// unless one is there: written whole beside it, then linked in place (which
-/// never replaces a file already there), so no start reads it half written.
+/// unless one is there.
 fn write_once(data: &Path, name: &str, content: &[u8]) -> anyhow::Result<()> {
-    fs::create_dir_all(data).with_context(|| format!("creating {}", data.display()))?;
-    let path = data.join(name);
-    let partial = data.join(format!("{name}.{}", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&partial)
-        .with_context(|| format!("creating {}", partial.display()))?;
-    file.write_all(content)?;
-    file.sync_all()?;
-    let linked = fs::hard_link(&partial, &path);
-    let _ = fs::remove_file(&partial);
-    match linked {
+    match write_new(data, name, content) {
         Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
-            Err(e).with_context(|| format!("creating {}", path.display()))
+            Err(e).with_context(|| format!("creating {}", data.join(name).display()))
         }
         _ => Ok(()),
     }
@@ -165,7 +147,7 @@ fn public_pem(key: &KeyPair) -> anyhow::Result<String> {
 }
 
 /// `der` as PEM under `label`, in lines of 64 characters (RFC 7468).
-fn pem(label: &str, der: &[u8]) -> String {
+pub(crate) fn pem(label: &str, der: &[u8]) -> String {
     let text = base64::engine::general_purpose::STANDARD.encode(der);
     let mut out = format!("-----BEGIN {label}-----\n");
     for line in text.as_bytes().chunks(64) {

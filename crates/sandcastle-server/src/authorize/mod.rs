@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use sandcastle_core::config::Client;
 
-use crate::{CLI_CLIENT_ID, auth::Auth};
+use crate::{CLI_CLIENT_ID, GITHUB_CALLBACK_PATH, auth::Auth};
 
 mod browser;
 mod page;
@@ -187,7 +187,7 @@ impl Auth {
     }
 
     fn callback(&self) -> String {
-        format!("{}/oauth/callback", self.url())
+        format!("{}{GITHUB_CALLBACK_PATH}", self.url())
     }
 
     fn flow(&self) -> std::sync::MutexGuard<'_, Flow> {

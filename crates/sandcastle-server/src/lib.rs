@@ -46,6 +46,9 @@ pub use webhook::{COMMENT_SURFACE, WEBHOOK_PATH};
 /// `http://127.0.0.1:<port>` or `http://[::1]:<port>` followed by
 /// [`CLI_CALLBACK_PATH`], on any port (RFC 8252 §7.3, §8.4).
 pub const CLI_CLIENT_ID: &str = "sandcastle-cli";
+/// The path of GitHub's sign-in callback, under the instance's `public_url`:
+/// the GitHub App's callback URL.
+pub const GITHUB_CALLBACK_PATH: &str = "/oauth/callback";
 /// The path of the CLI's loopback callback.
 pub const CLI_CALLBACK_PATH: &str = "/callback";
 /// The header by which the CLI marks its REST requests.
@@ -176,7 +179,7 @@ pub fn router(
             "/authorize",
             get(authorize::authorize).post(authorize::consent),
         )
-        .route("/oauth/callback", get(authorize::callback))
+        .route(GITHUB_CALLBACK_PATH, get(authorize::callback))
         .route(
             "/.well-known/oauth-protected-resource",
             get(auth::protected_resource),

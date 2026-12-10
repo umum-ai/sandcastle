@@ -5,7 +5,7 @@
 //! pushed, made by a merge and created, the trees and test merges shown and
 //! their holds, the branches moved and the moves armed, the moved default
 //! branches, the roots example's slow apply, the user and installation tokens with their requests and
-//! revocations, the armed revocation, the switches, the App's delivery log)
+//! revocations, the armed revocation, the switches, the App's delivery log, the Apps made of a manifest)
 //! is one record, [`KEY`], of a [`Store`]: a directory's
 //! ([`crate::store::FsStore`]), or a bucket's on the Google Cloud stand.
 //!
@@ -44,6 +44,7 @@ use super::{
     comments::{Comment, Comments},
     git::Git,
     hook_log::Entry,
+    manifest::Made,
     oauth::Oauth,
     opened::Opened,
     refs::Refs,
@@ -140,6 +141,9 @@ struct Snapshot {
     reads_refused: bool,
     tokens: Record,
     hook_log: Vec<Entry>,
+    /// The Apps made of a manifest.
+    #[serde(default)]
+    made: Vec<Made>,
 }
 
 /// The state's parts and where they are kept.
@@ -221,6 +225,7 @@ impl Persist {
             reads_refused: self.tokens.reads_refused(),
             tokens: self.tokens.record.lock().unwrap().clone(),
             hook_log: self.comments.log.entries.lock().unwrap().clone(),
+            made: self.tokens.made.lock().unwrap().clone(),
         }
     }
 
@@ -248,6 +253,7 @@ impl Persist {
         reads.store(s.reads_refused, Ordering::SeqCst);
         *self.tokens.record.lock().unwrap() = s.tokens;
         *self.comments.log.entries.lock().unwrap() = s.hook_log;
+        *self.tokens.made.lock().unwrap() = s.made;
     }
 
     /// Puts the record's state in memory (the fresh one while there is no

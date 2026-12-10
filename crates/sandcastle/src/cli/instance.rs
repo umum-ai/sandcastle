@@ -1,4 +1,5 @@
-//! The instance URL as the CLI calls and keys it.
+//! The instance URL as the CLI calls and keys it, and the check of any URL
+//! the CLI sends a credential to.
 
 use url::Url;
 
@@ -11,8 +12,12 @@ use url::Url;
 /// A text saying why `given` is refused: not a URL, plain `http` to an address
 /// that is not loopback, another scheme, or a query, fragment or user.
 pub fn instance_url(given: &str) -> Result<String, String> {
-    let url =
-        Url::parse(given).map_err(|e| format!("the instance URL {given} is not a URL: {e}"))?;
+    checked_url("instance", given)
+}
+
+/// [`instance_url`], of `what`'s URL.
+pub(super) fn checked_url(what: &str, given: &str) -> Result<String, String> {
+    let url = Url::parse(given).map_err(|e| format!("the {what} URL {given} is not a URL: {e}"))?;
     let loopback = match url.host() {
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
@@ -23,10 +28,10 @@ pub fn instance_url(given: &str) -> Result<String, String> {
         "http" if loopback => {}
         "http" => {
             return Err(format!(
-                "refusing the instance URL {given}: plain http carries tokens only to a loopback address (127.0.0.1, [::1]); use https"
+                "refusing the {what} URL {given}: plain http carries tokens only to a loopback address (127.0.0.1, [::1]); use https"
             ));
         }
-        _ => return Err(format!("the instance URL {given} is not http(s)")),
+        _ => return Err(format!("the {what} URL {given} is not http(s)")),
     }
     if url.query().is_some()
         || url.fragment().is_some()
@@ -34,7 +39,7 @@ pub fn instance_url(given: &str) -> Result<String, String> {
         || url.password().is_some()
     {
         return Err(format!(
-            "the instance URL {given} has a query, a fragment or a user: it has none of them"
+            "the {what} URL {given} has a query, a fragment or a user: it has none of them"
         ));
     }
     Ok(url.as_str().trim_end_matches('/').to_owned())

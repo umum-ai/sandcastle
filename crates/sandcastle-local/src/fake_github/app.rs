@@ -10,7 +10,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use jsonwebtoken::{Algorithm, Validation};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use sandcastle_core::staging::rfc3339;
 use serde_json::{Value, json};
 
@@ -48,22 +48,35 @@ pub(super) fn permissions() -> Value {
 }
 
 impl Tokens {
-    /// Whether the request carries the App's JWT: RS256 signed by the App's
-    /// key, `iss` its id, issued no later than now (a minute's skew) and
-    /// expiring after now and within ten minutes, on the fake's clock. Else
-    /// GitHub's 401.
+    /// Whether the request carries the JWT ([`Self::signed`]) of the stand's
+    /// App, the one installed. Else GitHub's 401, or its 404 to an App made
+    /// of a manifest, which is installed nowhere.
+    ///
+    /// shortcut: such an App's delivery log is a 404 too, where GitHub lists
+    /// none; answer `[]` once something reads it.
     pub(super) fn verify(&self, headers: &header::HeaderMap) -> Result<(), Response> {
-        let refused = || {
-            let message = "A JSON web token could not be decoded";
-            (StatusCode::UNAUTHORIZED, Json(json!({"message": message}))).into_response()
-        };
-        let (id, key, _) = self.app.as_ref().ok_or_else(refused)?;
+        let app = self.app.as_ref();
+        if app.is_some_and(|(id, key, _)| self.signed(headers, id, key)) {
+            Ok(())
+        } else if self.made_signed(headers) {
+            Err(not_found("Not Found"))
+        } else {
+            Err(undecoded())
+        }
+    }
+
+    /// Whether the request carries a JWT of the App `id`: RS256 signed by its
+    /// `key`, `iss` its id, issued no later than now (a minute's skew) and
+    /// expiring after now and within ten minutes, on the fake's clock.
+    pub(super) fn signed(&self, headers: &header::HeaderMap, id: &str, key: &DecodingKey) -> bool {
         let mut validation = Validation::new(Algorithm::RS256);
         // the times are checked below, on the fake's clock
         validation.validate_exp = false;
         validation.required_spec_claims.clear();
         let jwt = jsonwebtoken::decode::<Value>(presented(headers), key, &validation);
-        let claims = jwt.map_err(|_| refused())?.claims;
+        let Ok(claims) = jwt.map(|jwt| jwt.claims) else {
+            return false;
+        };
         let iss = match &claims["iss"] {
             Value::String(s) => s.clone(),
             other => other.to_string(),
@@ -72,12 +85,14 @@ impl Tokens {
         let (iat, exp) = (claims["iat"].as_u64(), claims["exp"].as_u64());
         let timely = iat.is_some_and(|iat| iat <= now + 60)
             && exp.is_some_and(|exp| exp > now && exp <= now + JWT_LIMIT);
-        if iss == *id && timely {
-            Ok(())
-        } else {
-            Err(refused())
-        }
+        iss == id && timely
     }
+}
+
+/// GitHub's 401 to a request without the JWT of an App it knows.
+pub(super) fn undecoded() -> Response {
+    let message = "A JSON web token could not be decoded";
+    (StatusCode::UNAUTHORIZED, Json(json!({"message": message}))).into_response()
 }
 
 /// `GET /repos/{owner}/{repo}/installation` with the App's JWT: the

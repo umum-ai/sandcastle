@@ -9,6 +9,7 @@ use sandcastle_core::config::parse_duration;
 use super::{
     Context, Res,
     at::{At, Call},
+    create_app::{self, CreateApp},
     output, said,
 };
 
@@ -36,6 +37,11 @@ pub enum Command {
         #[arg(long)]
         github_token: bool,
     },
+    /// Create an instance's GitHub App by GitHub's manifest flow: prints a
+    /// local page to open in a browser, which hands GitHub the App's
+    /// description; the App's id, keys and secrets go into new files of
+    /// --bootstrap or --data. It calls no instance, which need not exist yet.
+    CreateApp(CreateApp),
     /// Create or update a staging: its handle.
     Create {
         #[command(flatten)]
@@ -206,6 +212,7 @@ impl Command {
                 instance,
                 github_token,
             } => return login(cx, &instance, github_token).await,
+            Self::CreateApp(asked) => return create_app::create_app(cx, asked).await,
             Self::Validate { config, checkout } => {
                 let (out, err) = (&mut *cx.stdout, &mut *cx.stderr);
                 let run = crate::validate::validate(&config, &checkout, out, err);
