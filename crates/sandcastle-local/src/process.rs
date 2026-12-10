@@ -31,7 +31,9 @@ fn command(cmd: &Cmd) -> Command {
 /// runtime's worker threads, which live as long as the process.
 #[must_use]
 pub fn tool(cmd: &Cmd) -> Command {
-    let mut command = command(cmd);
+    let command = command(cmd);
+    #[cfg(target_os = "linux")]
+    let mut command = command;
     #[cfg(target_os = "linux")]
     {
         // SAFETY: getpid(2) is async-signal-safe.
