@@ -33,8 +33,27 @@ pub fn escape(text: &str) -> String {
 
 impl Api {
     /// Sends `body` (JSON) to `url`: the status and the answer's JSON (its
-    /// text as a JSON string when it is none, `null` when empty).
+    /// text as a JSON string when it is none, `null` when empty). A 429 is
+    /// asked again for two minutes: nothing was done, and the quota of a
+    /// minute may be spent by others, as `gcloud`'s client is everybody's.
     pub async fn send(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+    ) -> anyhow::Result<(StatusCode, Value)> {
+        let mut answer = self.once(method.clone(), url, body).await?;
+        for _ in 0..12 {
+            if answer.0 != StatusCode::TOO_MANY_REQUESTS {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            answer = self.once(method.clone(), url, body).await?;
+        }
+        Ok(answer)
+    }
+
+    async fn once(
         &self,
         method: Method,
         url: &str,
