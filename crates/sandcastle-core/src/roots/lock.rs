@@ -207,9 +207,10 @@ pub(super) fn release(store: &dyn Store, repo: &str, pr: &str) -> Result<bool, S
     }
 }
 
-/// The selected roots of `pr` an approver's unlock released from it to be
-/// planned again: its last apply of each failed or was interrupted (the
-/// latest set with an apply holding it reads so) and the unlock came after.
+/// The selected roots of `pr` an approver's unlock released to be planned again.
+///
+/// Its last apply of each failed or was interrupted (the latest set with an
+/// apply holding it reads so) and the unlock came after.
 #[must_use]
 pub fn reopened(pr: &RootPr, locks: &RootLocks) -> Vec<String> {
     let sets = pr.approved.iter().flat_map(|a| &a.sets);
