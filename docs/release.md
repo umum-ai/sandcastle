@@ -14,11 +14,14 @@ A tag `v<version>` publishes the GitHub Release of that name:
 | `sandcastle-aarch64-apple-darwin` | the binary for macOS, built on an Apple runner |
 | `sandcastle-x86_64-unknown-linux-musl`, `sandcastle-aarch64-unknown-linux-musl` | the static binaries for Linux, each built on a runner of its architecture, the ones in the image |
 | `sandcastle-docs.tar.gz` | under `sandcastle-<version>/`: the README, `LICENSE`, `docs/`, `skills/`, `bootstrap/gcp`, the Google Cloud example stack (`demo/repos/demo/infra-gcp/main`) and every other file of the repository these documents link, so that each link opens; what is for work on this repository alone (`docs/agents`, `docs/contract`) only where one links it |
-| `SHA256SUMS` | the checksums of the others, for `sha256sum -c` |
+| `SHA256SUMS` | the checksums of the others, for `sha256sum -c`, with `--ignore-missing` where only some were downloaded |
 
-and the image `ghcr.io/umum-ai/sandcastle:<version>`, also `:<commit>`, for
-`linux/amd64` and `linux/arm64`, each built on a runner of its architecture:
-the binary, the default `tofu`, the skills and the [secret
+Its notes are the list GitHub generates of the pull requests merged since the
+release before, internal ones too.
+
+The tag also publishes the image `ghcr.io/umum-ai/sandcastle:<version>`, also
+`:<commit>`, for `linux/amd64` and `linux/arm64`, each built on a runner of its
+architecture: the binary, the default `tofu`, the skills and the [secret
 links](gcp.md#the-secrets). It holds nothing of the stand. Each platform is
 one manifest, without attestations, so the one `bootstrap/gcp` wants is copied
 by its digest: `crane digest --platform linux/amd64
@@ -60,7 +63,13 @@ default branch, `gh workflow run release.yml --ref <branch>` rehearses too.
 3. Read the run. Its last job, `publish`, publishes, in this order: a draft
    release, its assets, each platform's image by digest alone, the image's
    names (`<version>`, then the commit) on the index of the two, and at the
-   very end the draft becomes the release.
+   very end the draft becomes the release. A run takes about 10 minutes, and
+   longer while its `macos` job is `queued`: GitHub has few macOS runners, and
+   the first release waited 5 minutes for one. That is no failure.
+4. Look at the release once as its users do, with no login: its page and its
+   five files, their checksums, what a binary answers to `--version`, what the
+   archive unpacks to, and the image pulled under both names for both platforms.
+   A fault found here is repaired in the next version.
 
 A run that failed may have published the release all the same: GitHub can make
 the draft the release and lose its answer, and a step after the publication can
@@ -79,9 +88,11 @@ fault was GitHub's, run the failed jobs again in both cases
   short or with other bytes is replaced, and both names go on the images of the
   run that completes it. Run again from the start, the workflow builds anew, and
   its builds replace the first one's.
-- A published release never changes: a run on its tag changes nothing and
-  succeeds, and fails only if the release was published by hand without an asset
-  or an image's name.
+- A published release never changes: a run on its tag only checks that each
+  asset is there and that the image's two names are on one image, and succeeds.
+  It fails, and changes nothing either, where one of them is not, as after a
+  publication by hand, or where GitHub or the registry does not answer: run it
+  again then.
 
 When the fault is in the code or the workflow, a release that is not published
 is taken back: delete the tag and the draft, repair the fault and begin again at

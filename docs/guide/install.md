@@ -10,19 +10,29 @@ end](#on-one-machine).
 You need `gcloud`, OpenTofu 1.13 or later (`tofu`), `crane`, and from the
 [release](https://github.com/umum-ai/sandcastle/releases) you install:
 
-- the `sandcastle` binary for your machine, made executable and put on your
-  `PATH` as `sandcastle`: `sandcastle-aarch64-apple-darwin` for macOS,
-  `sandcastle-x86_64-unknown-linux-musl` or
+- the `sandcastle` binary for your machine: `sandcastle-aarch64-apple-darwin`
+  for macOS, `sandcastle-x86_64-unknown-linux-musl` or
   `sandcastle-aarch64-unknown-linux-musl` for Linux;
-- `sandcastle-docs.tar.gz`, unpacked: these documents, `bootstrap/gcp` and the
-  example stack. Keep the directory: you apply `bootstrap/gcp` from it.
+- `sandcastle-docs.tar.gz`: these documents, `bootstrap/gcp` and the example
+  stack;
+- `SHA256SUMS`, the checksums of the others.
 
-Check both against `SHA256SUMS`. The commands below run in the unpacked
-directory. Replace what stands in `<…>`.
+Check what you downloaded, put the binary, made executable, on your `PATH` as
+`sandcastle` (here in `~/.local/bin`) and unpack the archive. On macOS,
+`shasum -a 256` does what `sha256sum` does here. Replace what stands in `<…>`,
+here and below:
 
 ```sh
+sha256sum --ignore-missing -c SHA256SUMS
+chmod +x <binary>
+mv <binary> ~/.local/bin/sandcastle
+tar -xzf sandcastle-docs.tar.gz
+cd sandcastle-<version>
 sandcastle --version
 ```
+
+Keep the unpacked directory: the commands below run in it, and you apply
+`bootstrap/gcp` from it.
 
 You also need the repositories a staging is made of, on GitHub, before the App
 is installed on them. For your own project they are there already: write its

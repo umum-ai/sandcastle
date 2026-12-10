@@ -29,8 +29,10 @@ fn the_install_guide_downloads_the_assets_of_the_release() {
         .split_once("](https://github.com/umum-ai/sandcastle/releases)")
         .unwrap();
     let named = |text: &str| -> BTreeSet<String> {
-        (text.split('`').skip(1).step_by(2))
-            .filter(|code| code.starts_with("sandcastle-") || code.contains("SUMS"))
+        (text.split(|c: char| c == '`' || c.is_whitespace()))
+            .filter(|word| word.starts_with("sandcastle-") || word.contains("SUMS"))
+            // the directory the archive unpacks to
+            .filter(|word| *word != "sandcastle-<version>")
             .map(str::to_owned)
             .collect()
     };
