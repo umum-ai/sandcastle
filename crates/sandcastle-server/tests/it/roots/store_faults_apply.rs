@@ -183,7 +183,7 @@ async fn an_output_the_store_cannot_keep_costs_no_outcome() {
     let began = w.h.now();
     assert!(w.h.driven(Box::pin(run.apply(&a.start.run))).await.unwrap());
     assert!(
-        w.h.now() - began > Duration::from_mins(5),
+        w.h.now().checked_sub(began).unwrap() > Duration::from_mins(5),
         "both asked again"
     );
     w.h.store.heal();

@@ -170,7 +170,7 @@ pub async fn no_credential_is_shown<T>(
         assert_eq!(shown.contains(&used_up), times > 1, "{shown}");
         assert_eq!(s.asked(), requests, "{said}");
         let causes = e.chain().map(|c| format!("{c} {c:?}"));
-        for text in causes.chain([shown.clone(), format!("{e:?}")]) {
+        for text in causes.chain([shown, format!("{e:?}")]) {
             for secret in ["AKTHETEMPORARYONE", "elsewhere"] {
                 assert!(!text.contains(secret), "{text}");
             }

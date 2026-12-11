@@ -292,10 +292,11 @@ impl Holder {
     fn renew<R: Leased>(&self, store: &dyn Store, id: &str) {
         let at = self.renewal();
         let lease = self.write(store, id, &|r: &mut R| *r.lease().2 = at, &mut None);
-        for e in [lease.err(), self.started(store, at).err()] {
-            if let Some(e) = e {
-                eprintln!("the run {id} of roots: renewing its lease: {e}");
-            }
+        for e in [lease.err(), self.started(store, at).err()]
+            .into_iter()
+            .flatten()
+        {
+            eprintln!("the run {id} of roots: renewing its lease: {e}");
         }
     }
 
