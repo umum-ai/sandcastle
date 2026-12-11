@@ -26,6 +26,7 @@ use sandcastle_core::clock::ManualClock;
 use sandcastle_gcp::credentials::Credentials;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use api::{Api, Bases};
 use cleanup::Scope;
@@ -40,10 +41,13 @@ struct Stale {
     error: Value,
     /// Whether the job is gone then.
     gone: bool,
-    /// The status of the reads after it, and of how many of its operation and
-    /// of the job.
+    /// The status of the reads after it, or [`SILENCE`], and of how many of
+    /// its operation and of the job.
     unread: (u16, [usize; 2]),
 }
+
+/// In a status' place: no answer comes.
+const SILENCE: u16 = 0;
 
 const fn stale(status: u16, error: Value) -> Stale {
     let gone = false;
@@ -89,19 +93,33 @@ struct Run {
     deletes: Vec<bool>,
 }
 
+impl Run {
+    /// Whether this read gets no answer.
+    fn silent(&mut self, of_job: usize) -> bool {
+        let silent = self.unread.0 == SILENCE && self.unread.1[of_job] > 0;
+        self.unread.1[of_job] -= usize::from(silent);
+        silent
+    }
+}
+
 #[derive(Deserialize)]
 struct Asked {
     etag: Option<String>,
 }
 
 async fn serve(
-    State(run): State<Arc<Mutex<Run>>>,
+    State((run, clock)): State<(Arc<Mutex<Run>>, Arc<ManualClock>)>,
     method: Method,
     uri: Uri,
     Query(asked): Query<Asked>,
 ) -> (StatusCode, Json<Value>) {
-    let mut run = run.lock().unwrap();
     let of_job = usize::from(uri.path() != "/v2/operations/o");
+    if method == Method::GET && run.lock().unwrap().silent(of_job) {
+        clock.advance(api::ANSWER);
+        tokio::time::advance(api::ANSWER).await;
+        return std::future::pending().await;
+    }
+    let mut run = run.lock().unwrap();
     let done = json!({"name": "operations/o", "done": true});
     let etag = |version| format!("\"v+{version}/=\"");
     let said = |run: &Run| {
@@ -178,13 +196,14 @@ async fn removing(answers: &[Stale], removals: &[Stale]) -> (anyhow::Result<Verd
         removals: removals.iter().cloned().collect(),
         ..Run::default()
     }));
-    let app = Router::new().fallback(serve).with_state(run.clone());
+    let clock = Arc::new(ManualClock::new(Duration::ZERO));
+    let app = (Router::new().fallback(serve)).with_state((run.clone(), clock.clone()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let clock = Arc::new(ManualClock::new(Duration::ZERO));
     let api = Api {
-        credentials: Arc::new(Credentials::fixed("ya29.contract", clock)),
+        credentials: Arc::new(Credentials::fixed("ya29.contract", clock.clone())),
+        clock,
     };
     let bases = Bases {
         storage: String::new(),
@@ -324,12 +343,17 @@ async fn the_stale_job_point_asks_again_where_the_job_cannot_be_read() {
 
 /// A delete that said something, or was accepted, stands: only the reads of
 /// its operation and of the job are asked again, and no verdict comes where
-/// they never tell.
+/// they never tell, also where they get no answer.
 #[tokio::test(start_paused = true)]
 async fn the_stale_job_point_sends_no_second_delete_where_only_a_read_failed() {
     let accepted = gone(stale(200, Value::Null));
     let refused = stale(409, conflict(409));
-    for code in [401, 403, 503] {
+    for (code, told) in [
+        (401, "401"),
+        (403, "403"),
+        (503, "503"),
+        (SILENCE, "no whole answer in 60s"),
+    ] {
         for reads in [[0, 1], [1, 0], [3, 3]] {
             let (verdict, run) = point(&[unread(code, reads, accepted.clone())]).await;
             let Verdict { holds, seen } = verdict.unwrap();
@@ -348,12 +372,11 @@ async fn the_stale_job_point_sends_no_second_delete_where_only_a_read_failed() {
             ([0, usize::MAX], "the job then: not read"),
             ([usize::MAX, 0], "the operation not read"),
         ] {
+            let began = Instant::now();
             let (verdict, run) = point(&[unread(code, reads, accepted.clone())]).await;
+            assert!(began.elapsed() < Duration::from_mins(15), "no limit kept");
             let broke = format!("{:#}", verdict.err().expect("no verdict"));
-            assert!(
-                broke.contains(what) && broke.contains(&code.to_string()),
-                "{broke}"
-            );
+            assert!(broke.contains(what) && broke.contains(told), "{broke}");
             assert_eq!((run.jobs, run.deletes), (1, vec![false]), "{broke}");
         }
     }

@@ -151,6 +151,7 @@ async fn excluded(
     let token = (answer["accessToken"].as_str()).context("a mint with no token")?;
     Ok(Api {
         credentials: Arc::new(Credentials::fixed(token, Arc::new(SystemClock))),
+        clock: Arc::new(SystemClock),
     })
 }
 

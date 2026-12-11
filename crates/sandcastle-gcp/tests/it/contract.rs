@@ -168,7 +168,8 @@ async fn the_sweep_removes_what_carries_the_prefix_and_nothing_else() {
 
     let clock = Arc::new(ManualClock::new(Duration::ZERO));
     let api = Api {
-        credentials: Arc::new(Credentials::fixed("ya29.contract", clock)),
+        credentials: Arc::new(Credentials::fixed("ya29.contract", clock.clone())),
+        clock,
     };
     let bases = Bases {
         storage: base.clone(),

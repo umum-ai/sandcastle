@@ -5,8 +5,10 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, bail};
 use reqwest::{Method, StatusCode};
+use sandcastle_core::clock::Clock;
 use sandcastle_gcp::credentials::Credentials;
 use serde_json::Value;
+use tokio::time::Instant;
 
 /// The base URLs of the APIs where the suite makes what it removes:
 /// Google's, or one double's.
@@ -24,8 +26,17 @@ pub struct Bases {
 pub const ASKS: usize = 13;
 pub const AGAIN: Duration = Duration::from_secs(10);
 
+/// How long one request is waited for, its token and its answer's body too.
+pub const ANSWER: Duration = Duration::from_mins(1);
+
+/// How long an operation's end is waited for.
+const OPERATION: Duration = Duration::from_mins(10);
+
 pub struct Api {
     pub credentials: Arc<Credentials>,
+    /// What [`ANSWER`] is measured on: a test's stands still while a request
+    /// is in flight, as tokio's paused time would not.
+    pub clock: Arc<dyn Clock>,
 }
 
 /// A path segment or a query value, escaped (a space as `%20`, which both
@@ -59,10 +70,26 @@ impl Api {
         Ok(answer)
     }
 
-    /// [`Api::send`], never asked again.
+    /// [`Api::send`], never asked again: an error too when no whole answer
+    /// came within [`ANSWER`].
     pub async fn once(
         &self,
         method: Method,
+        url: &str,
+        body: Option<&Value>,
+    ) -> anyhow::Result<(StatusCode, Value)> {
+        tokio::select! {
+            biased;
+            answer = self.request(&method, url, body) => answer,
+            () = self.clock.limit(ANSWER) => {
+                bail!("{method} {url}: no whole answer in {}s", ANSWER.as_secs())
+            }
+        }
+    }
+
+    async fn request(
+        &self,
+        method: &Method,
         url: &str,
         body: Option<&Value>,
     ) -> anyhow::Result<(StatusCode, Value)> {
@@ -121,17 +148,23 @@ impl Api {
     }
 
     /// The long-running operation `operation` at its end, whatever it is, read
-    /// at `<base>/<version>/<name>` every two seconds, for ten minutes at most.
+    /// at `<base>/<version>/<name>` every two seconds, [`OPERATION`] long.
     pub async fn ended(
         &self,
         base: &str,
         version: &str,
         mut operation: Value,
     ) -> anyhow::Result<Value> {
-        for _ in 0..300 {
+        let began = Instant::now();
+        loop {
             if operation["done"] == true {
                 return Ok(operation);
             }
+            anyhow::ensure!(
+                began.elapsed() < OPERATION,
+                "the operation {} was not done in ten minutes",
+                operation["name"]
+            );
             tokio::time::sleep(Duration::from_secs(2)).await;
             let name = operation["name"]
                 .as_str()
@@ -140,10 +173,6 @@ impl Api {
                 .ok(Method::GET, &format!("{base}/{version}/{name}"), None)
                 .await?;
         }
-        bail!(
-            "the operation {} was not done in ten minutes",
-            operation["name"]
-        )
     }
 
     /// Every item of the list `url` answers under `field`, every page read

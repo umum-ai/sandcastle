@@ -99,6 +99,7 @@ async fn contract() -> anyhow::Result<bool> {
 
     let api = Api {
         credentials: Arc::new(Credentials::from_env(Arc::new(SystemClock))?),
+        clock: Arc::new(SystemClock),
     };
     let google = Endpoints::google();
     let bases = Bases {
