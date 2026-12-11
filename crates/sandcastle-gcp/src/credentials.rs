@@ -195,8 +195,9 @@ impl Credentials {
             .and_then(reqwest::Response::error_for_status)
             .with_context(|| format!("an access token from {url}"))?;
         let body = answer.bytes().await?;
-        let token: Token =
-            serde_json::from_slice(&body).with_context(|| format!("the token of {url}"))?;
+        // No cause: the parser's error may quote the answer, a credential.
+        let token = serde_json::from_slice::<Token>(&body).ok();
+        let token = token.with_context(|| format!("{url} answered no token that can be read"))?;
         let end = now + Duration::from_secs(token.expires_in);
         *self.cached.lock().unwrap() = Some((token.access_token.clone(), end));
         Ok(token.access_token)

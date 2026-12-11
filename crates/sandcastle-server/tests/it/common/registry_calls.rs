@@ -6,11 +6,14 @@ use std::{path::Path, time::Duration};
 use async_trait::async_trait;
 use sandcastle_core::{
     clock::Clock,
-    providers::{Collected, Recorder, Registry, Scan},
+    providers::{Collected, Recorder, Registry, Scan, refused},
 };
 use sha2::Digest as _;
 
-use super::{Call, FakeRegistry, Files, PushError, REGISTRY, Trap, empty_config, files, hex};
+use super::{
+    Call, FakeRegistry, Files, PushError, REGISTRY, Trap, empty_config, files, hex,
+    registry_checks::unanswered,
+};
 
 #[async_trait]
 impl Registry for FakeRegistry {
@@ -205,11 +208,18 @@ impl Registry for FakeRegistry {
     }
 
     async fn contains(&self, inc: &str, digest: &str) -> anyhow::Result<bool> {
-        let at = format!("checking {} in", self.reference(inc, digest));
-        self.refused(&at)?;
+        let _check = self.checks.begin(&self.clock);
+        let at = format!(
+            "checking {} in the registry {REGISTRY}",
+            self.reference(inc, digest)
+        );
+        if *self.down.lock().unwrap() || *self.stopped.lock().unwrap() {
+            return Err(unanswered(&at, "Connection refused (os error 111)"));
+        }
+        self.checks.fault(&at).await?;
         let stops = *self.stops.lock().unwrap();
         match self.wait(Call::Contains) {
-            Err(()) => anyhow::bail!("{at} the registry {REGISTRY}: 500 Internal Server Error"),
+            Err(()) => return Err(refused(500, format!("{at}: 500 Internal Server Error"))),
             Ok(Some(wait)) => {
                 self.trapped.notify_one();
                 wait.await;
@@ -217,7 +227,7 @@ impl Registry for FakeRegistry {
             Ok(None) => {}
         }
         if *self.stops.lock().unwrap() != stops {
-            anyhow::bail!("{at} the registry {REGISTRY}: connection reset by peer");
+            return Err(unanswered(&at, "connection reset by peer"));
         }
         Ok(self.holds(inc, digest))
     }

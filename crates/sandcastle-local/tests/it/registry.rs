@@ -31,6 +31,7 @@ use sandcastle_core::providers::Registry;
 use sandcastle_local::registry::{ARTIFACT_TYPE, OciRegistry};
 use sha2::{Digest, Sha256};
 
+mod check;
 mod push;
 mod removal;
 
@@ -49,6 +50,8 @@ struct Repo {
 enum Fault {
     /// 500 `UNKNOWN`
     Error,
+    /// this status
+    Status(u16),
     /// the connection closed with no answer
     Silence,
 }
@@ -187,6 +190,7 @@ async fn v2(
         drop(guard);
         match fault {
             Fault::Error => return error(StatusCode::INTERNAL_SERVER_ERROR, "UNKNOWN"),
+            Fault::Status(s) => return error(StatusCode::from_u16(s).unwrap(), "UNKNOWN"),
             Fault::Silence => no_answer(),
         }
     }
@@ -460,14 +464,4 @@ async fn a_delete_to_a_registry_that_does_not_answer_fails_naming_the_digest_and
         assert!(e.contains(&registry.reference(INC, &digest)), "{e}");
         assert!(e.contains(&format!("the registry {address}")), "{e}");
     }
-}
-
-#[tokio::test]
-async fn contains_with_a_registry_that_does_not_answer_is_an_error_never_false() {
-    let address = dead_address();
-    let registry = OciRegistry::new(Some(address.clone()), "epic-a");
-    let digest = format!("sha256:{}", "1".repeat(64));
-    let e = format!("{:#}", registry.contains(INC, &digest).await.unwrap_err());
-    assert!(e.contains(&registry.reference(INC, &digest)), "{e}");
-    assert!(e.contains(&format!("the registry {address}")), "{e}");
 }

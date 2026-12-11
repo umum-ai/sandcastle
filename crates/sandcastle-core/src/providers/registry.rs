@@ -51,9 +51,13 @@ pub trait Registry: Send + Sync {
     /// other: another repository's blob of the same digest stays). One the
     /// repository does not know counts as deleted.
     async fn delete_blob(&self, inc: &str, digest: &str) -> Result<()>;
-    /// Whether the repository of `inc` holds the artifact `digest`. A
-    /// registry that does not answer is an error naming the digest and the
-    /// registry, never `false`.
+    /// Whether the repository of `inc` holds the artifact `digest`, asked
+    /// once. `false` only when the registry answers the request for the
+    /// digest that it is not there; any other failure is an error naming the
+    /// digest and the registry, a [`Passing`] in its chain when the fault may
+    /// be over the next time: a request of the registry or of its token
+    /// service that ended without a whole answer, or that was answered with
+    /// a status [`refused`] calls so.
     async fn contains(&self, inc: &str, digest: &str) -> Result<bool>;
     /// The artifact's full reference, `<registry>/<repository>@<digest>`.
     fn reference(&self, inc: &str, digest: &str) -> String;
@@ -81,6 +85,23 @@ pub trait Registry: Send + Sync {
     /// earlier call left (a collector still running ends first). On
     /// Artifact Registry it frees nothing.
     async fn free(&self, digests: &[String], record: &Collected<'_>) -> Result<Scan>;
+}
+
+/// A fault of one presence check ([`Registry::contains`]) that may be over
+/// the next time: the core asks again for a while, and for no other error.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Passing(pub String);
+
+/// The error of a request the registry, or its token service, answered with
+/// the status `status`, `said` telling that answer: [`Passing`] for 408, 429
+/// and every 5xx.
+#[must_use]
+pub fn refused(status: u16, said: String) -> anyhow::Error {
+    match status {
+        408 | 429 | 500..=599 => Passing(said).into(),
+        _ => anyhow::Error::msg(said),
+    }
 }
 
 /// What a push gives before its first upload: the blob digests it will

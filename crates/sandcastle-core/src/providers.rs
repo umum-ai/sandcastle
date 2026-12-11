@@ -17,7 +17,7 @@ pub use github::{
 pub use iac::{ApplyRequest, IacRunner, LeftLocks, PlanRequest, Probe, StackInputs, StackOutput};
 pub use jobs::{Exit, JobRun, Jobs};
 pub use read_state::{NoSharedStates, SharedStates, fresh_dir, outputs_only, write_outputs};
-pub use registry::{Collected, Recorder, Registry, Scan};
+pub use registry::{Collected, Passing, Recorder, Registry, Scan, refused};
 pub use secrets::{EnvSecret, NoSecrets, Secrets, read_env_secrets};
 
 mod documents;

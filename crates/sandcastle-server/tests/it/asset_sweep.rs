@@ -13,7 +13,8 @@ use crate::common;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use common::{
-    Call, FakeDocker, Harness, INTERVAL, REGISTRY, TTL, Trap, assets_config, block, empty_config,
+    Call, FakeDocker, Fault, Harness, INTERVAL, REGISTRY, TTL, Trap, assets_config, block,
+    empty_config,
 };
 use sandcastle_core::{
     bundles,

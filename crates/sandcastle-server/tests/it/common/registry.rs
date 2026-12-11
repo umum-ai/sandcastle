@@ -15,7 +15,7 @@ use sandcastle_core::{
 use sha2::Digest as _;
 use tokio::sync::{Notify, oneshot};
 
-use super::{REGISTRY, hex};
+use super::{REGISTRY, hex, registry_checks::Checks};
 
 /// The instance's OCI registry, answering as [`REGISTRY`], as `registry:3`
 /// does: an artifact is a manifest naming two blobs, a layer (the files of a
@@ -123,6 +123,8 @@ pub struct FakeRegistry {
     /// presence check or manifest put that a stop overtook fails as a reset
     /// connection.
     pub stops: Arc<Mutex<u64>>,
+    /// The presence checks, and what they meet.
+    pub checks: Checks,
 }
 
 /// A trapped call's wait for its answer, if it is trapped.
@@ -218,6 +220,7 @@ impl FakeRegistry {
             free_pause: Mutex::default(),
             free_paused: Arc::default(),
             stops: Arc::default(),
+            checks: Checks::default(),
         }
     }
 

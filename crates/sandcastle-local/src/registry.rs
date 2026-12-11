@@ -22,7 +22,7 @@ use oci_client::{
 pub use sandcastle_core::assets::ARTIFACT_TYPE;
 use sandcastle_core::{
     assets,
-    providers::{Collected, Recorder, Registry, Scan},
+    providers::{Collected, Passing, Recorder, Registry, Scan, refused},
 };
 
 use crate::gate::Gate;
@@ -227,26 +227,37 @@ impl Registry for OciRegistry {
         self.delete_at(inc, &format!("blobs/{digest}"), shown).await
     }
 
+    /// One `HEAD` of the manifest. oci-client's own call follows it with a
+    /// `GET`, also after a refusal or a fault, so it is not used here.
     async fn contains(&self, inc: &str, digest: &str) -> anyhow::Result<bool> {
-        let reference = self.at(inc, digest, true).await?;
-        let auth = RegistryAuth::Anonymous;
-        match self.client.fetch_manifest_digest(&reference, &auth).await {
-            Ok(_) => Ok(true),
-            Err(OciDistributionError::RegistryError { envelope, .. })
-                if envelope
-                    .errors
-                    .iter()
-                    .any(|e| e.code == OciErrorCode::ManifestUnknown) =>
-            {
-                Ok(false)
+        let address = self.address()?;
+        let url = format!(
+            "http://{address}/v2/{}/manifests/{digest}",
+            self.repository(inc)
+        );
+        let asked = async {
+            let request = self.http.head(&url).header("Accept", assets::MANIFEST);
+            let answer = request.send().await.map_err(unanswered)?;
+            let status = answer.status();
+            if status == reqwest::StatusCode::NOT_FOUND {
+                return Ok(false);
             }
-            Err(OciDistributionError::ServerError { code: 404, .. }) => Ok(false),
-            Err(e) => Err(anyhow::anyhow!(
-                "checking {} in the registry {}: {e}",
-                self.reference(inc, digest),
-                self.address()?
-            )),
-        }
+            if !status.is_success() {
+                return Err(refused(status.as_u16(), format!("answered {status}")));
+            }
+            let held = answer.headers().get("docker-content-digest");
+            anyhow::ensure!(
+                held.is_some_and(|d| d == digest),
+                "answered {status} with the digest {held:?}"
+            );
+            Ok(true)
+        };
+        asked.await.with_context(|| {
+            format!(
+                "checking {} in the registry {address}",
+                self.reference(inc, digest)
+            )
+        })
     }
 
     fn reference(&self, inc: &str, digest: &str) -> String {
@@ -295,6 +306,18 @@ impl Registry for OciRegistry {
         gate.release(&id).await?;
         Ok(scan)
     }
+}
+
+/// The error of a request that ended without an answer: [`Passing`], unless
+/// it never was one (an address that makes no URL) or was answered by
+/// redirects without end.
+fn unanswered(e: reqwest::Error) -> anyhow::Error {
+    let settled = e.is_builder() || e.is_redirect();
+    let e = anyhow::Error::from(e);
+    if settled {
+        return e;
+    }
+    Passing(format!("{e:#}")).into()
 }
 
 /// How long a started registry may take to answer, on the clock.

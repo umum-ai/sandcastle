@@ -350,7 +350,7 @@ pub struct Guard<'a> {
 
 impl Guard<'_> {
     /// The counter once no hold exists.
-    async fn clear(&self) -> anyhow::Result<u64> {
+    pub(crate) async fn clear(&self) -> anyhow::Result<u64> {
         loop {
             let (_, reclaim) = read(self.store)?;
             if reclaim.hold.is_none() {
@@ -376,10 +376,16 @@ impl Guard<'_> {
                 Ok(value) => return Ok(value),
                 Err(e) => e,
             };
-            let (_, reclaim) = read(self.store)?;
-            if reclaim.hold.is_none() && reclaim.counter == counter {
+            if !self.interrupted(counter)? {
                 return Err(e);
             }
         }
+    }
+
+    /// Whether a reclamation came under a call dispatched at `counter`: one
+    /// holds the registry now, or the counter moved since.
+    pub(crate) fn interrupted(&self, counter: u64) -> Result<bool, StoreError> {
+        let (_, reclaim) = read(self.store)?;
+        Ok(reclaim.hold.is_some() || reclaim.counter != counter)
     }
 }

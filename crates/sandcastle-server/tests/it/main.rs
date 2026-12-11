@@ -3,6 +3,7 @@
 
 mod acceptance;
 mod app_tokens;
+mod asset_check;
 mod asset_sweep;
 mod assets;
 mod attention;

@@ -38,6 +38,7 @@ mod admission;
 mod admit;
 mod apply;
 mod build;
+mod check;
 mod closed;
 mod commands;
 mod configs;

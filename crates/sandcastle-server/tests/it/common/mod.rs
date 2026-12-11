@@ -28,6 +28,7 @@ pub mod iac_runs;
 pub mod processes;
 pub mod registry;
 pub mod registry_calls;
+pub mod registry_checks;
 pub mod releases;
 #[allow(
     dead_code,
@@ -56,6 +57,11 @@ pub use gates::*;
 pub use github::*;
 pub use iac::*;
 pub use registry::*;
+#[allow(
+    unused_imports,
+    reason = "only the server's tests script the checks; the CLI's, which include this file, do not"
+)]
+pub use registry_checks::Fault;
 pub use releases::*;
 pub use router::*;
 

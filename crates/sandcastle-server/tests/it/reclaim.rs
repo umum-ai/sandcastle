@@ -418,17 +418,13 @@ async fn a_presence_check_cut_by_a_reclamation_that_ended_is_repeated() {
 }
 
 #[tokio::test]
-async fn an_unrelated_registry_failure_fails_the_step_as_before() {
+async fn a_single_500_of_the_registry_with_no_reclamation_about_is_asked_again() {
     let h = harness(NAMED);
     h.create("cc", json!({})).await.unwrap();
     h.registry.trap(Call::Contains, Trap::Fail);
-    let failed = h.run("cc", 1).await;
-    assert_eq!(failed.status, Status::Failed);
-    let error = failed.error.unwrap();
-    assert!(
-        error.message.contains("500 Internal Server Error"),
-        "{error:?}"
-    );
+    let ready = h.driven(h.run("cc", 1)).await;
+    assert_eq!(ready.status, Status::Ready, "{:?}", ready.error);
+    assert_eq!(h.registry.checks.times(0), [(0, 0), (5, 5)]);
 }
 
 #[tokio::test]

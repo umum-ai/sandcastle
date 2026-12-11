@@ -172,9 +172,13 @@ async fn a_claims_manifest_removed_meanwhile_is_named_once_also_after_a_failed_p
     let mut lines = removed(&a.await.unwrap());
     assert!(!h.registry.holds("aa-1", &digest));
     h.registry.trap(Call::Contains, Trap::Fail);
+    let asked = h.registry.checks.count();
     release_b.send(()).unwrap();
     lines.extend(removed(&b.await.unwrap()));
+    // a pass asks once, and leaves the fault to the next
+    assert_eq!(h.registry.checks.count(), asked + 1);
     lines.extend(removed(&sandcastle_server::reconcile(&ops).await));
+    assert_eq!(h.registry.checks.count(), asked + 2);
     for blob in &blobs {
         assert!(!h.registry.has_blob("aa-1", blob), "{blob}");
     }

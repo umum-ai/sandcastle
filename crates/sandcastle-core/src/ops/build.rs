@@ -439,8 +439,8 @@ impl Run<'_> {
     /// says, then the check that the registry holds it: `false` when the
     /// reuse is refused or the digest is absent. A record being deleted
     /// takes no hold: it is waited for, polled on the clock as a live claim
-    /// is, until it is gone. A check the registry does not answer fails,
-    /// naming the full reference; it is never taken as absent.
+    /// is, until it is gone. The check is asked again while its fault may
+    /// pass ([`Run::check_asset`]).
     pub(super) async fn hold_asset(&self, digest: &str, take: Take<'_>) -> anyhow::Result<bool> {
         let (c, inc) = (self.c, self.inc());
         let record = sweep::asset_key(&inc, digest);
@@ -451,19 +451,7 @@ impl Run<'_> {
                 Held::Deleting => c.clock.sleep(POLL).await,
             }
         }
-        // The deadline is each dispatch's: a wait for a reclamation counts
-        // in none.
-        let check = || async {
-            let check = sweep::answered(&*c.clock, c.registry.contains(&inc, digest)).await;
-            check.unwrap_or_else(|| {
-                anyhow::bail!(
-                    "checking {}: the registry gave no answer within {}s",
-                    c.registry.reference(&inc, digest),
-                    sweep::REGISTRY_ANSWER.as_secs()
-                )
-            })
-        };
-        self.guard().call(check).await
+        self.check_asset(digest).await
     }
 
     /// Writes the hit of `key` over the claim at `generation`, once this
