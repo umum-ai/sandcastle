@@ -74,13 +74,16 @@ async fn tagged(scope: &Scope<'_>, run: &str) -> anyhow::Result<Verdict> {
         Ok(_) => "free at once".to_owned(),
         Err(refused) => format!("not free: {refused}"),
     };
-    Ok(Verdict {
-        holds: carries && again.is_ok(),
-        seen: format!(
+    Ok(Verdict::of(
+        &[
+            ("the execution carries the job's tag", carries),
+            ("a deleted key's name is free at once", again.is_ok()),
+        ],
+        format!(
             "the execution carries the job's tag: {carries}; to a grant that excludes the tag its get answers {before} before the job is tagged, {after} after: {}\nthe deleted key's name is {free}",
             answer["error"]["message"]
         ),
-    })
+    ))
 }
 
 /// Resource Manager in the suite's region: the tags bound to what runs there.

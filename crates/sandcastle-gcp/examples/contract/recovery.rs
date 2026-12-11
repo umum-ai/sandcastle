@@ -101,11 +101,19 @@ async fn cancel(scope: &Scope<'_>) -> anyhow::Result<Verdict> {
         .find(|c| c["type"] == "Completed")
         .cloned()
         .unwrap_or_default();
-    Ok(Verdict {
-        holds: !alive
-            && read["cancelledCount"].as_u64() == Some(1)
-            && completed["executionReason"] == "CANCELLED",
-        seen: format!(
+    Ok(Verdict::of(
+        &[
+            ("the recovery reads it ended", !alive),
+            (
+                "its cancelledCount is 1",
+                read["cancelledCount"].as_u64() == Some(1),
+            ),
+            (
+                "its Completed condition's reason is CANCELLED",
+                completed["executionReason"] == "CANCELLED",
+            ),
+        ],
+        format!(
             "the recovery reads it alive: {alive}; runningCount {}, succeededCount {}, failedCount {}, cancelledCount {}, completionTime {}; its Completed condition {completed}",
             read["runningCount"],
             read["succeededCount"],
@@ -113,7 +121,7 @@ async fn cancel(scope: &Scope<'_>) -> anyhow::Result<Verdict> {
             read["cancelledCount"],
             read["completionTime"],
         ),
-    })
+    ))
 }
 
 /// A `jobs.run` and a service's delete with an `etag` read before a change:
@@ -174,22 +182,36 @@ async fn stale(scope: &Scope<'_>) -> anyhow::Result<Verdict> {
     let deleted = answer(scope, Method::DELETE, &delete, None).await?;
     let (kept, _) = scope.api.send(Method::GET, &url, None).await?;
 
-    Ok(Verdict {
-        holds: ran == "200 and the operation succeeded"
-            && executions.len() == 1
-            && deleted.starts_with("409")
-            && kept == StatusCode::OK
-            && run_once == before
-            && updated.generation != back.generation
-            && anew.uid != updated.uid,
-        seen: format!(
+    Ok(Verdict::of(
+        &[
+            (
+                "jobs.run takes a stale etag",
+                ran == "200 and the operation succeeded",
+            ),
+            ("it makes one execution", executions.len() == 1),
+            (
+                "a service's delete with a stale etag is refused 409",
+                deleted.starts_with("409"),
+            ),
+            ("the service is kept", kept == StatusCode::OK),
+            (
+                "a job's run keeps its uid and generation",
+                run_once == before,
+            ),
+            (
+                "an update of its template moves its generation",
+                updated.generation != back.generation,
+            ),
+            ("a job made anew has another uid", anew.uid != updated.uid),
+        ],
+        format!(
             "jobs.run: {ran}; executions made: {}\nthe service's delete: {deleted}; its get then: {kept}\n\
              the job before its run: {before:?}, after it: {run_once:?}\n\
              its template updated: {updated:?}; deleted and made anew: {anew:?}\n\
              outside the verdict: a label changed: {labelled:?}, then put back: {back:?}",
             executions.len()
         ),
-    })
+    ))
 }
 
 /// What the migrations compare of a job around its start, beside its labels.

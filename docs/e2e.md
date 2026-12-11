@@ -94,6 +94,7 @@ workspace where it would be one (`xtask/src/contract.rs`). A new test is a name 
   [90 s after its last renewal](gcp-recovery.md#recovery), so
   `gcp_killed_apply_recovers` runs passes until one finds it so.
 - Its failure says first what came, with the status and the error of a staging
-  (`staging.rs`, `ended`): the one line of cause at the end of a run is cut at
-  400 characters.
+  (`staging.rs`, `ended`), and a contract point's first what does not hold
+  (`Verdict::of`): the one line of cause at the end of a run is cut at 400
+  characters.
 - It needs no image of its own: the product builds the demo's services.

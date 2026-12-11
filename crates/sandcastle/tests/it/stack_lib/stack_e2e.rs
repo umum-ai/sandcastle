@@ -114,8 +114,15 @@ contract: commit c0
 verdict contract_execution_cancelled: true
   the recovery reads it alive: false
 verdict contract_stale_etag: false
-  jobs.run: 200
-  the service's delete: 200
+  does not hold: a job made anew has another uid.
+  jobs.run: 200 and the operation succeeded; executions made: 1
+  the service's delete: 409 {\"error\":{\"code\":409,\"message\":\"Conflict for resource \
+'sc-contract-service': version '1796931692497113' was specified but current version is \
+'1796931705474830'.\",\"status\":\"ABORTED\"}}; its get then: 200 OK
+  the job before its run: Identity { uid: \"5f0c\", generation: \"2\" }, after it: Identity { uid: \
+\"5f0c\", generation: \"2\" }
+  its template updated: Identity { uid: \"5f0c\", generation: \"5\" }; deleted and made anew: \
+Identity { uid: \"5f0c\", generation: \"1\" }
 broke contract_job_tag: no verdict: GET https://run: 503
 contract: removed job projects/p/jobs/j
 ";
@@ -127,7 +134,12 @@ contract: removed job projects/p/jobs/j
     let told = "\
 stack-e2e: not all passed, of 5:
   local_comment_cli_rest: (126s): expected a reply saying \"ready\"; got: Some( Object { \"body\": String(\"…\"), }, )
-  contract_stale_etag: false jobs.run: 200 the service's delete: 200
+  contract_stale_etag: false does not hold: a job made anew has another uid. jobs.run: 200 and the \
+operation succeeded; executions made: 1 the service's delete: 409 \
+{\"error\":{\"code\":409,\"message\":\"Conflict for resource 'sc-contract-service': version \
+'1796931692497113' was specified but current version is \
+'1796931705474830'.\",\"status\":\"ABORTED\"}}; its get then: 200 OK the job before its run: \
+Identity { uid: \"5f0c\", …
   contract_job_tag: no verdict: GET https://run: 503";
     assert_eq!(end(&out), told);
 
