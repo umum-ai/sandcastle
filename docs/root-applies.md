@@ -105,8 +105,10 @@ service's admission of that PR, set and roots names, and goes on counting once
 the hold that admission took ended with a merge or an unlock: an outcome no
 admission names is none, and the next start writes over it. The run finds
 exactly the binary of the plans (`Binaries::exact`: the shipped one if its
-checksum matches, else a kept one, else a download, verified), checks the
-merge commit out with its token into a fresh `<data>/work/roots-apply-<set
+checksum matches, else a kept one, else a download, verified; one whose
+executable is another is refused at once), checks the merge commit out with
+its token, both asked again after a short fault ([root
+runs](root-runs.md#the-root-run)), into a fresh `<data>/work/roots-apply-<set
 id>/checkout`, and applies the set's roots in `depends_on` order, each from
 the plan bytes and the lock file saved in the Store, written to files under
 its own work directory. `IacRunner::apply_plan` copies the checkout fresh,

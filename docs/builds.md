@@ -116,22 +116,26 @@ artifact's full reference with its digest.
 
 ## The reads of a run
 
-What an execution of a staging reads outside the Store it asks again after a
-fault that may pass, by one rule (`sandcastle-core/src/again.rs`), the same on
-both adapters:
+What an execution of a staging, or a run of long-lived roots (a plan, an
+apply, a drift plan), reads outside the Store it asks again after a fault that
+may pass, by one rule (`sandcastle-core/src/again.rs`), the same on both
+adapters:
 
 - GitHub: the archive of a commit, the commit a remote module is pinned to,
   the default branch an approval's links start from, and, where the run acts
-  as the App itself (the local adapter), a repository's installation;
+  as the App itself (the local adapter), a repository's installation; a run
+  of the roots, the commit it checks out and its archive;
 - the registry: whether it holds an asset bundle's digest (after the bundle
   was pushed or published, at a reuse of an earlier build, and before a dead
   start's pending bundle is applied again), the digest at an attempt's tag,
   the download of a bundle;
 - Google Cloud: a build in Cloud Build, a job, its executions, its output and
   the labelled services ([what differs](gcp-migrations.md#a-read-that-fails)),
-  the values of secrets, the shared states.
+  the values of secrets, the shared states;
+- the publisher of an IaC binary: its `SHA256SUMS` and its archive, each a
+  download ([the IaC binary](bundles.md#the-iac-binary)).
 
-The download of an IaC binary from its publisher is none of them. Each read:
+Each read:
 
 - **An answer settles it**, and it is acted on at once: a success, also one
   that cannot be understood; a 404, with what it means to that read (of a
@@ -156,15 +160,21 @@ The download of an IaC binary from its publisher is none of them. Each read:
 
 Only reads are repeated. What changes something outside (a build's create, a
 migration's start, a removal, a push, the mint of a token, a version of a
-secret added or destroyed) is sent once, and a read beside it is repeated
-alone: the reads of a bundle's tag and of the bundle in Artifact Registry keep
+secret added or destroyed, the apply of a root's plan) is sent once, and a
+read beside it is repeated alone: the reads of a bundle's tag and of the bundle in Artifact Registry keep
 the registry token they minted, and a fault of that mint fails them at once
 (the digest's check mints one each time it is asked). A read begins with a
 token that has more than 10 seconds left, else mints one; its repeats go with
-that token until it ends. An address a service redirected to is never shown, nor a success of a
-token service, also when it cannot be read: both hold a credential.
+that token until it ends.
+
+An address a service redirected to is never shown, nor what it answered there
+but its status, as it may quote that address, nor a success of a token
+service, also when it cannot be read: each may hold a credential. So the text
+of the error is all that is shown of such a failure: in a staging's result, a
+pull request's reply, the roots' status and the output behind their links. The
+drift issue shows not even that ([root drift](root-drift.md#the-drift-issue)).
 
 The limits are constants. The execution renews its lease meanwhile where it
 renews one. Nobody else repeats: a reconciler pass, an admission, an approval,
-`validate`, the import, the remover and the runs of long-lived roots make one
-request and leave a fault to whoever comes next.
+`validate`, the import and the remover make one request and leave a fault to
+whoever comes next.

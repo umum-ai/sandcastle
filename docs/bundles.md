@@ -232,10 +232,16 @@ The step `iac` fails, and no IaC command of the requested binary runs, when:
 - the archive's bytes do not match the published checksum: the message names
   the binary, the version, the archive's URL, the published checksum and that
   of the bytes received, and nothing of the download is kept;
-- the release does not exist, or the source refuses: the message names the
-  binary, the version and the URL (the sums file's, fetched first);
-- a fetch gets no answer within 120 s on the injected clock: the same, "did
-  not answer within 120s"; it holds nothing the next execution waits for;
+- the release does not exist, or the source refuses it (a 403): the message
+  names the binary, the version, the URL (the sums file's, fetched first) and
+  the answer, which settles it at once;
+- the source cannot be reached, fails, breaks off or stays silent until the
+  repeats of that download are used up ([the reads of a
+  run](builds.md#the-reads-of-a-run)): the same, with how often it was asked
+  and what came last. What came of a
+  broken archive is neither kept nor run, and an archive may take as long as
+  it keeps coming. The download of `sandcastle import`, which is no run, is
+  one request, failed when it has not ended within 120 s;
 - an asset bundle cannot be pulled or is refused (its archive holds a link
   leading out of its directory; for a replay, the registry no longer holds
   it): the message names the service and the artifact's full reference, and

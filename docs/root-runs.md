@@ -138,8 +138,10 @@ file is named by an absolute path. So a second run of the same root reaches
 the same state; the place and the credentials of that backend must be
 reachable by the run: from the instance's host with that environment, on
 Google Cloud as the roots identity (the skill `adopt-sandcastle` tells an
-adopter). A checkout or a binary that fails fails every root of the run with
-that error.
+adopter). What the run reads itself (the commit, its archive, the binary) it
+asks again after a short fault, as a staging's run does ([the reads of a
+run](builds.md#the-reads-of-a-run)), and no tool runs again for it. A checkout
+or a binary that fails then fails every root of the run with that error.
 
 ## The plan set
 

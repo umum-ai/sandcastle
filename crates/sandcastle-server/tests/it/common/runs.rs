@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
 use sandcastle_core::{
+    again::SILENCE,
     ops::Converge,
     staging::{ResultBlock, Status},
     store::Store,
@@ -40,6 +41,21 @@ impl Harness {
     pub fn converge(&self) -> Converge {
         let ids = self.executor.ids.lock().unwrap();
         self.converge_as(ids.last().expect("no execution was started"))
+    }
+
+    /// [`Harness::driven`], 20 s passing whenever the release source is
+    /// silent.
+    pub async fn through_silence<F: Future>(&self, run: F) -> F::Output {
+        let silence = async {
+            loop {
+                self.clock.until_limited().await;
+                self.clock.advance(SILENCE);
+            }
+        };
+        tokio::select! {
+            end = self.driven(run) => end,
+            () = silence => unreachable!(),
+        }
     }
 
     /// Runs the execution of the latest start of `name` until it reaches the

@@ -63,10 +63,10 @@ your state backend beside `gcs.rs`, on the same `Tofu`.
 - **A passing fault is told apart.** A fault that may be over the next time (a
   request that ended without a whole answer, or the status 408, 429 or any
   5xx) puts a `providers::Passing` in the error: `answer::whole` does so. The
-  core asks the three reads of `Registry` again for that error alone; every
-  other read a staging's run makes is wrapped by the adapter in `again::read`
-  or `again::download`, which repeat it for up to three minutes in a run and
-  nowhere else. Never wrap a request that changes something
+  core asks the three reads of `Registry` and the `Fetch` of an IaC binary
+  again for that error alone; every other read a run makes is wrapped by the
+  adapter in `again::read` or `again::download`, which repeat it for up to
+  three minutes in a run and nowhere else. Never wrap a request that changes something
   ([builds](../builds.md#the-reads-of-a-run)).
 - **No secret in an error.** Name the secret, never its value.
 - **All time is the injected `Clock`'s.** No `tokio::time::sleep`, no

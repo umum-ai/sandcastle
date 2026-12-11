@@ -3,128 +3,27 @@
 //! a body cut short, an archive that comes slowly, and what settles at once.
 
 use std::{
-    collections::VecDeque,
-    io::{Read as _, Write as _},
-    net::{TcpListener, TcpStream},
     path::Path,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, mpsc},
     time::Duration,
 };
 
 use async_trait::async_trait;
 use sandcastle_core::{
-    again::{SILENCE, reading},
+    again::reading,
     clock::{Clock, ManualClock},
     providers::{GitHub, Passing},
 };
 use sandcastle_github::HttpGitHub;
-use tokio::sync::{Notify, watch};
+use tokio::sync::watch;
+
+use crate::scripted::{Says, Server, no_credential_is_shown};
 
 const REPO: &str = "demo/hello";
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
-/// What the server does with one request.
-#[derive(Debug)]
-enum Says {
-    /// Answers with this status and body.
-    Whole(u16, Vec<u8>),
-    /// Begins a 200 with this much of a longer body, and closes.
-    Cut(Vec<u8>),
-    /// Closes with no answer.
-    Closed,
-    /// Says nothing until the client is gone.
-    Silent,
-    /// Begins a 200 of so many bytes, and sends each piece the test gives;
-    /// nothing after the last.
-    Pieces(usize, mpsc::Receiver<Vec<u8>>),
-}
-
-/// A server on a loopback port that does what its script says, one entry a
-/// request.
-struct Server {
-    github: HttpGitHub,
-    /// The path of each request.
-    asked: Arc<Mutex<Vec<String>>>,
-    /// Told of each request met by [`Says::Silent`].
-    hung: Arc<Notify>,
-}
-
-impl Server {
-    fn new(script: Vec<Says>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let github = HttpGitHub::new(&format!("http://{}", listener.local_addr().unwrap()));
-        let (asked, hung) = (Arc::<Mutex<Vec<_>>>::default(), Arc::<Notify>::default());
-        let (seen, told) = (asked.clone(), hung.clone());
-        std::thread::spawn(move || {
-            let mut script = VecDeque::from(script);
-            while let (Some(says), Ok((stream, _))) = (script.pop_front(), listener.accept()) {
-                seen.lock().unwrap().push(path_of(&stream));
-                answer(stream, says, &told);
-            }
-        });
-        Self {
-            github,
-            asked,
-            hung,
-        }
-    }
-
-    fn asked(&self) -> usize {
-        self.asked.lock().unwrap().len()
-    }
-
-    /// `read` inside a staging's run, to its end: the clock moves a second
-    /// on whenever the run sleeps, and 20 when the server went silent.
-    async fn run<T>(&self, read: impl Future<Output = T>) -> T {
-        let clock = Arc::new(ManualClock::new(Duration::ZERO));
-        let mut read = std::pin::pin!(reading(clock.clone(), read));
-        loop {
-            tokio::select! {
-                biased;
-                end = &mut read => return end,
-                () = self.hung.notified() => {
-                    clock.until_limited().await;
-                    clock.advance(SILENCE);
-                }
-                () = clock.until_sleeping(1) => clock.advance(Duration::from_secs(1)),
-            }
-        }
-    }
-}
-
-/// Reads the request of `stream` to the end of its head: its path.
-fn path_of(mut stream: &TcpStream) -> String {
-    let (mut head, mut byte) = (Vec::new(), [0]);
-    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) > 0 {
-        head.push(byte[0]);
-    }
-    let head = String::from_utf8(head).unwrap();
-    head.split(' ').nth(1).unwrap_or_default().to_owned()
-}
-
-fn answer(mut stream: TcpStream, says: Says, hung: &Notify) {
-    let begin = |mut stream: &TcpStream, status: u16, length: usize| {
-        let head = format!("HTTP/1.1 {status} .\r\nconnection: close\r\ncontent-length: {length}");
-        stream.write_all(format!("{head}\r\n\r\n").as_bytes())
-    };
-    // a write to a client that is gone fails: the test sees what it asked
-    let _ = match says {
-        Says::Whole(status, body) => {
-            begin(&stream, status, body.len()).and_then(|()| stream.write_all(&body))
-        }
-        Says::Cut(body) => {
-            begin(&stream, 200, body.len() + 1).and_then(|()| stream.write_all(&body))
-        }
-        Says::Closed => Ok(()),
-        Says::Silent => {
-            hung.notify_one();
-            stream.read(&mut [0]).map(drop)
-        }
-        Says::Pieces(length, pieces) => {
-            let head = begin(&stream, 200, length);
-            head.and_then(|()| pieces.iter().try_for_each(|piece| stream.write_all(&piece)))
-        }
-    };
+fn github(s: &Server) -> HttpGitHub {
+    HttpGitHub::new(&s.base)
 }
 
 /// A GitHub tarball whose one file `greeting.txt` says `text`.
@@ -168,7 +67,7 @@ async fn an_archive_is_asked_again_after_each_kind_of_fault_and_none_of_the_brok
         let met = format!("{fault:?}");
         let s = Server::new(vec![fault, Says::Whole(200, archive("hello"))]);
         let dest = tempfile::tempdir().unwrap();
-        let end = s.run(s.github.fetch(REPO, SHA, dest.path())).await;
+        let end = s.run(github(&s).fetch(REPO, SHA, dest.path())).await;
         end.unwrap_or_else(|e| panic!("{met}: {e:#}"));
         assert_eq!(files(dest.path()), greeting("hello"), "{met}");
         let asked = s.asked.lock().unwrap().clone();
@@ -182,10 +81,13 @@ async fn the_default_branch_and_a_commits_lookup_are_asked_again_after_a_fault()
     let fault = || Says::Whole(503, Vec::new());
     let main = Says::Whole(200, br#"{"default_branch": "main"}"#.to_vec());
     let s = Server::new(vec![fault(), main]);
-    assert_eq!(s.run(s.github.default_branch(REPO)).await.unwrap(), "main");
+    assert_eq!(
+        s.run(github(&s).default_branch(REPO)).await.unwrap(),
+        "main"
+    );
     let commit = Says::Whole(200, format!(r#"{{"sha": "{SHA}"}}"#).into_bytes());
     let s = Server::new(vec![fault(), commit]);
-    let found = s.run(s.github.resolve(REPO, SHA)).await.unwrap();
+    let found = s.run(github(&s).resolve(REPO, SHA)).await.unwrap();
     assert_eq!((found.as_deref(), s.asked()), (Some(SHA), 2));
 }
 
@@ -194,13 +96,13 @@ async fn the_default_branch_and_a_commits_lookup_are_asked_again_after_a_fault()
 #[tokio::test]
 async fn an_answer_that_settles_is_asked_once_and_a_refused_token_is_remembered() {
     for (status, refused) in [(404, false), (401, true), (403, true)] {
-        let mut s = Server::new(vec![Says::Whole(status, Vec::new())]);
-        s.github = s.github.with_token(Some("t".into()), vec![REPO.into()]);
+        let s = Server::new(vec![Says::Whole(status, Vec::new())]);
+        let github = github(&s).with_token(Some("t".into()), vec![REPO.into()]);
         let dest = tempfile::tempdir().unwrap();
-        let end = s.run(s.github.fetch(REPO, SHA, dest.path())).await;
+        let end = s.run(github.fetch(REPO, SHA, dest.path())).await;
         let e = format!("{:#}", end.unwrap_err());
         assert!(e.contains(&status.to_string()), "{e}");
-        assert_eq!((s.asked(), s.github.refused()), (1, refused), "{status}");
+        assert_eq!((s.asked(), github.refused()), (1, refused), "{status}");
     }
 }
 
@@ -210,9 +112,9 @@ async fn outside_a_run_each_read_is_one_request() {
     let s = Server::new(faults.into());
     let dest = tempfile::tempdir().unwrap();
     let ends = [
-        s.github.default_branch(REPO).await.map(drop),
-        s.github.resolve(REPO, SHA).await.map(drop),
-        s.github.fetch(REPO, SHA, dest.path()).await,
+        github(&s).default_branch(REPO).await.map(drop),
+        github(&s).resolve(REPO, SHA).await.map(drop),
+        github(&s).fetch(REPO, SHA, dest.path()).await,
     ];
     for end in ends {
         assert!(end.unwrap_err().is::<Passing>());
@@ -255,7 +157,8 @@ async fn a_slow_archive_comes_whole_and_one_that_stalls_is_asked_anew() {
             watch::Sender::new(0),
         ));
         let dest = tempfile::tempdir().unwrap();
-        let fetch = reading(clock.clone(), s.github.fetch(REPO, SHA, dest.path()));
+        let github = github(&s);
+        let fetch = reading(clock.clone(), github.fetch(REPO, SHA, dest.path()));
         let drive = async {
             let mut limits = clock.1.subscribe();
             let pieces: Vec<_> = body.chunks(body.len().div_ceil(13)).collect();
@@ -286,4 +189,13 @@ async fn a_slow_archive_comes_whole_and_one_that_stalls_is_asked_anew() {
         assert_eq!((files(dest.path()), s.asked()), (greeting(text), asked));
         assert!(clock.now() > Duration::from_mins(3));
     }
+}
+
+#[tokio::test]
+async fn the_archives_error_shows_no_address_it_was_redirected_to_nor_its_token() {
+    no_credential_is_shown(Vec::new, async |base| {
+        let dest = tempfile::tempdir().unwrap();
+        HttpGitHub::new(base).fetch(REPO, SHA, dest.path()).await
+    })
+    .await;
 }

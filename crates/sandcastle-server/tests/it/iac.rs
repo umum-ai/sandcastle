@@ -11,9 +11,9 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{CONFIG, Harness, TTL, block, exe, exe_of, ticks_until};
+use common::{CONFIG, Harness, TTL, block, exe, exe_of, registry_checks::Fault, ticks_until};
 use sandcastle_core::{
-    binaries::{self, FETCH_BOUND, TERRAFORM_OFFICIAL},
+    binaries::{self, TERRAFORM_OFFICIAL},
     bundles::{self, IacBinary},
     providers::Prober,
     staging::Status,
@@ -126,6 +126,9 @@ async fn failed(h: &Harness, name: &str) -> (String, String) {
     let error = result.error.unwrap();
     (error.step, error.message)
 }
+
+/// How the download of a source that never answers ends.
+const SILENT: &str = "asked 5 times, the last time: nothing came for 20s";
 
 #[tokio::test]
 async fn the_shipped_tofu_runs_with_nothing_downloaded() {
@@ -327,17 +330,16 @@ async fn a_tampered_missing_or_silent_terraform_source_fails_at_iac_and_runs_not
     assert!(message.contains("404"), "{message}");
 
     publish_terraform(&h, TF, "release", None);
-    *h.releases.hang.lock().unwrap() = true;
+    h.releases.meet("", usize::MAX, Fault::Silent);
     h.reconfigure(&config("terraform", TF));
     h.create("silent", json!({})).await.unwrap();
-    let result = Box::pin(h.driven(h.run("silent", 1))).await;
-    assert_eq!(result.phases["iac"], FETCH_BOUND.as_secs());
+    let result = Box::pin(h.through_silence(h.run("silent", 1))).await;
     let (_, sums, _) = binaries::urls("terraform", TERRAFORM_OFFICIAL, TF, "linux_amd64");
     let error = result.error.unwrap();
     assert_eq!(error.step, "iac");
     assert_eq!(
         error.message,
-        format!("terraform {TF}: {sums} did not answer within 120s")
+        format!("terraform {TF}: downloading {sums} failed: {SILENT}")
     );
 
     assert_eq!(kept_files(&h), [] as [std::path::PathBuf; 0]);

@@ -19,9 +19,9 @@
 //!   downloaded again and its verified bytes renamed over it (never
 //!   unlinked, which could remove what another execution just renamed
 //!   there).
-//! - Each fetch is bounded on the injected clock: one with no answer within
-//!   [`FETCH_BOUND`] fails as a source that does not answer, and holds
-//!   nothing the next execution waits for.
+//! - In a run each of its two fetches is a download asked again after a fault
+//!   that may pass ([`crate::again`]). Any other (`sandcastle import`'s) is
+//!   one request, failed when it has not ended within [`FETCH_BOUND`].
 
 use std::{
     io::{Read, Write},
@@ -34,6 +34,7 @@ use anyhow::{Context, bail, ensure};
 use sha2::{Digest, Sha256};
 
 use crate::{
+    again,
     bundles::{IacBinary, hex},
     clock::Clock,
     config::Iac,
@@ -46,7 +47,7 @@ pub const OFFICIAL: &str = "https://github.com/opentofu/opentofu/releases/downlo
 /// `HashiCorp`'s releases of Terraform: `<source>/<version>/<file>`.
 pub const TERRAFORM_OFFICIAL: &str = "https://releases.hashicorp.com/terraform";
 
-/// How long one fetch of the release source may go without its answer.
+/// How long one fetch of the release source may take outside a run.
 pub const FETCH_BOUND: Duration = Duration::from_secs(120);
 
 pub struct Binaries {
@@ -260,11 +261,14 @@ impl Binaries {
     }
 
     async fn get(&self, binary: &str, version: &str, url: &str) -> anyhow::Result<Vec<u8>> {
+        let what = format!("{binary} {version}: downloading {url} failed");
+        let got = again::download(&what, || self.fetch.get(url));
+        if again::in_run() {
+            return got.await;
+        }
         tokio::select! {
             biased;
-            got = self.fetch.get(url) => {
-                got.with_context(|| format!("{binary} {version}: downloading {url} failed"))
-            }
+            got = got => got,
             () = self.clock.sleep(FETCH_BOUND) => bail!(
                 "{binary} {version}: {url} did not answer within {}s",
                 FETCH_BOUND.as_secs()

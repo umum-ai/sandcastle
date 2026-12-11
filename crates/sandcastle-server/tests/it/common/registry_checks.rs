@@ -13,8 +13,8 @@ use sandcastle_core::{
     providers::{Passing, refused},
 };
 
-/// What a read meets instead of its answer, as `registry:3` behind
-/// a network gives it.
+/// What a read meets instead of its answer, as `registry:3` (or a release
+/// source) behind a network gives it.
 #[derive(Clone, Copy, Debug)]
 pub enum Fault {
     /// Answered with this status.
@@ -25,6 +25,19 @@ pub enum Fault {
     Reset,
     /// No answer, ever.
     Silent,
+}
+
+impl Fault {
+    /// The error of the read `at` that met it; none ever comes of
+    /// [`Fault::Silent`].
+    pub async fn met(self, at: &str) -> anyhow::Error {
+        match self {
+            Self::Status(s) => refused(s, format!("{at}: answered {s}")),
+            Self::Refused => unanswered(at, "Connection refused (os error 111)"),
+            Self::Reset => unanswered(at, "connection reset by peer"),
+            Self::Silent => std::future::pending().await,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -80,13 +93,10 @@ impl Checks {
     pub async fn fault(&self, at: &str) -> anyhow::Result<()> {
         let next = self.next.lock().unwrap().pop_front();
         let fault = next.or_else(|| *self.always.lock().unwrap());
-        Err(match fault {
-            None => return Ok(()),
-            Some(Fault::Status(s)) => refused(s, format!("{at}: answered {s}")),
-            Some(Fault::Refused) => unanswered(at, "Connection refused (os error 111)"),
-            Some(Fault::Reset) => unanswered(at, "connection reset by peer"),
-            Some(Fault::Silent) => std::future::pending().await,
-        })
+        match fault {
+            None => Ok(()),
+            Some(fault) => Err(fault.met(at).await),
+        }
     }
 }
 

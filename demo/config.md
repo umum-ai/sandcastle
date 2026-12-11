@@ -135,8 +135,9 @@ back), the same way. The tampered source is the fake GitHub's
 (`<github>/tampered-releases`, serving OpenTofu's layout
 `v<version>/tofu_<file>` and Terraform's `<version>/terraform_<file>`): its
 archives do not match the checksums it serves. The silent one
-(`<github>/silent-releases`) never answers: a fetch fails after its bound,
-120 s, which the acceptance tests hold on the clock and no walk waits for.
+(`<github>/silent-releases`) never answers: a fetch fails once its repeats
+are used up, after about 3 minutes, which the acceptance tests hold on the
+clock and no walk waits for.
 
 The walks that hold OpenTofu as it was before Terraform (milestone 27's
 criteria 14–19), each named by its heading and steps:
@@ -215,8 +216,8 @@ ls "$SANDCASTLE_DATA_DIR/data/iac/tofu"    # 1.12.13 alone
 approve tofu-missing
 "$cli" create none && "$cli" wait none     # failed: step iac: tofu 0.0.1: downloading https://github.com/opentofu/opentofu/releases/download/v0.0.1/tofu_0.0.1_SHA256SUMS failed: … 404 Not Found
 "$cli" destroy none && "$cli" wait none    # destroyed
-# 9. a source that does not answer fails at iac after its bound, 120 s: no walk waits
-#    for it (decision 21); a_fetch_with_no_answer_fails_at_its_bound_and_the_next_execution_proceeds
+# 9. a source that does not answer fails at iac after about 3 minutes: no walk waits
+#    for it (decision 21); a_source_with_no_answer_fails_once_its_repeats_are_used_up_and_the_next_run_proceeds
 #    holds it on the clock
 # 10, 11. kubectl and latest: problems of the pending config, never approved
 for c in kubectl latest; do
@@ -315,7 +316,7 @@ approve terraform-missing
 "$cli" create tfnone && "$cli" wait tfnone # failed: step iac: terraform 0.0.1: downloading https://releases.hashicorp.com/terraform/0.0.1/terraform_0.0.1_SHA256SUMS failed: … 404 Not Found
 "$cli" logs tfnone | grep -c 'step: apply' # 0
 "$cli" destroy tfnone && "$cli" wait tfnone
-# 8. a source that does not answer fails at iac after its bound, 120 s: no walk waits
+# 8. a source that does not answer fails at iac after about 3 minutes: no walk waits
 #    for it (decision 21); a_tampered_missing_or_silent_terraform_source_fails_at_iac_and_runs_nothing
 #    holds it on the clock
 # 13. two Terraform stagings created at once: both ready, each with its own provider cache

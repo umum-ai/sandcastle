@@ -4,7 +4,9 @@
 use std::{collections::BTreeMap, sync::Mutex};
 
 use async_trait::async_trait;
-use sandcastle_core::binaries;
+use sandcastle_core::{again::heard, binaries};
+
+use super::registry_checks::Fault;
 
 /// The bytes of a fake `tofu` executable that reports `version`; `build`
 /// tells builds of one version apart.
@@ -19,18 +21,35 @@ pub fn exe_of(binary: &str, version: &str, build: &str) -> Vec<u8> {
 }
 
 /// The release source of `IaC` binaries: its answer to each URL fetched (none:
-/// a 404, as GitHub answers for a release or file that does not exist);
-/// with `refused` every fetch fails as a refused connection, with `hang`
-/// none answers. `asked` records every URL fetched.
+/// a 404, as GitHub answers for a release or file that does not exist), or
+/// the fault it meets instead ([`FakeReleases::meet`]). `asked` records every
+/// URL fetched.
 #[derive(Default)]
 pub struct FakeReleases {
     pub files: Mutex<BTreeMap<String, Vec<u8>>>,
-    pub refused: Mutex<bool>,
-    pub hang: Mutex<bool>,
+    meets: Mutex<Vec<(String, usize, Fault)>>,
     pub asked: Mutex<Vec<String>>,
 }
 
 impl FakeReleases {
+    /// The next `times` fetches of a URL that ends in `end` meet `fault`.
+    #[allow(
+        dead_code,
+        reason = "only the server's tests script faults; the CLI's tests, which include this file, do not"
+    )]
+    pub fn meet(&self, end: &str, times: usize, fault: Fault) {
+        self.meets.lock().unwrap().push((end.into(), times, fault));
+    }
+
+    /// The fault the fetch of `url` that just came meets.
+    fn met(&self, url: &str) -> Option<Fault> {
+        let mut meets = self.meets.lock().unwrap();
+        let (_, left, fault) =
+            (meets.iter_mut()).find(|(end, left, _)| *left > 0 && url.ends_with(end.as_str()))?;
+        *left -= 1;
+        Some(*fault)
+    }
+
     /// Publishes `tofu` `version` for `linux_amd64` under `source`: an
     /// archive holding `exe`, and the release's SHA256SUMS listing `listed`
     /// for it (`None`: the archive's own SHA-256). The archive's URL.
@@ -79,16 +98,10 @@ impl FakeReleases {
 impl sandcastle_core::providers::Fetch for FakeReleases {
     async fn get(&self, url: &str) -> anyhow::Result<Vec<u8>> {
         self.asked.lock().unwrap().push(url.into());
-        if *self.hang.lock().unwrap() {
-            std::future::pending::<()>().await;
+        if let Some(fault) = self.met(url) {
+            return Err(heard(fault.met("the publisher")).await?);
         }
-        anyhow::ensure!(
-            !*self.refused.lock().unwrap(),
-            "error sending request for url ({url}): client error (Connect): Connection refused (os error 111)"
-        );
         let file = self.files.lock().unwrap().get(url).cloned();
-        file.ok_or_else(|| {
-            anyhow::anyhow!("HTTP status client error (404 Not Found) for url ({url})")
-        })
+        file.ok_or_else(|| anyhow::anyhow!("answered 404 Not Found"))
     }
 }

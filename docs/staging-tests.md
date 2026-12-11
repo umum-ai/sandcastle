@@ -17,7 +17,7 @@ of a name>`.
 | `OnFake::serve` and `serve_with(…, Extra)` (`common/app.rs`) | a harness whose GitHub is the real client, as the App, on the fake GitHub over HTTP; `Extra::gateway` is a layer of the test's on the way to it | GitHub's requests, tokens, deliveries and faults over HTTP; `again.rs` is the pattern |
 | `Stand::new(config)` (`gcp_world/mod.rs`) | an instance on `gcp` settings: the real adapter on the doubles of Google's APIs and the fake GitHub, all over HTTP; `serve(faults)` and `start()` are each a process of its own | what the Google Cloud adapter adds, end to end |
 | `Google::default()` served (`crates/sandcastle-gcp/tests/it`) | one trait of the Google Cloud adapter on those doubles, no staging | each kind of fault of one request; a page, a status, an etag |
-| `crates/sandcastle-local/tests/it/registry.rs`, `crates/sandcastle-github/tests/it` | the local registry's adapter on a double of the OCI API; the GitHub client on the fake or on a scripted server (`again.rs`) | the same of the registry and of GitHub |
+| `crates/sandcastle-local/tests/it/registry.rs`, `crates/sandcastle-github/tests/it` | the local registry's adapter on a double of the OCI API; the GitHub client on the fake or on a scripted server (`scripted.rs`), the binaries' on that server too (`sandcastle-local`'s `downloads.rs`) | the same of the registry, of GitHub and of a publisher |
 
 ## From a create to its end
 
@@ -50,6 +50,7 @@ Each is a field of the harness, or of `stand.google`
 |---|---|---|
 | GitHub | `github` (`FakeGitHub`): `down`, `fetch_fails`, `branch_fails`; over HTTP the gateway of an `OnFake` | `stand.mint_down`, `stand.fetch_forbidden` |
 | the registry's reads | `registry.checks`, `.finds` (a tag), `.downloads`: `meet(&[Fault::…])` once each, `always`, `times(n)` when each began | `faults.meet(Asked::{Digest, Tag, Manifest, Blob, Challenge, RegistryToken}, fault, times)` |
+| the publisher of an IaC binary | `releases` (`FakeReleases`): `meet(end, times, Fault::…)` for a URL's end; a run on a silent one by `through_silence` | the same `releases`, no fault of it scripted |
 | the registry else | `registry.down`, `push_error` (`PushError`), `trap` and `pause` of a `Call`, `pause_collector` | `artifacts` |
 | a build | `builder` (`FakeBuilder`): `fail`, `finish`, `forget_output`; `publishes` makes it one that pushes itself | `build`: `fail_step`, `hold_builds`, `finish`, `deny`, `search` (a list's first page empty); `Asked::{CreateBuild, Build, Builds, MoreBuilds}` |
 | an apply, a destroy, a state's lock | `iac` (`FakeIac`): `fail`, `destroy_fails`, `leave`, `take` | `stand.tofu`; `Asked::{Lock, TakeLock, TookLock, Unlock}` |
@@ -88,7 +89,7 @@ applies and bundles `bundles`, `iac`, `refresh`, `read_state`; migrations and
 probes `failures`; ends and limits `lifecycle`, `parallel`, `supersession`,
 `attention`; a dead execution `recovery`, and one on a fault of the Store
 `store_faults`; what a run asks again: GitHub `again`, the registry
-`asset_check`; removal `removal`, `sweep`, `asset_sweep`, `reclaim`; commands by
+`asset_check`, the binary's publisher `iac/download_failures`; removal `removal`, `sweep`, `asset_sweep`, `reclaim`; commands by
 comment `comments`, `comment_stagings`, `pr_comments`.
 
 Google Cloud's: a staging's life `gcp_staging`; builds `gcp_builds`,

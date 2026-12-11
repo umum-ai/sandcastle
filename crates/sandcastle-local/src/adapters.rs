@@ -9,6 +9,7 @@ use std::{
 
 use async_trait::async_trait;
 use sandcastle_core::{
+    answer::whole,
     process::{Cmd, Launcher},
     providers::{Executor, Fetch, Launch, ProbeResponse, Prober},
 };
@@ -236,9 +237,10 @@ impl Prober for HttpProber {
 /// GETs a URL of the `IaC` release source, following redirects.
 ///
 /// GETs a URL of the `IaC` release source, following redirects (GitHub's
-/// release assets redirect to their storage); a status other than success
-/// is an error naming it. No timer of its own: the core bounds each fetch on
-/// the injected clock.
+/// release assets redirect to their storage, at an address that holds a
+/// temporary signature: no error names it, [`whole`]); a status other than
+/// success is an error naming it. No timer of its own: the core bounds each
+/// fetch on the injected clock.
 pub struct HttpFetch(reqwest::Client);
 
 impl HttpFetch {
@@ -255,8 +257,9 @@ impl HttpFetch {
 #[async_trait]
 impl Fetch for HttpFetch {
     async fn get(&self, url: &str) -> anyhow::Result<Vec<u8>> {
-        let response = self.0.get(url).send().await?.error_for_status()?;
-        Ok(response.bytes().await?.to_vec())
+        let answer = whole(self.0.get(url)).await?;
+        anyhow::ensure!(answer.status.is_success(), "answered {}", answer.status);
+        Ok(answer.body)
     }
 }
 

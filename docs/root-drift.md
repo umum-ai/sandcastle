@@ -91,7 +91,9 @@ launched as a root run ([root runs](root-runs.md#the-root-run)), its tokens in
 `SANDCASTLE_GITHUB_TOKENS`, its log on the local adapter `<data>/logs/drift-<id>.log`.
 It holds the lease of its record as a root run does ([root
 runs](root-runs.md#the-lease-of-a-run)) and waits a fault of the Store out
-([root runs](root-runs.md#a-fault-of-the-store-in-a-run)). It checks each repository out apart and runs
+([root runs](root-runs.md#a-fault-of-the-store-in-a-run)). It checks each
+repository out apart, its reads asked again after a short fault ([the reads of
+a run](builds.md#the-reads-of-a-run)), and runs
 in each root's directory `init`, then `plan -lock=false -detailed-exitcode`: exit 0 is
 clear, 2 drifted, anything else failed. It saves no plan and writes no state, and
 takes neither a hold nor the state's lock, so it never stands in an apply's way. Its
