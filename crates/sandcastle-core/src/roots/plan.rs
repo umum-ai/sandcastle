@@ -19,6 +19,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use crate::{
+    again,
     basis::Basis,
     binaries::Binaries,
     bundles::IacBinary,
@@ -66,6 +67,10 @@ impl RootRun {
     ///
     /// When the Store fails.
     pub async fn run(&self, id: &str) -> Result<Option<String>, StoreError> {
+        again::reading(self.me.clock.clone(), self.running(id)).await
+    }
+
+    async fn running(&self, id: &str) -> Result<Option<String>, StoreError> {
         let store = &*self.store;
         if run_read(store, id)?.is_none() {
             return Err(StoreError::Io(format!("no root run of the plan set {id}")));

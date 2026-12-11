@@ -17,6 +17,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
+    again,
     basis::Basis,
     bundles::IacBinary,
     closure::{Checkout, Fetch},
@@ -42,6 +43,10 @@ impl RootRun {
     ///
     /// When the Store fails, or the set's records are missing.
     pub async fn apply(&self, set: &str) -> Result<bool, StoreError> {
+        again::reading(self.me.clock.clone(), self.running_apply(set)).await
+    }
+
+    async fn running_apply(&self, set: &str) -> Result<bool, StoreError> {
         let missing = |what: &str| StoreError::Io(format!("no {what} of the plan set {set}"));
         let (_, apply) = apply_read(&*self.store, set)?.ok_or_else(|| missing("apply"))?;
         let (admission, start) = (apply.admission, Some(self.me.launch.as_str()));

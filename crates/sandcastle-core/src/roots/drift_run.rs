@@ -5,6 +5,7 @@
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use crate::{
+    again,
     binaries::Binaries,
     closure::{Checkout, Fetch},
     config::Config,
@@ -41,6 +42,10 @@ impl DriftExecution {
     ///
     /// When the Store fails.
     pub async fn run(&self, id: &str) -> Result<bool, StoreError> {
+        again::reading(self.me.clock.clone(), self.running(id)).await
+    }
+
+    async fn running(&self, id: &str) -> Result<bool, StoreError> {
         let store = &*self.store;
         let Some(run) = self.me.take::<DriftRun>(store, id).await? else {
             return Ok(false);
