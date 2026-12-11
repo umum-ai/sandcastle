@@ -43,7 +43,10 @@ and applied once on it, one move of the base. Passes that overlap may both
 make the merge commit, so no scenario counts the commits (`created`) unless
 it orders the passes itself. `Due::new(kind)`
 (`gcp_world/roots_kinds.rs`) is a world whose next pass launches a plan, an
-apply or a drift run, for a scenario that holds for each of `Kind::ALL`.
+apply or a drift run, for a scenario that holds for each of `Kind::ALL`;
+`dead` is what a pass makes of its start found dead. `Roots::left()` is a PR
+whose first plan start died holding the lock on `network`, its next start
+launched.
 
 ## The doubles, by fault
 
@@ -57,6 +60,9 @@ apply or a drift run, for a scenario that holds for each of `Kind::ALL`.
 | on Google Cloud: a root's applies that fail, a container whose password file cannot be written | `RootsTofu::fails`, `RootsTofu::lose_the_password_file` |
 | on Google Cloud: a start killed while its `tofu` holds a state's lock; a lock of anyone's on a state; a run that waits for one | `Roots::killed_in`, `Roots::plant`, `Roots::waited` (`gcp_world/roots_locks.rs`) |
 | on Google Cloud: a read of the lock on a root's state that fails or hangs | `stand.google.faults.meet(Asked::ToolLock, fault, times)`; the requests: `storage_calls` |
+| on Google Cloud: a question of a run to Cloud Run whether an execution lives, its own or a lock's owner's, that fails | `faults.meet(Asked::Execution, fault, times)`; armed at `Roots::looking`, it is the owner's |
+| on Google Cloud: a read, a write or a write's answer of a record of the Store that fails, or an answer that comes piece by piece | `faults.meet` or `.slowly` of `Asked::Read`, `Asked::Put`, `Asked::Wrote` with how the kind's keys begin (`sandcastle_core::roots::keys`) |
+| on Google Cloud: the clock moved over a run's pauses, and when each request came | `Roots::timed`, `Roots::seconds_of`; a run stopped in the pause after its first look at a root's lock: `Roots::looking` (`gcp_world/roots_faults.rs`) |
 | on Google Cloud: a lock replaced between its read and its delete; a container whose `tofu` does not see the user name its launcher prepared | `Google::replace_after_read` (`sandcastle-gcp/src/double/storage.rs`); `RootsTofu::unprepare` |
 | on Google Cloud: a root with a local state in its repository, or on another kind of backend | the branches `NETWORK_LOCAL`, `NETWORK_S3` (`gcp_world/roots_locks.rs`) |
 | an execution or a command stopped at a named point | `w.h.faults.arm(point)`, `.hold(point)`: the points are listed in `sandcastle-core/src/faults.rs` |
@@ -79,5 +85,8 @@ the reply shows after edits that overlapped or were lost `last_edit`; holds `loc
 status `status`; a run replaced while its tool ran `replaced`; what a run of each
 kind asks again, and what is shown of a read that goes on failing `again`. Google Cloud's
 are `crates/sandcastle/tests/it/gcp_roots_*.rs`, the module's
-`bootstrap_gcp_roots` beside them. The CLI's are `crates/sandcastle/tests/it/cli/roots*.rs`,
+`bootstrap_gcp_roots` beside them; of these the faults a run bears are
+`gcp_roots_alive` (does it live itself), `gcp_roots_lock_owner` and
+`gcp_roots_lock_reads` (a root's lock), `gcp_roots_store_faults` and
+`gcp_roots_renewals` (the Store). The CLI's are `crates/sandcastle/tests/it/cli/roots*.rs`,
 the stand's `crates/sandcastle/tests/it/stack_lib/stand_*roots*.rs`.

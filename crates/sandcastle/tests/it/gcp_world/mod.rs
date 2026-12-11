@@ -11,6 +11,7 @@ mod github;
 pub mod read_state;
 pub mod roots;
 pub mod roots_backend;
+pub mod roots_faults;
 mod roots_flow;
 pub mod roots_kinds;
 pub mod roots_locks;

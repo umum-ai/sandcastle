@@ -46,31 +46,6 @@ async fn found_and_published_once(due: &Due) {
     assert_eq!(due.executions(), [ran]);
 }
 
-/// The run's start is lost, and a pass finds it so: a plan run is started
-/// again, an apply run and a drift run end, their roots without an outcome.
-async fn dead(due: &Due) {
-    let before = due.executions().len();
-    due.roots.pass().await;
-    let again = due.executions().split_off(before);
-    match due.kind {
-        Kind::Plan => {
-            let [again] = again.try_into().unwrap();
-            assert_eq!(due.roots.run(&again).await, Ok(true));
-            due.roots.pass().await;
-            assert_eq!(due.states().await, due.done());
-        }
-        Kind::Apply => {
-            assert!(again.is_empty(), "{again:#?}");
-            assert_eq!(due.states().await, ["network: apply_interrupted"]);
-        }
-        Kind::Drift => {
-            assert!(again.is_empty(), "{again:#?}");
-            let failed = ["app: failed", "dns: failed", "network: failed"];
-            assert_eq!(due.states().await, failed);
-        }
-    }
-}
-
 /// The launcher dead before Cloud Run made the execution: waited for while
 /// its process record lasts, then its start is lost.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -81,7 +56,7 @@ async fn gcp_roots_launch_killed_before_the_execution_is_lost_with_its_launcher(
         due.roots.pass().await;
         assert!(due.executions().is_empty(), "{kind:?}");
         due.roots.stand.clock.advance(TTL + Duration::from_secs(1));
-        dead(&due).await;
+        due.dead().await;
     }
 }
 
@@ -108,7 +83,7 @@ async fn gcp_roots_launch_dropped_by_a_live_launcher_is_settled_by_its_key() {
         due.roots.pass().await;
         let [ran]: [Ran; 1] = due.executions().try_into().unwrap();
         due.roots.stand.google.run.end(&ran.name, End::Cancelled);
-        dead(&due).await;
+        due.dead().await;
     }
 }
 
@@ -152,6 +127,6 @@ async fn gcp_roots_launch_never_taken_is_lost_after_the_grace() {
         due.roots.pass().await;
         assert!(due.executions().is_empty(), "{kind:?}");
         stand.clock.advance(Duration::from_secs(1));
-        dead(&due).await;
+        due.dead().await;
     }
 }

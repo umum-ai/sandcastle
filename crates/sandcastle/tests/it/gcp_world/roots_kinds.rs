@@ -1,9 +1,11 @@
 //! The three kinds of a run of the roots, for a scenario that holds for
 //! each: a world whose next pass launches a run of the kind and nothing
-//! else ([`Due::new`]), and what a pass says once that run's outcome is
-//! published.
+//! else ([`Due::new`]), what a pass says once that run's outcome is
+//! published, and what it makes of a dead one ([`Due::dead`]).
 
+use sandcastle_core::roots::keys;
 use sandcastle_gcp::double::run::Ran;
+use serde_json::Value;
 
 use super::roots::{NETWORK, Roots};
 
@@ -23,6 +25,16 @@ impl Kind {
             Self::Plan => "root-run",
             Self::Apply => "root-apply",
             Self::Drift => "drift-run",
+        }
+    }
+
+    /// How the keys of the records begin in which its runs hold their
+    /// lease; a drift run's is whole.
+    pub const fn records(self) -> &'static str {
+        match self {
+            Self::Plan => keys::ROOT_RUNS,
+            Self::Apply => keys::APPLY_RUNS,
+            Self::Drift => keys::DRIFT_RUN,
         }
     }
 }
@@ -62,6 +74,45 @@ impl Due {
         due.roots.pass().await;
         let [ran] = due.executions().try_into().unwrap();
         (due, ran)
+    }
+
+    /// The run's start is dead, and a pass finds it so: a plan run is
+    /// started again and does the work, an apply run and a drift run end,
+    /// their roots without an outcome.
+    pub async fn dead(&self) {
+        let before = self.executions().len();
+        self.roots.pass().await;
+        let again = self.executions().split_off(before);
+        match self.kind {
+            Kind::Plan => {
+                let [again] = again.try_into().unwrap();
+                assert_eq!(self.roots.run(&again).await, Ok(true));
+                self.roots.pass().await;
+                assert_eq!(self.states().await, self.done());
+            }
+            Kind::Apply => {
+                assert!(again.is_empty(), "{again:#?}");
+                assert_eq!(self.states().await, ["network: apply_interrupted"]);
+            }
+            Kind::Drift => {
+                assert!(again.is_empty(), "{again:#?}");
+                let failed = ["app: failed", "dns: failed", "network: failed"];
+                assert_eq!(self.states().await, failed);
+            }
+        }
+    }
+
+    /// The record the run `ran` holds its lease in; `None` before its first
+    /// write, an apply's.
+    pub fn record(&self, ran: &Ran) -> Option<Value> {
+        let at = ran.args.iter().position(|a| a == "--run").unwrap();
+        let run = match self.kind {
+            Kind::Drift => "",
+            Kind::Plan | Kind::Apply => &ran.args[at + 1],
+        };
+        let key = format!("{}{run}", self.kind.records());
+        let (_, record) = self.roots.stand.google.object("store", &key)?;
+        Some(serde_json::from_slice(&record).unwrap())
     }
 
     /// The executions of the kind, in order.

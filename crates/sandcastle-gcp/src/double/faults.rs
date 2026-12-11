@@ -100,6 +100,19 @@ pub enum Asked {
     Delete,
     /// `operations.get`.
     Operation,
+    /// A download of a record of the Store, an upload of one and that one's
+    /// answer, the record written: the records by how the keys of their kind
+    /// begin (`roots/run/starts/`, a key whole). Noted from when the test
+    /// gave such a request a fault, or a slow answer.
+    Read(&'static str),
+    Put(&'static str),
+    Wrote(&'static str),
+}
+
+impl Asked {
+    const fn of_a_record(self) -> bool {
+        matches!(self, Self::Read(_) | Self::Put(_) | Self::Wrote(_))
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -226,6 +239,10 @@ impl Faults {
     pub(super) async fn answer(&self, asked: Asked) -> Option<Response> {
         let mut met = None;
         self.0.send_modify(|s| {
+            let told = s.meets.contains_key(&asked) || s.slow.contains_key(&asked);
+            if asked.of_a_record() && !told {
+                return;
+            }
             s.asked.push(asked);
             if let Some((times, fault)) = s.meets.get_mut(&asked)
                 && *times > 0

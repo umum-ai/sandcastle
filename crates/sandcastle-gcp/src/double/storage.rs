@@ -16,6 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{self, get, post},
 };
+use sandcastle_core::kinds;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -196,9 +197,19 @@ impl Google {
             "DELETE" if lock => Asked::Unlock,
             "DELETE" if context => Asked::Unstage,
             "LIST" => Asked::Names,
+            "MEDIA" => Asked::Read(self.record(bucket, object)?),
+            "POST" => Asked::Put(self.record(bucket, object)?),
             _ => return None,
         };
         self.faults.answer(asked).await
+    }
+
+    /// How the keys of the kind of `object` begin; `None` for no record of
+    /// the Store.
+    fn record(&self, bucket: &str, object: &str) -> Option<&'static str> {
+        let store = self.state.lock().unwrap().store.clone();
+        let kind = kinds::of(object).filter(|_| store.as_deref() == Some(bucket))?;
+        kind.keys.split('<').next()
     }
 
     /// Deletes the object `name` of `bucket`, if it is there.
@@ -282,7 +293,7 @@ async fn upload(
         return met;
     }
     let store = google.state.lock().unwrap().store.clone();
-    if store.as_ref() == Some(&bucket) && sandcastle_core::kinds::of(&name).is_none() {
+    if store.as_ref() == Some(&bucket) && kinds::of(&name).is_none() {
         let refused = format!("sandcastle-core/src/kinds.rs names no kind of the record {name}");
         return error(StatusCode::BAD_REQUEST, &refused);
     }
@@ -295,8 +306,10 @@ async fn upload(
     // written: its answer may be lost, or slow
     let written = if name.ends_with(LOCK_OBJECT) {
         Some(Asked::TookLock)
+    } else if name.starts_with("contexts/") {
+        Some(Asked::Staged)
     } else {
-        name.starts_with("contexts/").then_some(Asked::Staged)
+        google.record(&bucket, &name).map(Asked::Wrote)
     };
     let body = json!({"bucket": bucket, "name": name, "generation": generation.to_string()});
     match written {

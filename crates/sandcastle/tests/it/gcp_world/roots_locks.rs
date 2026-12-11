@@ -1,8 +1,8 @@
 //! The backend locks of the long-lived roots in the Google Cloud world: a
 //! run killed while its `tofu` holds one ([`Roots::killed_in`]), the lock on
 //! a root's state and one put there ([`Roots::lock`], [`Roots::plant`]), a
-//! run that waits for one ([`Roots::waited`]), and what a root failed on
-//! ([`Roots::cause`]).
+//! run that waits for one ([`Roots::waited`]), the next start after one that
+//! left one ([`Roots::left`]), and what a root failed on ([`Roots::cause`]).
 
 use std::{path::Path, time::Duration};
 
@@ -18,7 +18,7 @@ use tower::ServiceExt;
 
 use super::{
     APPROVER,
-    roots::{PLATFORM, Returned, Roots, STATES, code},
+    roots::{NETWORK, PLATFORM, Returned, Roots, STATES, code},
 };
 
 /// A branch whose `network` carries a local state in the repository.
@@ -64,6 +64,29 @@ pub fn owner(ran: &Ran) -> String {
 }
 
 impl Roots {
+    /// A PR whose first plan start died holding the lock on `network`: its
+    /// number, that start and the next one, launched.
+    pub async fn left() -> (Self, u64, Ran, Ran) {
+        let roots = Self::quiet().await;
+        let n = roots.open(NETWORK).await;
+        let dead = roots.planning(n).await;
+        roots.killed_in(&dead, "plan").await;
+        roots.stale();
+        let next = roots.launched("root-run").await;
+        (roots, n, dead, next)
+    }
+
+    /// The requests for the lock on `network`, by their method, after the
+    /// first `before`, which the runs before made.
+    pub fn lock_calls(&self, before: usize) -> Vec<String> {
+        let calls = self.stand.google.storage_calls().into_iter();
+        calls
+            .filter(|c| c.bucket == STATES && c.object == "network/default.tflock")
+            .map(|c| c.method)
+            .skip(before)
+            .collect()
+    }
+
     /// The lock on the state of `root`: its generation and its owner.
     pub fn lock(&self, root: &str) -> Option<(u64, String)> {
         let (generation, lock) = self
