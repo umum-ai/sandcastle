@@ -20,6 +20,7 @@ mod demo_infra_gcp;
 mod demo_modules;
 mod e2e_roots;
 mod gcp;
+mod gcp_asset_check;
 mod gcp_assets;
 mod gcp_build_secrets;
 mod gcp_build_secrets_reach;

@@ -22,7 +22,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use axum::{
     Json, Router,
     extract::{Path, RawQuery, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -30,7 +30,7 @@ use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::super::{Google, Shared};
+use super::super::{Google, Shared, faults::Asked};
 
 pub(super) fn routes() -> Router<Arc<Google>> {
     const PACKAGE: &str = "/{host}/v2/{project}/{repository}/{package}";
@@ -79,7 +79,14 @@ fn registered(google: &Google, headers: &HeaderMap, image: &Image) -> bool {
     })
 }
 
-async fn challenge(Path(host): Path<String>, headers: HeaderMap) -> Response {
+async fn challenge(
+    State(google): Shared,
+    Path(host): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(met) = google.faults.answer(Asked::Challenge).await {
+        return met;
+    }
     unauthorized(&host, &headers)
 }
 
@@ -106,6 +113,9 @@ async fn token(
     RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(met) = google.faults.answer(Asked::RegistryToken).await {
+        return met;
+    }
     let query = query.unwrap_or_default();
     let service = url::form_urlencoded::parse(query.as_bytes())
         .find(|(k, _)| k == "service")
@@ -165,8 +175,15 @@ struct ManifestPath {
 async fn manifest(
     State(google): Shared,
     Path(p): Path<ManifestPath>,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
+    if method == Method::HEAD
+        && p.reference.starts_with("sha256:")
+        && let Some(met) = google.faults.answer(Asked::Digest).await
+    {
+        return met;
+    }
     if !registered(&google, &headers, &p.package) {
         return unauthorized(&p.package.host, &headers);
     }

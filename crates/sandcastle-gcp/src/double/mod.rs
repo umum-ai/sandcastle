@@ -35,6 +35,7 @@ pub const TOKEN_SECONDS: u64 = 3599;
 
 pub mod artifacts;
 pub mod build;
+pub mod faults;
 pub mod iam;
 pub mod logging;
 pub mod run;
@@ -58,6 +59,8 @@ pub struct Google {
     pub secrets: secrets::Secrets,
     /// IAM Credentials' minted tokens.
     pub iam: iam::Iam,
+    /// What the requests of a presence check meet, and which came.
+    pub faults: faults::Faults,
 }
 
 impl Default for Google {
@@ -72,6 +75,7 @@ impl Default for Google {
             artifacts,
             secrets: secrets::Secrets::default(),
             iam: iam::Iam::default(),
+            faults: faults::Faults::default(),
         }
     }
 }
@@ -231,6 +235,9 @@ impl Google {
 }
 
 async fn token(State(google): Shared, headers: HeaderMap) -> Response {
+    if let Some(met) = google.faults.answer(faults::Asked::GoogleToken).await {
+        return met;
+    }
     if headers.get("metadata-flavor").and_then(|h| h.to_str().ok()) != Some("Google") {
         return error(
             StatusCode::FORBIDDEN,
