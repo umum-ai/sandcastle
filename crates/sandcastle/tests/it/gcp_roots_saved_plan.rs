@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::{
     common::router::send,
     gcp_world::{
-        Runs, execution,
+        execution,
         roots::{NETWORK, NETWORK_DNS, PLATFORM, Roots, STATES},
         roots_tofu::Ran,
     },
@@ -37,29 +37,27 @@ async fn opened(roots: &Roots, body: &str, root: &str, what: &str) -> String {
     text
 }
 
-/// Two roots planned and applied, each run by Cloud Run as soon as it is
-/// launched.
+/// Two roots planned and applied, each run and each pass made by Cloud Run
+/// as soon as it is launched.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gcp_roots_saved_plan_is_applied_from_the_store_byte_for_byte() {
-    let roots = Roots::quiet().await;
-    roots.stand.runs(Runs::Converge);
+    let roots = Roots::flowing().await;
     let before = roots.tofu().ran().len();
     let n = roots.open(NETWORK_DNS).await;
     roots.approve(n).await;
-    roots.pass().await;
     let (plan, returned) = roots.ended().await;
     assert_eq!((plan.args[0].as_str(), returned), ("root-run", Ok(true)));
     let planned = roots.tofu().ran().split_off(before);
-    roots.pass().await;
+    // the passes the run and the approval launched write the reply
+    roots.settled().await;
     let offer = roots.reply(n).await;
 
     let set = roots.record(n).approved.unwrap().sets[0].clone();
     roots.apply(&set.id).await;
-    roots.pass().await;
     let (apply, returned) = roots.ended().await;
     assert_eq!((apply.args[0].as_str(), returned), ("root-apply", Ok(true)));
     let applied = roots.tofu().ran().split_off(before + planned.len());
-    roots.pass().await;
+    roots.settled().await;
     assert_eq!(roots.states(n).await, ["network: applied", "dns: applied"]);
     let reply = roots.reply(n).await;
 
