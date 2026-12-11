@@ -156,7 +156,7 @@ The product's known limits (those an operator meets are in [Operations](guide/op
 
 Forecast of 2026-12-11: two milestones.
 
-62. A short fault of an outside service or of the Store no longer ends a staging `failed` (decisions 29 and 30): every read of a staging's run asked again as 61 does the registry's check, and a Store fault inside a step recovered by the next start. With it GitHub's `ci` green again (a test of `stack-e2e`'s last lines counts bytes where the runner's `awk` does), the gate naming every kind of finding in one run, and a map of the doubles and the worlds of a staging's tests. On its stand, as the owner asked («в контексте этой программы - да»): whether Google refuses a job's delete with a stale `etag`.
+62. A short fault of an outside service or of the Store no longer ends a staging `failed` (decisions 29 and 30): the reads of a staging's run asked again as 61 does the registry's check, but for a migration job's read right after its start, which stays one so that a job changed meanwhile cannot pass; and a Store fault inside a step recovered by the next start. With it GitHub's `ci` green again (a test of `stack-e2e`'s last lines counts bytes where the runner's `awk` does), the gate naming every kind of finding in one run, and a map of the doubles and the worlds of a staging's tests. On its stand, as the owner asked («в контексте этой программы - да»): whether Google refuses a job's delete with a stale `etag`.
 63. The release `v0.1.1` (decision 26), not before 62 has ended: the install guide repaired since `v0.1.0`, the skill's links that open only with it, and what 60 to 62 repaired. If Google does not refuse that delete, the adapter's removal of a job is repaired first.
 
 Open, asked and unanswered; the assumption stands until the owner says otherwise:
@@ -167,5 +167,6 @@ Open, asked and unanswered; the assumption stands until the owner says otherwise
 - Whether a direct push to a root's base turns the commit red too (asked with 56; assumed not).
 - Whether a root on Google Cloud gets credentials of providers other than Google (asked with 57; assumed not: a root run has its Google identity alone).
 - Whether the roots' status over REST and the CLI names the cause when a pull request cannot be merged onto its base (from 60; assumed not: it reads `waiting_for_plan`, and the pull request's reply alone says why).
+- 63: whether the end-to-end tests run once more on a stand before `v0.1.1`, since 62 changes every request of a run: they show whether real answers of GitHub and Google fit the limits of silence, which the doubles answer at once (asked with 62; assumed not: the owner's set has ended).
 - Whether the download of an IaC binary from its publisher, the one outside read of a staging's run decision 29 does not name, is asked again too (asked with 62; assumed not: one fault fails the step `iac`, as now).
 - Whether the runs of long-lived roots get both as well: their reads asked again, a Store fault recovered by the next start (asked with 62; assumed not: they stay as they are).
