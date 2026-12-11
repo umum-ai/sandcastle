@@ -1,7 +1,6 @@
 # Tests and live verification
 
-When: adding or running tests, changing CI, defining milestone criteria or
-preparing a stand.
+When: adding or running tests, changing CI, defining milestone criteria or preparing a stand.
 
 ## Acceptance tests
 
