@@ -55,6 +55,17 @@ fn program(path: &Path, text: &str) {
 /// `contract` and exit with their codes: its code and stdout. With `up` the
 /// local stand is up.
 fn ran(args: &str, up: bool, e2e: (&str, u8), contract: (&str, u8)) -> (i32, String) {
+    ran_with("", args, up, e2e, contract)
+}
+
+/// [`ran`] with the variables `set`, as `export` takes them.
+fn ran_with(
+    set: &str,
+    args: &str,
+    up: bool,
+    e2e: (&str, u8),
+    contract: (&str, u8),
+) -> (i32, String) {
     let shims = Shims::new("ya29.t");
     let d = shims.dir.path();
     for tool in ["cargo", "mise", "docker"] {
@@ -73,7 +84,7 @@ fn ran(args: &str, up: bool, e2e: (&str, u8), contract: (&str, u8)) -> (i32, Str
         std::fs::write(stand.join("stack.env"), "").unwrap();
     }
     let env = format!(
-        "export CARGO_TARGET_DIR='{0}/target' EPIC_EVIDENCE='{0}/logs' \
+        "export {set} CARGO_TARGET_DIR='{0}/target' EPIC_EVIDENCE='{0}/logs' \
          _SANDCASTLE_GCP_SPEND_MEASURED='1.00 1.00 estimate'",
         d.display()
     );
@@ -142,12 +153,20 @@ operation succeeded; executions made: 1 the service's delete: 409 \
 Identity { uid: \"5f0c\", …
   contract_job_tag: no verdict: GET https://run: 503";
     assert_eq!(end(&out), told);
+}
 
-    // a long cause is cut between two words
+/// A long cause keeps the whole words of its first 400 characters, whatever
+/// the locale and whether the machine's `awk` counts bytes or characters.
+#[test]
+fn stack_e2e_cuts_a_long_cause_at_400_characters_in_every_locale() {
     let long = format!("FAIL local_failures_told (1s): {}\n", "слово ".repeat(200));
-    let (_, out) = ran("local_failures_told", true, (&long, 1), ("", 0));
-    let cause = end(&out).lines().nth(1).unwrap();
-    assert!(cause.len() < 450 && cause.ends_with("слово …"), "{cause}");
+    // "(1s): " and 65 words of 6 characters are 396; the 66th does not fit
+    let kept = format!("  local_failures_told: (1s): {}…", "слово ".repeat(65));
+    for locale in ["C", "C.UTF-8"] {
+        let set = format!("LC_ALL={locale}");
+        let (_, out) = ran_with(&set, "local_failures_told", true, (&long, 1), ("", 0));
+        assert_eq!(end(&out).lines().nth(1), Some(&*kept), "{locale}");
+    }
 }
 
 #[test]

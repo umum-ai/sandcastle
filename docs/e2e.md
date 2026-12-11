@@ -82,7 +82,8 @@ App it installs is made up (a key made for the run, at `github.invalid`).
 
 The tests are the example `e2e` of the crate `sandcastle`
 (`crates/sandcastle/examples/e2e`): no test target, and the xtask refuses a
-workspace where it would be one (`xtask/src/contract.rs`). A new test is a name in
+workspace where it would be one, and runs no test there
+(`xtask/src/contract.rs`). A new test is a name in
 `TESTS` of its `main.rs`, a module, and a row above.
 
 - It goes through the doors, the logins and the scripts the stand's start

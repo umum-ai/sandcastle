@@ -67,16 +67,21 @@ session needs.
 
 - Rust edition 2024, `rust-version = "1.92"`; tools pinned in `mise.toml`.
   Docker and those tools are all a machine needs.
-- `ci` (`./scripts/ci.sh`) is clean: the commit hooks over every file,
-  clippy with `-D warnings`, the tests. On a finding of clippy it applies
-  the fixes clippy makes by itself, for the review loop to commit, and
-  fails with the findings. Its own result is
-  the gate, not raw `cargo test` or `cargo clippy`. Its evidence is the
-  script run on the committed state after the last change, with its exit
-  status and its log beside the commit it ran on; in the review loop that
-  is the loop's own CI step, which no session runs again or asks for in
-  `checks`. A run of raw Cargo, or of the script on a tree with uncommitted
-  changes, is no evidence.
+- `ci` (`./scripts/ci.sh`) is clean: every member takes the workspace's
+  lints, no file is over its length, clippy with `-D warnings`, the tests,
+  the commit hooks over every file. One run goes through all of them and
+  names at its end those that refuse the tree. What writes into the tree
+  runs after the tests, which judge the tree the run was given: the hooks,
+  then, on a finding of clippy, the fixes clippy makes by itself, both for
+  the review loop to commit. What the run could not judge it names too:
+  tests that do not build, what its budget left no time for, and every test
+  of a workspace where the contract tests or the end-to-end tests would be
+  among them, since there none is run. Its own result is the gate, not raw
+  `cargo test` or `cargo clippy`. Its evidence is the script run on the
+  committed state after the last change, with its exit status and its log
+  beside the commit it ran on; in the review loop that is the loop's own CI
+  step, which no session runs again or asks for in `checks`. A run of raw
+  Cargo, or of the script on a tree with uncommitted changes, is no evidence.
 - Formatting is the commit hooks' (`.pre-commit-config.yaml`): `rustfmt`
   and the file fixers add their fixes to the commit being made. Commit with
   `git add` and `git commit`, never `git commit -a` or with paths, which

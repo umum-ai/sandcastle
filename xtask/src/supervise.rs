@@ -178,13 +178,17 @@ pub fn capture_file(dir: &std::path::Path) -> io::Result<File> {
     }
 }
 
-/// Runs `cmd` under `deadline`; captured output goes to a temp file, so a chatty child never blocks.
+/// Runs `cmd` under `deadline`, past which it is not even started; captured output goes to a temp
+/// file, so a chatty child never blocks.
 pub fn run(
     cmd: &mut Command,
     capture: Capture,
     deadline: Duration,
     clock: &dyn Clock,
 ) -> io::Result<(Outcome, String)> {
+    if clock.now() >= deadline {
+        return Ok((Outcome::TimedOut, String::new()));
+    }
     let file = if capture == Capture::None {
         None
     } else {

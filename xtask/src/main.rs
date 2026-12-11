@@ -15,14 +15,15 @@
 //! Every check and every test runs as its own process group, tests in parallel, so each one can be
 //! killed alone, with whatever it started (a `cargo` with its `rustc`s).
 //!
-//! Before any check, `xtask ci` requires that every member of the workspace take the workspace's
-//! lints ([`members`]), and that no file the repository tracks (`git ls-files`) be over 500 lines,
-//! but the two exceptions decision 14 names ([`lengths`]).
+//! `xtask ci` ([`gate`]) requires that every member of the workspace take the workspace's lints
+//! ([`members`]) and that no file the repository tracks (`git ls-files`) be over 500 lines, but the
+//! two exceptions decision 14 names ([`lengths`]), then runs clippy, the tests and the commit hooks.
+//! One run tells what each of them finds.
 //! `xtask release …` is the release workflow's ([`xtask::release`]), no part of the gate.
-//! The run's last line names the commit it ran on and its exit status; the line before it, once
-//! the tests ran, their count.
+//! The run's last line names the commit it ran on and its exit status.
 
 mod contract;
+mod gate;
 mod lengths;
 mod members;
 mod supervise;
@@ -138,12 +139,16 @@ fn main() -> ExitCode {
     let clock = RealClock { since, before };
     let commit = commit();
     let result = match selection {
-        None => ci(&clock, test_b, ci_b),
+        None => Ok(gate::ci(&clock, test_b, ci_b)),
         Some((select, filter)) => suite(&clock, test_b, ci_b, select, filter),
     };
     let code = match result {
-        Ok(true) => 0,
-        Ok(false) => 1,
+        Ok(Verdict::Passed) => 0,
+        Ok(Verdict::Refused | Verdict::LeftOut) => 1,
+        Ok(Verdict::Stopped) => {
+            println!("ci: stopped at CI_BUDGET_SECONDS={}", ci_b.as_secs());
+            1
+        }
         Err(e) => {
             eprintln!("xtask: {e}");
             1
@@ -179,118 +184,42 @@ fn reached(clock: &RealClock, stage: &str) {
     println!("ci: {stage} passed at {:.1}s", clock.now().as_secs_f64());
 }
 
-/// What the members query's answer `metadata` refuses: members without the workspace's lints, a
-/// contract suite the tests would run.
-fn refused_members(metadata: &str) -> io::Result<Vec<String>> {
-    let manifests = members::manifests(metadata).map_err(io::Error::other)?;
-    let mut refused = members::without_lints(&manifests).map_err(io::Error::other)?;
-    refused.extend(contract::refused(metadata).map_err(io::Error::other)?);
-    Ok(refused)
+/// What a check says of the tree; only [`Verdict::Passed`] passes a run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Passed,
+    Refused,
+    /// The check could not judge the tree, or must not.
+    LeftOut,
+    /// The run's deadline came first.
+    Stopped,
 }
 
-/// The run stopped at its deadline: never a pass.
-fn stopped(ci_deadline: Duration) -> bool {
-    println!("ci: stopped at CI_BUDGET_SECONDS={}", ci_deadline.as_secs());
-    false
-}
-
-/// [`stage`] in a function returning the run's result: the captured output, or the run ends
-/// there, stopped at its deadline or failed.
+/// [`stage`] in a function returning a verdict: the captured output, or the function ends there,
+/// stopped at the run's deadline or without what it needs to judge.
 macro_rules! check {
     ($cmd:expr, $cap:expr, $deadline:expr, $clock:expr) => {
         match stage(&mut $cmd, $cap, $deadline, $clock)? {
             Ok(out) => out,
-            Err(true) => return Ok(stopped($deadline)),
-            Err(false) => {
-                println!("ci: `{:?}` failed", $cmd);
-                return Ok(false);
+            Err(verdict) => {
+                if verdict == Verdict::LeftOut {
+                    println!("ci: `{:?}` failed", $cmd);
+                }
+                return Ok(verdict);
             }
         }
     };
 }
 
-/// `Ok(true)` when everything passed.
-fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<bool> {
-    let metadata = check!(cargo(&members::QUERY), Capture::Stdout, ci_deadline, clock);
-    let mut refused = refused_members(&metadata)?;
-    let tracked = check!(
-        git(&["ls-files", "-z"]),
-        Capture::Stdout,
-        ci_deadline,
-        clock
-    );
-    let root = std::env::current_dir()?;
-    refused.extend(lengths::over_limit(&tracked, &root).map_err(io::Error::other)?);
-    if !refused.is_empty() {
-        for line in refused {
-            println!("ci: {line}");
-        }
-        return Ok(false);
-    }
-    // The commit hooks over every file: a fixer that changes one fails the run, and the review loop
-    // commits its fix.
-    check!(
-        Command::new("prek").args(["run", "--all-files"]),
-        Capture::Both,
-        ci_deadline,
-        clock
-    );
-    reached(clock, "the commit hooks");
-    let clippy = [
-        "clippy",
-        "--quiet",
-        "--workspace",
-        "--all-targets",
-        "--locked",
-    ];
-    // Clippy's check, quiet when it passes. On a finding it runs again to fix what it can by itself
-    // (a fix checks every crate again, so only then), for the review loop to commit; that run goes
-    // through every crate, where `-D warnings` stops at the first that fails, and what it prints is
-    // the whole list for the next round.
-    match run(
-        cargo(&clippy).args(["--", "-D", "warnings"]),
-        Capture::Both,
-        ci_deadline,
-        clock,
-    )?
-    .0
-    {
-        Outcome::Passed => reached(clock, "clippy"),
-        Outcome::TimedOut => return Ok(stopped(ci_deadline)),
-        Outcome::Failed => {
-            let before = check!(git(&["diff"]), Capture::Stdout, ci_deadline, clock);
-            let list = check!(
-                cargo(&clippy).args([
-                    "--message-format",
-                    "short",
-                    "--fix",
-                    "--allow-dirty",
-                    "--allow-staged"
-                ]),
-                Capture::Both,
-                ci_deadline,
-                clock
-            );
-            print!("{list}");
-            if check!(git(&["diff"]), Capture::Stdout, ci_deadline, clock) != before {
-                println!("ci: clippy fixed what it could by itself; its fixes are to be committed");
-            }
-            println!("ci: clippy found the warnings above");
-            return Ok(false);
-        }
-    }
-    suite(clock, test_b, ci_deadline, &[], None)
-}
-
 /// Builds the tests cargo's `select` names (all of them, the doc tests too, when it names none),
-/// and runs those whose name holds `filter`. `Ok(true)` when every one passed.
+/// and runs those whose name holds `filter`. When they do not build they are left out: none is run.
 fn suite(
     clock: &RealClock,
     test_b: Duration,
     ci_deadline: Duration,
     select: &[&str],
     filter: Option<&str>,
-) -> io::Result<bool> {
+) -> io::Result<Verdict> {
     let json = check!(
         cargo(&[
             "test",
@@ -346,35 +275,39 @@ fn suite(
 
     let (mut passed, mut failed, hit_ci) = run_tests(tests, clock, test_b, ci_deadline)?;
     if hit_ci {
-        return Ok(stopped(ci_deadline));
+        return Ok(Verdict::Stopped);
     }
     if select.is_empty() {
         let mut doc = cargo(&["test", "--workspace", "--locked", "--doc"]);
         match stage(&mut doc, Capture::Both, ci_deadline, clock)? {
             Ok(_) => passed += 1,
-            Err(true) => return Ok(stopped(ci_deadline)),
-            Err(false) => failed += 1,
+            Err(Verdict::Stopped) => return Ok(Verdict::Stopped),
+            Err(_) => failed += 1,
         }
     }
     println!(
         "ci: {passed} passed, {failed} failed in {:.1}s",
         clock.now().as_secs_f64()
     );
-    Ok(failed == 0)
+    Ok(if failed == 0 {
+        Verdict::Passed
+    } else {
+        Verdict::Refused
+    })
 }
 
-/// One check under the run deadline: `Ok(captured output)`, or `Err(true)` when the deadline
-/// stopped it and `Err(false)` when it failed.
+/// One check under the run deadline: `Ok(captured output)`, or `Err`, [`Verdict::Stopped`] when the
+/// deadline stopped it and [`Verdict::LeftOut`] when it failed.
 fn stage(
     cmd: &mut Command,
     capture: Capture,
     ci_deadline: Duration,
     clock: &RealClock,
-) -> io::Result<Result<String, bool>> {
+) -> io::Result<Result<String, Verdict>> {
     let (outcome, out) = run(cmd, capture, ci_deadline, clock)?;
     Ok(match outcome {
         Outcome::Passed => Ok(out),
-        Outcome::TimedOut => Err(true),
+        Outcome::TimedOut => Err(Verdict::Stopped),
         Outcome::Failed => {
             match capture {
                 Capture::Both => print!("{out}"),
@@ -386,7 +319,7 @@ fn stage(
                     .for_each(|m| print!("{m}")),
                 Capture::None => {}
             }
-            Err(false)
+            Err(Verdict::LeftOut)
         }
     })
 }

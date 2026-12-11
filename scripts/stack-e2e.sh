@@ -73,11 +73,16 @@ trap 'rm -rf "$out"' EXIT
 # line and cut. Where every name passed and the program $3 still failed ($2 is
 # not 0), a line of its own; what the contract tests left behind has one too.
 unpassed() { # output status program name...
-  awk -v status="$2" -v program="$3" -v names="${*:4}" '
-    function told(text) {
+  # in C every awk works on bytes: in another locale some do, and some on characters
+  LC_ALL=C awk -v status="$2" -v program="$3" -v names="${*:4}" '
+    # at most 400 characters of UTF-8, each one byte that continues none, cut back to a space
+    function told(text,   i, characters) {
       gsub(/[ \t]+/, " ", text)
-      # cut back to a space, never within a character
-      if (length(text) > 400) { text = substr(text, 1, 400); sub(/ [^ ]*$/, " …", text) }
+      for (i = 1; i <= length(text); i++)
+        if (substr(text, i, 1) !~ /[\200-\277]/ && ++characters > 400) {
+          text = substr(text, 1, i - 1); sub(/ [^ ]*$/, " …", text)
+          return text
+        }
       return text
     }
     /^contract: log kept at / { next }
