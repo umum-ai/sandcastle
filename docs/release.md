@@ -13,10 +13,17 @@ A tag `v<version>` publishes the GitHub Release of that name:
 |---|---|
 | `sandcastle-aarch64-apple-darwin` | the binary for macOS, built on an Apple runner |
 | `sandcastle-x86_64-unknown-linux-musl`, `sandcastle-aarch64-unknown-linux-musl` | the static binaries for Linux, each built on a runner of its architecture, the ones in the image |
-| `sandcastle-docs.tar.gz` | under `sandcastle-<version>/`: the README, `LICENSE`, `docs/`, `skills/`, `bootstrap/gcp`, the Google Cloud example stack (`demo/repos/demo/infra-gcp/main`) and every other file of the repository these documents link, so that each link opens; what is for work on this repository alone (`docs/agents`, `docs/contract`) only where one links it |
+| `sandcastle-docs.tar.gz` | The handbook sources and build script, README, license, both MCP skills, Google Cloud bootstrap module and example repositories under `sandcastle-<version>/` |
 | `SHA256SUMS` | the checksums of the others, for `sha256sum -c`, with `--ignore-missing` where only some were downloaded |
 
-Its notes are the list GitHub generates of the pull requests merged since the
+[The archive manifest](../book-files.txt) lists each public file by its
+repository path. Add new chapters there and in the
+[table of contents](SUMMARY.md). Include any supporting files the reader
+needs, such as provider lock files. The packer rejects missing files,
+untracked paths and symlinks. Links never add files to a release.
+The guide tests check local links in the extracted archive.
+
+The release notes are the list GitHub generates of the pull requests merged since the
 release before, internal ones too.
 
 The tag also publishes the image `ghcr.io/umum-ai/sandcastle:<version>`, also
@@ -112,10 +119,10 @@ In the first change that follows it:
 
 1. Raise `[workspace.package] version` of `Cargo.toml` to the next version
    (`cargo check` writes it into `Cargo.lock`). From here the tag of the
-   released version publishes nothing more. Raise with it the two links to the
-   guides in `skills/adopt-sandcastle/SKILL.md`, which name the tag of the
-   version the skill comes with; the gate fails on a link of another version.
-   They open once that version is released.
+   released version publishes nothing more. Update the handbook links in both
+   `skills/adopt-sandcastle/SKILL.md` and `skills/use-sandcastle/SKILL.md`.
+   Each URL must point to the new `v<version>` tag so MCP clients can read
+   the matching handbook when the release goes live.
 2. Leave `recorded/<released version>/` as it is, for good. It is what that
    version writes into the Store and its bundles, and the next release is tested
    to read it, no later one: an instance is upgraded one release at a time

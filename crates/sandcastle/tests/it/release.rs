@@ -2,7 +2,7 @@
 //! built upon (`bootstrap/gcp/Dockerfile`), the workflows that build it, and the archive of the
 //! adopter's documents. What is published, and when, is `xtask`'s own tests' to hold.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde_yaml::Value;
@@ -230,28 +230,53 @@ fn githubs_ci_has_its_own_budget_and_a_longer_guard() {
     }
 }
 
+/// Adding a public chapter, a bootstrap resource or a file used by an
+/// example should require an explicit change to the release manifest.
+/// An internal document or a private stand fixture must stay out.
 #[test]
-fn the_archive_holds_what_an_adopter_needs() {
+fn the_archive_holds_only_the_handbook_and_its_dependencies() {
     let files = xtask::archive::files(Path::new(ROOT)).unwrap();
-    for path in [
-        "README.md",
-        "LICENSE",
-        "docs/gcp.md",
-        "docs/release.md",
-        "skills/use-sandcastle/SKILL.md",
-        "skills/adopt-sandcastle/SKILL.md",
-        "bootstrap/gcp/main.tf",
-        "bootstrap/gcp/.terraform.lock.hcl",
-        "demo/README.md",
-        "demo/repos/demo/infra-gcp/main/stack/main.tf",
-        "demo/repos/demo/infra-gcp/main/modules/run/main.tf",
-    ] {
-        assert!(files.contains(path), "{path} in {files:?}");
-    }
-    for path in &files {
-        assert!(
-            !path.starts_with("crates/") && !path.starts_with("docs/contract/"),
-            "{path}"
-        );
-    }
+    let listed = std::process::Command::new("git")
+        .current_dir(ROOT)
+        .args([
+            "ls-files",
+            "-z",
+            "--error-unmatch",
+            "--",
+            "README.md",
+            "LICENSE",
+            "book.toml",
+            "book-files.txt",
+            "scripts/book.sh",
+            "docs/SUMMARY.md",
+            "docs/index.md",
+            "docs/tutorials/*.md",
+            "docs/how-to/*.md",
+            "docs/concepts/*.md",
+            "docs/reference/*.md",
+            "docs/reference/sandcastle.yaml",
+            "skills/use-sandcastle/SKILL.md",
+            "skills/adopt-sandcastle/SKILL.md",
+            "bootstrap/gcp/*.tf",
+            "bootstrap/gcp/.terraform.lock.hcl",
+            "demo/repos/demo/infra/main/",
+            "demo/repos/demo/infra-gcp/main/",
+            "demo/repos/demo/hello/main/",
+            "demo/repos/demo/site/main/",
+            // The local example uses the web module with the hello image.
+            "demo/repos/demo/web/main/deploy/",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let expected: BTreeSet<_> = String::from_utf8(listed.stdout)
+        .unwrap()
+        .split_terminator('\0')
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(files, expected);
 }

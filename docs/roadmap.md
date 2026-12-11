@@ -143,7 +143,7 @@ The stands:
 - The local stand's fake GitHub keeps its PRs, pushes, tokens and delivery log in memory; the Google Cloud one in its bucket. It invents what GitHub does not document: the error types of a refused `updateRefs`, PRs sharing a head branch.
 - The only HTTPS to a real service on the local stand is the IaC binary's download; QA of 63 found no door to it on the stand. The client of 63, the one of both adapters, was run by 64's architect against the real publishers (2026-12-11): OpenTofu 1.12.0 and Terraform 1.13.0 downloaded, verified and started, a version that does not exist refused 404. GitHub's own API stays unexercised: no real App in this program ([the owner's direction](#owners-directions)).
 
-The product's known limits (those an operator meets are in [Operations](guide/operations.md#limits) and the [Security model](guide/security.md#accepted-risks), told once there):
+The product's known limits (those an operator meets are in [Operations](how-to/operations.md) and the [Security model](concepts/security.md), told once there):
 
 - One unreproduced `wait_staging` hang is watched. Pending browser authorizations are in memory.
 - The config has no history, rollback, diff or revocation, and a pending one is announced nowhere but `GET /v1/config` and `sandcastle config`.

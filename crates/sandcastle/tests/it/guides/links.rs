@@ -1,5 +1,5 @@
 //! The local links of the documents: each opens, in the repository and in a release's archive, and the
-//! README leads to every guide.
+//! README leads to the handbook.
 
 use std::{
     collections::BTreeSet,
@@ -68,15 +68,19 @@ fn every_local_link_opens_in_the_repository_and_in_the_archive() {
                 } else {
                     from.parent().unwrap().join(target)
                 };
-                let opens = if anchor.is_empty() {
-                    to.exists()
-                } else {
-                    std::fs::read_to_string(&to).is_ok_and(|text| {
-                        let line = anchor.strip_prefix('L').and_then(|n| n.parse().ok());
-                        line.is_some_and(|n: usize| n <= text.lines().count())
-                            || anchors(&text).contains(anchor)
-                    })
-                };
+                let inside = to
+                    .canonicalize()
+                    .is_ok_and(|p| p.starts_with(root.canonicalize().unwrap()));
+                let opens = inside
+                    && if anchor.is_empty() {
+                        to.exists()
+                    } else {
+                        std::fs::read_to_string(&to).is_ok_and(|text| {
+                            let line = anchor.strip_prefix('L').and_then(|n| n.parse().ok());
+                            line.is_some_and(|n: usize| n <= text.lines().count())
+                                || anchors(&text).contains(anchor)
+                        })
+                    };
                 if !opens {
                     broken.push(format!("{}: {link}", from.display()));
                 }
@@ -86,15 +90,34 @@ fn every_local_link_opens_in_the_repository_and_in_the_archive() {
     assert!(broken.is_empty(), "{broken:#?}");
 }
 
+/// Chapters can move or split. The table of contents must still lead to
+/// every public page exactly once, and every one must ship in the archive.
 #[test]
-fn the_readme_leads_to_every_guide_and_the_map_names_it() {
-    let (readme, map) = (links(&read("README.md")), read("CLAUDE.md"));
-    let guides = markdown(&Path::new(ROOT).join("docs/guide"));
-    assert_eq!(guides.len(), 7, "{guides:?}");
-    for guide in guides {
-        let name = guide.file_name().unwrap().to_str().unwrap();
-        let path = format!("docs/guide/{name}");
-        assert!(readme.contains(&path), "README.md links no {path}");
-        assert!(map.contains(&format!("| `{path}` |")), "CLAUDE.md: {path}");
+fn the_handbook_is_reachable_and_complete() {
+    assert!(
+        links(&read("README.md"))
+            .iter()
+            .any(|p| p == "docs/SUMMARY.md")
+    );
+    let docs = Path::new(ROOT).join("docs");
+    let pages = ["tutorials", "how-to", "reference", "concepts"]
+        .into_iter()
+        .flat_map(|dir| markdown(&docs.join(dir)))
+        .chain([docs.join("index.md")])
+        .collect::<BTreeSet<_>>();
+    let mut chapters = BTreeSet::new();
+    for link in links(&read("docs/SUMMARY.md")) {
+        assert!(
+            chapters.insert(docs.join(&link)),
+            "duplicate chapter {link}"
+        );
     }
+    assert_eq!(pages, chapters);
+    let (_dir, unpacked) = archive();
+    let shipped = markdown(&unpacked.join("docs"))
+        .into_iter()
+        .map(|file| Path::new(ROOT).join(file.strip_prefix(&unpacked).unwrap()))
+        .filter(|file| !file.ends_with("SUMMARY.md"))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(pages, shipped);
 }

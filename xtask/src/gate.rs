@@ -30,6 +30,15 @@ pub fn ci(clock: &dyn Clock, test_b: Duration, deadline: Duration) -> Verdict {
         ),
         ("the file lengths", lengths_verdict(clock, deadline)),
         ("clippy", clippy(clock, deadline, &mut findings)),
+        (
+            "the handbook",
+            check_tool(
+                Command::new("mise").args(["run", "docs:check"]),
+                "the handbook",
+                clock,
+                deadline,
+            ),
+        ),
     ];
     verdicts.push((
         "the tests",
@@ -40,7 +49,15 @@ pub fn ci(clock: &dyn Clock, test_b: Duration, deadline: Duration) -> Verdict {
             Ok(Verdict::LeftOut)
         },
     ));
-    verdicts.push(("the commit hooks", hooks(clock, deadline)));
+    verdicts.push((
+        "the commit hooks",
+        check_tool(
+            Command::new("prek").args(["run", "--all-files"]),
+            "the commit hooks",
+            clock,
+            deadline,
+        ),
+    ));
     if matches!(verdicts[2].1, Ok(Verdict::Refused)) {
         verdicts.push(("clippy's fixes", clippy_fixes(clock, deadline, &findings)));
     }
@@ -125,13 +142,18 @@ fn refused(lines: &[String]) -> Verdict {
     }
 }
 
-/// The commit hooks over every file: a fixer that changes one refuses the tree.
-fn hooks(clock: &dyn Clock, deadline: Duration) -> io::Result<Verdict> {
-    let mut prek = Command::new("prek");
-    prek.args(["run", "--all-files"]);
-    Ok(match stage(&mut prek, Capture::Both, deadline, clock)? {
-        Ok(_) => {
-            reached(clock, "the commit hooks");
+/// Preserve successful diagnostics too, so Vale's style warnings are
+/// visible even when the handbook passes.
+fn check_tool(
+    tool: &mut Command,
+    name: &str,
+    clock: &dyn Clock,
+    deadline: Duration,
+) -> io::Result<Verdict> {
+    Ok(match stage(tool, Capture::Both, deadline, clock)? {
+        Ok(output) => {
+            print!("{output}");
+            reached(clock, name);
             Verdict::Passed
         }
         Err(Verdict::LeftOut) => Verdict::Refused,

@@ -1,0 +1,8 @@
+extends: substitution
+message: "Use the product name '%s' instead of '%s'."
+level: error
+swap:
+  SandCastle: Sandcastle
+  Sand Castle: Sandcastle
+  Github: GitHub
+  OpenToFu: OpenTofu

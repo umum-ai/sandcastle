@@ -17,59 +17,78 @@ fn repository(files: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 #[test]
-fn the_documents_bring_what_they_link_and_nothing_else() {
+fn the_manifest_alone_selects_the_files_even_when_the_book_links_elsewhere() {
+    let expected = [
+        "README.md",
+        "book-files.txt",
+        "bootstrap/gcp/.terraform.lock.hcl",
+        "docs/SUMMARY.md",
+        "docs/how-to/install.md",
+        "skills/use-sandcastle/SKILL.md",
+    ];
     let dir = repository(&[
-        (
-            "README.md",
-            "[a](docs/a.md#part) [web](https://example.com/b.md) [b](#b)",
-        ),
-        ("LICENSE", "text"),
-        (
-            "docs/a.md",
-            "[walk](../demo/walk.md) [gone](gone.md) [out](../../b.md)",
-        ),
-        ("docs/agents/notes.md", "[b](../../b.md)"),
-        ("docs/agents/decisions.md", "decided"),
+        ("book-files.txt", &expected.join("\n")),
+        ("README.md", "[book](docs/SUMMARY.md) [source](crates/)"),
+        ("docs/SUMMARY.md", "[Install](how-to/install.md)"),
+        ("docs/how-to/install.md", "[notes](../agents/notes.md)"),
+        ("docs/agents/notes.md", "[log](../contract/run.log)"),
         ("docs/contract/run.log", "log"),
-        ("skills/use/SKILL.md", "use"),
-        ("bootstrap/gcp/main.tf", "module"),
-        (
-            "demo/walk.md",
-            "[the](repos/demo/x) [why](../docs/agents/decisions.md)",
-        ),
-        ("demo/other.md", "other"),
-        ("demo/repos/demo/x/main/greeting.txt", "x"),
-        ("demo/repos/demo/xy/main/greeting.txt", "xy"),
-        ("demo/repos/demo/infra-gcp/main/stack/main.tf", "stack"),
-        ("demo/repos/demo/infra-gcp/slow/stack/main.tf", "slow"),
-        ("b.md", "b"),
+        ("docs/how-to/private.md", "draft"),
+        ("skills/use-sandcastle/SKILL.md", "use"),
+        ("skills/use-sandcastle/notes.md", "notes"),
+        ("bootstrap/gcp/.terraform.lock.hcl", "lock"),
+        ("bootstrap/gcp/instance.auto.tfvars", "private"),
         ("crates/lib.rs", "code"),
     ]);
-    fs::write(dir.path().join("docs/untracked.md"), "draft").unwrap();
-    let expected = [
-        "LICENSE",
-        "README.md",
-        "bootstrap/gcp/main.tf",
-        "demo/repos/demo/infra-gcp/main/stack/main.tf",
-        "demo/repos/demo/x/main/greeting.txt",
-        "demo/walk.md",
-        "docs/a.md",
-        "docs/agents/decisions.md",
-        "skills/use/SKILL.md",
-    ];
-    let files = files(dir.path()).unwrap();
-    assert!(files.iter().eq(&expected), "{files:?}");
-
     let to = dir.path().join("packed.tar.gz");
     pack(dir.path(), "1.2.3", &to).unwrap();
     let bytes = fs::read(&to).unwrap();
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(&bytes[..]));
     let paths = tar.entries().unwrap().map(|entry| {
         let entry = entry.unwrap();
+        assert!(entry.header().entry_type().is_file());
         entry.path().unwrap().to_str().unwrap().to_owned()
     });
     let under = expected.map(|path| format!("sandcastle-1.2.3/{path}"));
     assert_eq!(paths.collect::<Vec<_>>(), under);
     pack(dir.path(), "1.2.3", &to).unwrap();
     assert!(fs::read(&to).unwrap() == bytes, "not the same bytes");
+}
+
+#[test]
+fn a_missing_or_untracked_file_stops_the_release() {
+    let dir = repository(&[
+        ("book-files.txt", "book-files.txt\nexample.yaml\n"),
+        ("example.yaml", "config"),
+    ]);
+    let root = dir.path();
+    fs::remove_file(root.join("example.yaml")).unwrap();
+    assert!(files(root).unwrap_err().contains("example.yaml"));
+    fs::write(root.join("local.yaml"), "private").unwrap();
+    for path in ["local.yaml", "../outside", "docs/*", "/etc/passwd"] {
+        fs::write(
+            root.join("book-files.txt"),
+            format!("book-files.txt\n{path}\n"),
+        )
+        .unwrap();
+        assert!(files(root).unwrap_err().contains(path));
+    }
+}
+
+#[test]
+fn neither_a_file_nor_its_parent_can_be_a_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let dir = repository(&[
+        ("book-files.txt", "book-files.txt\ndocs/page.md\n"),
+        ("docs/page.md", "public"),
+        ("private/page.md", "private"),
+    ]);
+    let root = dir.path();
+    fs::remove_file(root.join("docs/page.md")).unwrap();
+    symlink("../private/page.md", root.join("docs/page.md")).unwrap();
+    assert!(files(root).unwrap_err().contains("docs/page.md"));
+    fs::remove_dir_all(root.join("docs")).unwrap();
+    symlink("private", root.join("docs")).unwrap();
+    assert!(files(root).unwrap_err().contains("docs/page.md"));
 }
