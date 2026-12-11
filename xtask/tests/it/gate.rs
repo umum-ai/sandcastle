@@ -14,6 +14,7 @@ struct World<'a> {
     tracked: &'a [&'a str],
     /// Of `cargo`, before its answer by default.
     cargo: &'a str,
+    handbook: &'a str,
     prek: &'a str,
     /// Of the one test of the workspace, `it::reads`.
     test: &'a str,
@@ -30,6 +31,7 @@ impl Default for World<'_> {
         Self {
             tracked: &[],
             cargo: "",
+            handbook: "",
             prek: "",
             test: "",
             lints: "[lints]\nworkspace = true\n",
@@ -88,7 +90,12 @@ impl World<'_> {
             "if [ \"$1\" = --list ]; then echo 'reads: test'; exit; fi\n{}",
             self.test
         );
-        for (name, does) in [("cargo", &*cargo), ("prek", self.prek), ("it", &test)] {
+        for (name, does) in [
+            ("cargo", &*cargo),
+            ("mise", self.handbook),
+            ("prek", self.prek),
+            ("it", &test),
+        ] {
             let does = format!("echo \"{name} $*\" >> \"$LOG\"\n{does}\n");
             script(&bin, name, &does);
         }
@@ -132,6 +139,7 @@ const BUILD: &str = "cargo test --workspace --locked --quiet --no-run --message-
 const TESTS: &str = "it --list --format terse\n\
                      it --exact reads --test-threads=1\n\
                      cargo test --workspace --locked --doc\n";
+const HANDBOOK: &str = "mise run docs:check\n";
 const HOOKS: &str = "prek run --all-files\n";
 const FIXES: &str = "cargo clippy --quiet --workspace --all-targets --locked \
                      --message-format short --fix --allow-dirty --allow-staged\n";
@@ -155,7 +163,10 @@ fn a_tree_without_a_finding_passes_every_check_once() {
         "{out}"
     );
     // clippy's fix, which checks every crate again, is no part of it
-    assert_eq!(log, [MEMBERS, CLIPPY, BUILD, TESTS, HOOKS].concat());
+    assert_eq!(
+        log,
+        [MEMBERS, CLIPPY, HANDBOOK, BUILD, TESTS, HOOKS].concat()
+    );
 }
 
 #[test]
@@ -192,7 +203,10 @@ fn one_run_tells_every_kind_of_finding_and_its_tests_judge_the_tree_it_was_given
         out.ends_with(&end) && !out.contains("a finding in a"),
         "{out}"
     );
-    assert_eq!(log, [MEMBERS, CLIPPY, BUILD, TESTS, HOOKS, FIXES].concat());
+    assert_eq!(
+        log,
+        [MEMBERS, CLIPPY, HANDBOOK, BUILD, TESTS, HOOKS, FIXES].concat()
+    );
 }
 
 #[test]
@@ -214,7 +228,7 @@ fn no_test_is_run_where_a_suite_that_reaches_outside_would_be_one() {
         .ci(dir.path());
         assert_eq!(code, Some(1), "{out}");
         // neither the tests' build nor a test binary was started
-        assert_eq!(log, [MEMBERS, CLIPPY, HOOKS, FIXES].concat());
+        assert_eq!(log, [MEMBERS, CLIPPY, HANDBOOK, HOOKS, FIXES].concat());
         for told in [
             "is a target the gate's tests run: it must be an example with test = false\n",
             "ci: a/src/lib.rs has 501 lines, over the limit of 500\n",
@@ -252,7 +266,7 @@ fn tests_that_do_not_build_are_left_out_and_the_hooks_still_told() {
          ci: commit {SHA}, exit 1\n"
     );
     assert!(out.ends_with(&end), "{out}");
-    assert_eq!(log, [MEMBERS, CLIPPY, BUILD, HOOKS].concat());
+    assert_eq!(log, [MEMBERS, CLIPPY, HANDBOOK, BUILD, HOOKS].concat());
 }
 
 #[test]
@@ -265,7 +279,7 @@ fn past_the_run_deadline_no_check_is_started_and_the_run_names_them() {
     .ci(dir.path());
     assert_eq!((code, &*log), (Some(1), ""), "{out}");
     let end = format!(
-        "ci: not judged in full: the members, the file lengths, clippy, the tests, \
+        "ci: not judged in full: the members, the file lengths, clippy, the handbook, the tests, \
          the commit hooks\n\
          ci: stopped at CI_BUDGET_SECONDS=300\nci: commit {SHA}, exit 1\n"
     );
@@ -340,4 +354,23 @@ fn the_findings_of_clippy_s_check_are_told_when_its_fix_lists_none() {
          ci: commit {SHA}, exit 1\n"
     );
     assert!(out.ends_with(&end), "{out}");
+}
+
+#[test]
+fn the_handbook_reports_style_warnings_but_only_fails_on_errors() {
+    for exit in [0, 1] {
+        let dir = tempfile::tempdir().unwrap();
+        let (code, out, log) = World {
+            handbook: &format!("echo 'Vale warning'; exit {exit}"),
+            ..World::default()
+        }
+        .ci(dir.path());
+        assert_eq!(code, Some(exit), "{out}");
+        assert!(out.contains("Vale warning"), "{out}");
+        assert_eq!(out.contains("ci: refused by: the handbook"), exit == 1);
+        assert_eq!(
+            log,
+            [MEMBERS, CLIPPY, HANDBOOK, BUILD, TESTS, HOOKS].concat()
+        );
+    }
 }

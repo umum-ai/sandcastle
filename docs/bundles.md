@@ -181,7 +181,7 @@ journal write records the id, generation and approver and returns that seq
 to `converging`. If the service dies after that write, a pass can restart
 it. Only the execution removes the matching record. A replacement survives
 and stops the seq again. An approver in `allow` can also issue a new update
-or destroy, which checks afresh. See the [operator playbook](guide/operations.md#needs_attention-a-playbook).
+or destroy, which checks afresh. See the [operator playbook](how-to/operations.md#recover-a-staging-in-needs_attention).
 
 **Recovery gap.** The executor should ask the IaC process to stop gracefully
 ten minutes before its own timeout to reduce partially recorded applies.

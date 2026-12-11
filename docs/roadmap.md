@@ -20,7 +20,7 @@ implementation does not settle them.
 ## Operations and roots
 
 - Should applying the bootstrap alone propagate a change or removal of
-  the link password? Follow the [operator steps](guide/security.md#the-link-password)
+  the link password? Follow the [operator steps](concepts/security.md#protect-links-to-full-output)
   for now.
 - May the deployer continue to read the GitHub read token of a roots
   execution? See [current access](gcp-roots.md#what-the-deployer-and-the-service-can).

@@ -187,7 +187,7 @@ Beside the trust rules it checks the config as [its
 approval](#config-approval) does (the stack's and every service's repository
 listed in `repos`, the `env_secrets` and `build_secrets` mappings among the
 rest, never whether the instance reaches a secret) and the
-[stack contract](guide/stack.md#what-the-stack-must-declare), which a
+[stack contract](how-to/stack.md#2-declare-all-four-inputs), which a
 create does not check.
 
 ## Trust records

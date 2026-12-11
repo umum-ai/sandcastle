@@ -132,31 +132,33 @@ async fn a_skill_file_is_read_as_resource_with_its_exact_text() {
     }
 }
 
-/// The skill is read away from the repository (over MCP, in the image), so it links the guides on
-/// GitHub, at the tag of the version it came with: raising the version raises the links.
+/// Over MCP a relative file link has no checkout to resolve against. Every
+/// skill must point readers at real chapters in the matching release.
 #[tokio::test]
-async fn the_adopting_skill_links_the_guides_of_its_version() {
+async fn both_skills_link_the_handbook_of_their_version() {
     let h = Harness::new();
-    let mut linked = Vec::new();
+    let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    let contents = std::fs::read_to_string(docs.join("SUMMARY.md")).unwrap();
+    let prefix = format!(
+        "https://github.com/umum-ai/sandcastle/blob/v{}/docs/",
+        env!("CARGO_PKG_VERSION")
+    );
     for name in SKILLS {
         let uri = format!("skill://{name}/SKILL.md");
         let read = call(&h, "resources/read", json!({"uri": uri})).await;
         let text = read["contents"][0]["text"].as_str().unwrap();
-        for link in text.split("https://github.com/umum-ai/sandcastle").skip(1) {
-            let link = link.split([')', ' ', '\n']).next().unwrap();
-            let at = format!("/blob/v{}/", env!("CARGO_PKG_VERSION"));
-            let path = link.strip_prefix(&at);
-            let path = path.unwrap_or_else(|| panic!("{name}: {link} is not at {at}"));
-            let document = format!("{}/../../{path}", env!("CARGO_MANIFEST_DIR"));
-            assert!(std::path::Path::new(&document).is_file(), "{name}: {path}");
-            linked.push((name, path.to_owned()));
+        let mut linked = false;
+        for rest in text.split("](").skip(1) {
+            let link = rest.split_once(')').unwrap().0;
+            let path = link
+                .strip_prefix(&prefix)
+                .unwrap_or_else(|| panic!("{name}: expected {prefix} in {link}"));
+            assert!(contents.contains(&format!("]({path})")), "{name}: {path}");
+            assert!(docs.join(path).is_file(), "{name}: {path}");
+            linked = true;
         }
+        assert!(linked, "{name}: no handbook links");
     }
-    assert_eq!(
-        linked,
-        ["docs/guide/configuration.md", "docs/guide/install.md"]
-            .map(|path| ("adopt-sandcastle", path.to_owned()))
-    );
 }
 
 #[tokio::test]

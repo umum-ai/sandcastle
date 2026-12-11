@@ -113,7 +113,7 @@ the same runner without a separate maintenance commitment.
 - **journal**: a staging's record in the Store of its seqs, its lease and the
   bundles it references ([architecture](../architecture.md#the-path-of-a-request)).
 - **`needs_attention`**: the status of a seq whose outcome Sandcastle cannot
-  settle by itself ([playbook](../guide/operations.md#needs_attention-a-playbook)).
+  settle by itself ([playbook](../how-to/operations.md#recover-a-staging-in-needs_attention)).
 - **kept binary**: an IaC binary the instance downloaded and verified, kept
   for later executions ([bundles](../bundles.md)).
 - **lease**: the journal's record of the one execution a staging has at a
@@ -155,7 +155,7 @@ the same runner without a separate maintenance commitment.
 - **release rehearsal**: a run on GitHub of the release's builds that
   publishes no release and no version ([rehearsal](../release.md#a-rehearsal)).
 - **result block**: the `sandcastle-result/v1` answer of a seq, the same on
-  every surface ([fields](../guide/commands.md#the-result-block)).
+  every surface ([fields](../reference/results.md#result-block)).
 - **root** (long-lived infrastructure root): an entry of the config's
   `roots`: a directory of a listed repository, the include patterns of its
   code and the roots it follows ([`depends_on`](../roots.md#the-configs-roots)).
@@ -186,7 +186,7 @@ the same runner without a separate maintenance commitment.
   stand** is its counterpart in a project, applied from `bootstrap/gcp`.
 - **staging**: a named throwaway environment composed of chosen refs.
 - **Store**: the durable records under keys, every write conditional on the
-  generation read ([provider contract](../guide/cloud-adapter.md#the-traits)).
+  generation read ([provider contract](../how-to/cloud-adapter.md#1-add-a-provider-crate-and-test-its-store)).
 - **sweeper**: the part of a reconciler pass that removes what a live
   incarnation no longer references ([removal](../removal.md#the-sweeper)).
 - **trust record**: `trust/<digest>` in the Store: the component, its role, the

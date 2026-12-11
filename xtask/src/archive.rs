@@ -1,39 +1,22 @@
-//! The archive of an adopter's documents that a release publishes.
-//!
-//! It holds the README, the licence, the documents, the skills, `bootstrap/gcp`, the Google Cloud
-//! example stack, and every other tracked file those documents link, so that a link opens in the
-//! unpacked archive as in the repository.
+//! The release ships the handbook sources and their supporting files.
+//! Only an explicit entry in `book-files.txt` adds a file to the archive.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::path::{Component, Path};
+use std::path::Path;
 use std::process::Command;
 
 /// The archive's name among a release's assets.
 pub const NAME: &str = "sandcastle-docs.tar.gz";
 
-/// What the archive holds whether a document links it or not: these files, and what lies under
-/// these directories.
-const PACKED: [&str; 6] = [
-    "README.md",
-    "LICENSE",
-    "docs/",
-    "skills/",
-    "bootstrap/gcp/",
-    "demo/repos/demo/infra-gcp/main/",
-];
+const MANIFEST: &str = "book-files.txt";
 
-/// What of [`PACKED`] is for this repository's own work: packed only where a packed document links it.
-const OWN: [&str; 2] = ["docs/agents/", "docs/contract/"];
-
-/// The archive's files, by path from `root`, a checkout of the repository.
-///
-/// They are those of its tracked files that [`PACKED`] names, and those the packed documents link,
-/// theirs too. A linked directory brings what is under it.
+/// The files of a release, in a stable order relative to the repository root.
 ///
 /// # Errors
 ///
-/// When git does not list the tracked files, or a document cannot be read.
+/// Returns an error if the manifest is missing or malformed, a path does not
+/// name a tracked regular file, or a symlink redirects any part of a path.
 pub fn files(root: &Path) -> Result<BTreeSet<String>, String> {
     let out = Command::new("git")
         .args(["ls-files", "-z"])
@@ -44,51 +27,35 @@ pub fn files(root: &Path) -> Result<BTreeSet<String>, String> {
         let said = String::from_utf8_lossy(&out.stderr);
         return Err(format!("git ls-files: {}", said.trim()));
     }
-    let listed = String::from_utf8_lossy(&out.stdout);
-    let tracked: BTreeSet<&str> = listed.split_terminator('\0').collect();
-    let under = |path: &str, dirs: &[&str]| dirs.iter().any(|dir| path.starts_with(dir));
-    let mut todo: Vec<&str> = tracked
-        .iter()
-        .copied()
-        .filter(|path| under(path, &PACKED) && !under(path, &OWN))
-        .collect();
+    let tracked: BTreeSet<_> = out.stdout.split(|byte| *byte == 0).collect();
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", root.display()))?;
+    let check = |name: &str| {
+        if name.is_empty() || !tracked.contains(name.as_bytes()) {
+            return Err(format!("{MANIFEST}: expected a tracked file, got {name:?}"));
+        }
+        let path = root.join(name);
+        let resolved = path.canonicalize().map_err(|e| format!("{name}: {e}"))?;
+        if path != resolved || !path.is_file() {
+            return Err(format!("{name}: expected a regular file without symlinks"));
+        }
+        Ok(path)
+    };
+    let manifest = fs::read_to_string(check(MANIFEST)?).map_err(|e| format!("{MANIFEST}: {e}"))?;
     let mut packed = BTreeSet::new();
-    while let Some(path) = todo.pop() {
-        if !packed.insert(path.to_owned()) || Path::new(&path).extension().is_none_or(|e| e != "md")
-        {
-            continue;
+    for name in manifest.lines() {
+        check(name)?;
+        if !packed.insert(name.to_owned()) {
+            return Err(format!("{MANIFEST}: duplicate entry {name}"));
         }
-        let text = fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}"))?;
-        for target in links(&text).filter_map(|link| resolved(path, link)) {
-            let dir = format!("{target}/");
-            let linked = |path: &&str| **path == target || path.starts_with(&dir);
-            todo.extend(tracked.iter().copied().filter(linked));
-        }
+    }
+    if !packed.contains(MANIFEST) {
+        return Err(format!(
+            "{MANIFEST} must include itself to rebuild the book"
+        ));
     }
     Ok(packed)
-}
-
-/// The targets of `text`'s Markdown links, without their anchors; a link within the document is none.
-fn links(text: &str) -> impl Iterator<Item = &str> {
-    text.split("](")
-        .skip(1)
-        .filter_map(|rest| rest.split_once(')')?.0.split('#').next())
-        .filter(|target| !target.is_empty())
-}
-
-/// The path from the repository's root of what `document` links as `link`; none outside the root.
-fn resolved(document: &str, link: &str) -> Option<String> {
-    let mut path: Vec<&str> = document.split('/').collect();
-    path.pop();
-    for part in Path::new(link).components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => drop(path.pop()?),
-            Component::Normal(name) => path.push(name.to_str()?),
-            Component::RootDir | Component::Prefix(_) => return None,
-        }
-    }
-    (!path.is_empty()).then(|| path.join("/"))
 }
 
 /// Packs [`files`] of the checkout `root` into the gzipped tar `to`, under the directory
@@ -98,6 +65,7 @@ fn resolved(document: &str, link: &str) -> Option<String> {
 ///
 /// When the files cannot be listed or read, or `to` cannot be written.
 pub fn pack(root: &Path, version: &str, to: &Path) -> Result<(), String> {
+    let packed = files(root)?;
     let failed = |e: std::io::Error| format!("{}: {e}", to.display());
     let gz = flate2::write::GzEncoder::new(
         File::create(to).map_err(failed)?,
@@ -106,7 +74,7 @@ pub fn pack(root: &Path, version: &str, to: &Path) -> Result<(), String> {
     let mut tar = tar::Builder::new(gz);
     tar.mode(tar::HeaderMode::Deterministic);
     tar.follow_symlinks(false);
-    for path in files(root)? {
+    for path in packed {
         tar.append_path_with_name(root.join(&path), format!("sandcastle-{version}/{path}"))
             .map_err(|e| format!("{path}: {e}"))?;
     }

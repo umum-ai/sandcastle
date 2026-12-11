@@ -73,7 +73,8 @@ explain the constraints.
   Local builds target the host alone. Docker and those tools are all a
   machine needs.
 - `ci` (`./scripts/ci.sh`) is clean: every member takes the workspace's
-  lints, no file is over its length, clippy with `-D warnings`, the tests,
+  lints, no file is over its length, clippy with `-D warnings`, the handbook
+  checks (`mise run docs:check`), the tests,
   the commit hooks over every file. One run goes through all of them and
   names at its end those that refuse the tree. What writes into the tree
   runs after the tests, which judge the tree the run was given: the hooks,

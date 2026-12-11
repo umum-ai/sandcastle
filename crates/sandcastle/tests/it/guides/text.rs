@@ -23,24 +23,19 @@ const PLACEHOLDERS: [(&str, &str); 14] = [
     ("<ref>", "main"),
 ];
 
-/// The README, the guides and the skills: each path from the repository's root, and its text.
+/// Check the same handbook, README and skills that the release ships.
 pub fn documents() -> Vec<(String, String)> {
-    let mut paths = vec!["README.md".to_owned()];
-    for dir in ["docs/guide", "skills"] {
-        for entry in fs::read_dir(Path::new(ROOT).join(dir)).unwrap() {
-            let name = entry.unwrap().file_name().into_string().unwrap();
-            if dir == "skills" {
-                paths.push(format!("{dir}/{name}/SKILL.md"));
-            } else if Path::new(&name).extension().is_some_and(|e| e == "md") {
-                paths.push(format!("{dir}/{name}"));
-            }
-        }
-    }
-    let read = |path: String| {
-        let text = fs::read_to_string(Path::new(ROOT).join(&path)).unwrap();
-        (path, text)
-    };
-    paths.into_iter().map(read).collect()
+    let root = Path::new(ROOT);
+    let manifest = fs::read_to_string(root.join("book-files.txt")).unwrap();
+    manifest
+        .lines()
+        .filter(|path| path.ends_with(".md") && !path.starts_with("demo/"))
+        .map(|path| {
+            let text =
+                fs::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+            (path.to_owned(), text)
+        })
+        .collect()
 }
 
 /// `text` in its parts: each with the language of its fence and without its indentation, the prose
@@ -73,4 +68,40 @@ pub fn filled(command: &str) -> String {
     let filled = (PLACEHOLDERS.iter()).fold(command.to_owned(), |c, (name, v)| c.replace(name, v));
     assert!(!filled.contains('<'), "an unknown placeholder: {filled}");
     filled
+}
+
+/// The commands of `sandcastle` in the shell text `script`, each its words: what stands before
+/// a pipe, an operator or a comment, quotes taken off, variables set before it left out.
+pub fn shell(script: &str) -> Vec<Vec<String>> {
+    let (mut commands, mut words, mut word) = (vec![], vec![], None::<String>);
+    let mut quote = None;
+    let script = script.replace("\\\n", " ") + "\n";
+    let mut chars = script.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            _ if quote == Some(c) => quote = None,
+            '\'' | '"' if quote.is_none() => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            _ if quote.is_some() || !(c.is_whitespace() || "|&;#".contains(c)) => {
+                word.get_or_insert_default().push(c);
+            }
+            '#' if word.is_some() => word.get_or_insert_default().push(c),
+            _ => {
+                words.extend(word.take());
+                if c == '#' {
+                    chars.by_ref().find(|c| *c == '\n');
+                }
+                if !matches!(c, ' ' | '\t') {
+                    commands.push(std::mem::take(&mut words));
+                }
+            }
+        }
+    }
+    let set = |word: &String| word.contains('=') && !word.contains(' ');
+    (commands.into_iter())
+        .map(|words| words.into_iter().skip_while(set).collect::<Vec<_>>())
+        .filter(|words| words.first().is_some_and(|word| word == "sandcastle"))
+        .collect()
 }

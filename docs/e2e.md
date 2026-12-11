@@ -34,7 +34,7 @@ a start of the stand.
 | `gcp_mcp_two_services` | the first one on Google Cloud: Cloud Build, the migration's job, and nothing left after the destroy and the passes |
 | `gcp_killed_apply_recovers` | an execution cancelled while its apply holds the state's lock: the next one releases the lock and ends `ready`, with no person's action. A staging that ends before the cancel fails the test at once, saying how it ended |
 | `gcp_roots_to_merge` | the pull request of two roots approved, applied and merged on Google Cloud; then, the example put back, another from the same branch approved and planned, so merged onto the base put back, and closed with no root held |
-| `gcp_release_installs` | the published release `v0.1.0` installed by [the install guide](guide/install.md) under a prefix of its own with [a link password](auth.md#the-link-password): it answers its version, a link to full output answers 401 without the password and lets it past under any user name; removed by [the operations guide](guide/operations.md#remove-an-instance) |
+| `gcp_release_installs` | the published release `v0.1.0` installed by [the install guide](how-to/install-gcp.md) under a prefix of its own with [a link password](auth.md#the-link-password): it answers its version, a link to full output answers 401 without the password and lets it past under any user name; removed by [the operations guide](how-to/operations.md#remove-an-instance) |
 | `contract_execution_cancelled`, `contract_stale_etag`, `contract_stale_job_delete`, `contract_job_tag` | points of [the contract tests](gcp-tests.md#the-contract-tests), which need no stand |
 
 ## What a test leaves

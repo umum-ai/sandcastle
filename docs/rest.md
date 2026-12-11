@@ -57,7 +57,7 @@ remain available.
 
 ## Staging results
 
-The [result block](guide/commands.md#the-result-block) is
+The [result block](reference/results.md#result-block) is
 `sandcastle-result/v1`, defined by `ResultBlock` in `sandcastle-core`.
 `get` and `list` show current state. Only `wait` synthesizes a
 `superseded` result for an older seq. It names the **next** admitted seq

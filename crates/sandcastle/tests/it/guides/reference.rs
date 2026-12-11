@@ -3,12 +3,12 @@
 
 use std::collections::BTreeMap;
 
-use sandcastle_core::config::{Config, Settings};
+use sandcastle_core::config::{Config, PROVIDER_CREDENTIALS, Settings};
 use serde_yaml::Value;
 
 use super::read;
 
-const REFERENCE: &str = "docs/guide/configuration.md";
+const REFERENCE: &str = "docs/reference/configuration.md";
 
 /// A key the code takes, and whether it must be given.
 type Keys = BTreeMap<String, bool>;
@@ -120,8 +120,10 @@ fn wrong(section: &str, keys: &Keys, parsed: fn(&str) -> Result<String, String>)
     let mut wrong = Vec::new();
     let mut whole = Value::Mapping(serde_yaml::Mapping::new());
     for key in keys.keys() {
-        if !rows.iter().any(|[named, ..]| named == key) {
-            wrong.push(format!("{key}: not in the reference"));
+        match rows.iter().filter(|[named, ..]| named == key).count() {
+            0 => wrong.push(format!("{key}: not in the reference")),
+            1 => {}
+            _ => wrong.push(format!("{key}: duplicate rows")),
         }
     }
     for [key, default, example] in &rows {
@@ -202,8 +204,10 @@ fn a_gap_of_the_reference_is_named() {
         section.lines().find(|l| l.starts_with(&start)).unwrap()
     };
     let (ttl, path) = (row("limits.ttl"), row("stack.path"));
+    let duplicate = format!("{ttl}\n{ttl}");
     for (from, to, says) in [
         (ttl, "", "limits.ttl: not in the reference"),
+        (ttl, duplicate.as_str(), "limits.ttl: duplicate rows"),
         (
             "| `72h` | `24h` |",
             "|  | `24h` |",
@@ -240,7 +244,10 @@ fn a_gap_of_the_reference_is_named() {
 #[test]
 fn the_reference_names_every_variable() {
     let reference = read(REFERENCE);
-    let [.., section] = sections(&reference);
+    let [config, _, section] = sections(&reference);
+    for name in PROVIDER_CREDENTIALS {
+        assert!(config.contains(&format!("`{name}`")), "{REFERENCE}: {name}");
+    }
     let mut dirs = vec![std::path::Path::new(super::ROOT).join("crates")];
     let mut read = 0;
     while let Some(dir) = dirs.pop() {

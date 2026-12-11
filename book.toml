@@ -1,0 +1,15 @@
+[book]
+title = "Sandcastle handbook"
+language = "en"
+src = "docs"
+
+[build]
+build-dir = "target/book/docs"
+create-missing = false
+
+[output.html]
+no-section-label = true
+site-url = "./"
+
+[output.html.print]
+enable = false

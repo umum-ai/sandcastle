@@ -45,13 +45,8 @@ an adopter to the documents written for adopters.
 | `docs/gcp-roots.md` | a change touches the long-lived roots on Google Cloud: their identity and its grants, who writes their records, the job and the runs, the launch marks, liveness and late containers, `root_states` |
 | `docs/gcp-root-locks.md` | a change touches the backend lock a dead run of the roots left on Google Cloud: where the lock is, the user name of a start, its own record, when the lock goes, the wait |
 | `docs/e2e.md` | you run the end-to-end tests of the assembled product, or add or change one |
-| `docs/guide/install.md` | a change touches what a person does to install an instance, or the order of those steps |
-| `docs/guide/configuration.md` | a change adds, drops or alters a key of the config or of the instance settings, a default of one, or an environment variable |
-| `docs/guide/stack.md` | a change touches the stack contract or the Google Cloud example stack, as an adopter writes one |
-| `docs/guide/commands.md` | a change touches a command of the CLI or by comment, an exit code or the result block, as a user sees them |
-| `docs/guide/operations.md` | a change touches what an operator does or meets: upgrades, restarts, `needs_attention`, a failed apply, costs, removing an instance, the limits |
-| `docs/guide/security.md` | a change touches who may do what, an identity, a secret or an accepted risk |
-| `docs/guide/cloud-adapter.md` | a change touches a provider trait or the suites an adapter passes |
+| `docs/SUMMARY.md` | Find the public handbook page for a change to installation, staging, operations, configuration, commands, the APIs, security or cloud adapters. |
+| `book-files.txt` | Add a handbook page or a supporting file to the release archive and the book build. |
 | `skills/use-sandcastle/SKILL.md` | a change touches what an agent does on Sandcastle: requests, results, failures, cleanup (served over MCP) |
 | `skills/adopt-sandcastle/SKILL.md` | a change touches connecting a project: the stack, the config, what only a human does (served over MCP) |
 | `demo/README.md` | a change touches the stand or the demo, or you walk the product on it |
