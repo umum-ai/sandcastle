@@ -12,7 +12,9 @@ use std::{
 
 use async_trait::async_trait;
 use sandcastle_core::{
-    providers::{ApplyRequest, GitHub, IacRunner, Labelled, Logged, PlanRequest, StackOutput},
+    providers::{
+        ApplyRequest, GitHub, IacRunner, Labelled, Logged, PlanRequest, StackOutput, StillLeads,
+    },
     roots::{DriftExecution, Holder, RootRun},
     staging::Outside,
 };
@@ -216,7 +218,14 @@ impl IacRunner for FakePlans {
         Ok(Logged { value, output })
     }
 
-    async fn apply_plan(&self, request: &PlanRequest) -> anyhow::Result<Logged<()>> {
+    async fn apply_plan(
+        &self,
+        request: &PlanRequest,
+        lease: &dyn StillLeads,
+    ) -> anyhow::Result<Option<Logged<()>>> {
+        if !lease.leads().await? {
+            return Ok(None);
+        }
         let applied = Applied {
             request: request.clone(),
             plan: std::fs::read(&request.out)?,
@@ -241,7 +250,7 @@ impl IacRunner for FakePlans {
                 format!("{output}Error: Saved plan is stale\n"),
             ));
         }
-        Ok(Logged { value: (), output })
+        Ok(Some(Logged { value: (), output }))
     }
 
     /// What the double of a binary says it is (its first line, `tofu

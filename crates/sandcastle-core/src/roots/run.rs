@@ -88,6 +88,10 @@ pub struct RunRecord {
     /// of its starts. An approval of the current id again starts it afresh.
     #[serde(default)]
     pub failed: Option<String>,
+    /// The fault of the Store its last start ended on, where that could be
+    /// written down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault: Option<String>,
 }
 
 impl Leased for RunRecord {
@@ -107,6 +111,10 @@ impl Leased for RunRecord {
     /// its last start, which takes nothing any more.
     fn open(&self) -> bool {
         self.set.is_none() && self.failed.is_none() && self.starts > 0
+    }
+
+    fn crashed(&mut self, fault: &StoreError) {
+        self.fault = Some(fault.to_string());
     }
 }
 

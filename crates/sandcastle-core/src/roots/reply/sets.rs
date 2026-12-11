@@ -70,6 +70,15 @@ pub(super) fn text(
     }
 }
 
+/// The link of a root's apply to its output; none when the Store did not
+/// keep that.
+fn apply_output(link: &str) -> String {
+    if link.is_empty() {
+        return String::new();
+    }
+    format!("; [apply output]({link})")
+}
+
 /// The roots applied on a merge commit the base branch never reached, and
 /// not applied again under the current approval: each reads
 /// `applied_unmerged`, with what was applied and on which merge commit.
@@ -91,11 +100,12 @@ pub(super) fn unmerged(text: &mut String, pr: &RootPr) {
         pr.base
     );
     for u in shown {
+        let output = apply_output(&u.link);
         let _ = writeln!(
             text,
             "- `{}`: `applied_unmerged`, applied by `{}` from the plan set ~~`{}`~~ on the merge commit \
-             `{}`; [apply output]({})",
-            u.root, u.by, u.set, u.merge, u.link
+             `{}`{output}",
+            u.root, u.by, u.set, u.merge
         );
     }
 }
@@ -153,10 +163,7 @@ fn set_text(
             (true, Some(ApplyState::Applied)) => "applied".to_owned(),
             (true, Some(how)) => format!("**apply {}**{}", super::stopped(how), way_on(&root.root)),
         };
-        let apply_link = applied
-            .filter(|r| !r.link.is_empty())
-            .map(|r| format!("; [apply output]({})", r.link))
-            .unwrap_or_default();
+        let apply_link = applied.map(|r| apply_output(&r.link)).unwrap_or_default();
         // a paragraph, then a fenced block at the top level: in a list item
         // an unindented line of the excerpt would end the item and leave the
         // fence open over the next roots

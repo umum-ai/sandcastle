@@ -16,7 +16,7 @@
 //! on the run's record. A pass, which reads the PR's live head, publishes
 //! it ([`super::publish`]): the run itself writes nothing of the PR.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{future::ready, path::PathBuf, sync::Arc};
 
 use crate::{
     again,
@@ -25,12 +25,12 @@ use crate::{
     bundles::IacBinary,
     closure::{Checkout, Fetch},
     config::{Config, Settings},
-    control,
+    control::{self, Current},
     faults::{Faults, fault},
     logs,
     process::ToolFailed,
     providers::{GitHub, IacRunner, PlanRequest},
-    store::{Store, StoreError},
+    store::{Store, StoreError, faulted},
 };
 
 use super::{
@@ -79,7 +79,7 @@ impl RootRun {
             return Ok(None);
         };
         (self.me)
-            .renewing::<RunRecord, _>(store, id, self.saving(&run))
+            .renewing::<RunRecord, _>(&self.store, id, self.saving(&run))
             .await
     }
 
@@ -92,7 +92,7 @@ impl RootRun {
         let key = format!("{PLAN_SETS}{}", set.id);
         let value = serde_json::to_vec(&set).map_err(|e| StoreError::Io(format!("{key}: {e}")))?;
         fault!(self.faults, "before-plan-set-save");
-        if !self.leads(&run.id)? {
+        if !self.leads(&run.id).await? {
             return Ok(None);
         }
         // its commit point: an attempt that saved it first holds the set
@@ -103,27 +103,29 @@ impl RootRun {
         fault!(self.faults, "after-plan-set-save");
         // the lease released: the run ended with its set, which a pass
         // publishes ([`super::publish`])
-        (self.me).update(&*self.store, &run.id, |r: &mut RunRecord| {
-            r.set = Some(set.id.clone());
-        })?;
+        (self.me)
+            .update(&*self.store, &run.id, |r: &mut RunRecord| {
+                r.set = Some(set.id.clone());
+            })
+            .await?;
         Ok(Some(set.id))
     }
 
     /// Whether this execution still holds the lease of the root run `id`.
-    fn leads(&self, id: &str) -> Result<bool, StoreError> {
-        self.me.leads::<RunRecord>(&*self.store, id)
+    async fn leads(&self, id: &str) -> Result<bool, StoreError> {
+        self.me.leads::<RunRecord>(&*self.store, id).await
     }
 
     /// Plans each root of `run` on its merge commit: the plan set; `None`
     /// once it holds the lease no more, and nothing is planned or kept from
     /// then on. A checkout or a binary that fails fails every root with that
-    /// error.
+    /// error; a fault of the Store fails none, it ends the run.
     async fn plans(&self, run: &RunRecord) -> Result<Option<PlanSet>, StoreError> {
         let id = run.id.clone();
-        let ready = self.ready(run).await;
+        let ready = self.ready(run).await?;
         let mut roots = Vec::new();
         for (i, root) in run.plan.iter().enumerate() {
-            if !self.leads(&id)? {
+            if !self.leads(&id).await? {
                 return Ok(None);
             }
             let planned = match &ready {
@@ -147,7 +149,7 @@ impl RootRun {
                 return Ok(None);
             };
             let name = format!("{}plan-{id}", logs::ROOTS);
-            let mut link = logs::keep(&*self.store, &name, i as u64 + 1, &output)?;
+            let mut link = logs::keep_again(&*self.store, &name, i as u64 + 1, &output).await?;
             logs::under(&self.settings.public_url, &mut link);
             roots.push(RootPlan {
                 root: root.name.clone(),
@@ -178,7 +180,7 @@ impl RootRun {
         request: &PlanRequest,
     ) -> Result<Option<(bool, String)>, StoreError> {
         let planned = self.iac.plan(request).await;
-        if !self.leads(set)? {
+        if !self.leads(set).await? {
             return Ok(None);
         }
         Ok(Some(match planned {
@@ -197,21 +199,31 @@ impl RootRun {
                     Err(e) => (false, format!("{}{e}\n", logged.output)),
                 }
             }
-            Err(e) => (
-                false,
-                e.downcast_ref::<ToolFailed>()
-                    .map_or_else(|| format!("{e:#}\n"), |f| format!("{}{f}\n", f.output)),
-            ),
+            Err(e) => (false, tool_error(&e)?),
         }))
     }
 
     /// The checkout of the merge commit and the config's binary (its path
     /// and exactly which it is), or why there is none.
-    async fn ready(&self, run: &RunRecord) -> Result<(PathBuf, String, IacBinary), String> {
-        let config = control::current(&*self.store)
-            .map_err(|e| format!("reading the config in effect: {e}"))?
-            .ok_or("no config is in effect")?;
-        let config = Config::from_yaml(&config.1.content)
+    ///
+    /// # Errors
+    ///
+    /// When the Store fails: no reason of a root's failure.
+    async fn ready(
+        &self,
+        run: &RunRecord,
+    ) -> Result<Result<(PathBuf, String, IacBinary), String>, StoreError> {
+        let config = config(&*self.store).await?;
+        Ok(self.checked_out(run, config).await)
+    }
+
+    async fn checked_out(
+        &self,
+        run: &RunRecord,
+        config: Option<Current>,
+    ) -> Result<(PathBuf, String, IacBinary), String> {
+        let config = config.ok_or("no config is in effect")?;
+        let config = Config::from_yaml(&config.content)
             .map_err(|e| format!("the config in effect: {e:#}"))?;
         let resolved = self.binaries.configured(config.iac.as_ref(), &*self.iac);
         let resolved = resolved.await.map_err(|e| format!("{e:#}"))?;
@@ -232,6 +244,27 @@ impl RootRun {
     fn dir(&self, run: &RunRecord) -> PathBuf {
         self.work.join(format!("roots-{}-{}", run.id, run.attempt))
     }
+}
+
+/// The config in effect, as a run of the roots reads it.
+pub(super) async fn config(store: &dyn Store) -> Result<Option<Current>, StoreError> {
+    let current = || ready(control::current(store));
+    let current = again::stored("reading the config in effect", current).await?;
+    Ok(current.map(|(_, config)| config))
+}
+
+/// What a root's output shows of the error `e` of its tool, or of what comes
+/// before it.
+///
+/// # Errors
+///
+/// The fault of the Store that caused `e`: the run's, no root's.
+pub(super) fn tool_error(e: &anyhow::Error) -> Result<String, StoreError> {
+    if let Some(StoreError::Io(fault)) = faulted(e) {
+        return Err(StoreError::Io(fault.clone()));
+    }
+    Ok(e.downcast_ref::<ToolFailed>()
+        .map_or_else(|| format!("{e:#}\n"), |f| format!("{}{f}\n", f.output)))
 }
 
 /// Writes `bytes` under `key` only when absent: a run of the same set

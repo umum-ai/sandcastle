@@ -20,7 +20,7 @@ use sandcastle_core::{
     process::{Cmd, Launcher, ToolFailed},
     providers::{
         ApplyRequest, IacRunner, Labelled, LeftLocks, Logged, PlanRequest, Probe, StackOutput,
-        read_state,
+        StillLeads, read_state,
     },
     staging::{ADDRESS, Outside},
 };
@@ -280,8 +280,12 @@ impl IacRunner for Tofu {
         self.plan_root(request).await
     }
 
-    async fn apply_plan(&self, request: &PlanRequest) -> anyhow::Result<Logged<()>> {
-        self.apply_root(request).await
+    async fn apply_plan(
+        &self,
+        request: &PlanRequest,
+        lease: &dyn StillLeads,
+    ) -> anyhow::Result<Option<Logged<()>>> {
+        self.apply_root(request, lease).await
     }
 
     async fn drift(&self, request: &PlanRequest) -> anyhow::Result<Logged<bool>> {

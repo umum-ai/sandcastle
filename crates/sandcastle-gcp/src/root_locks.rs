@@ -69,25 +69,20 @@ fn object(prefix: &str) -> String {
 }
 
 impl RootLocks {
-    /// Whose the lock of the bytes `lock` is. One not told, for an error, is
-    /// not shown to be a dead start's.
-    async fn owner(&self, request: &PlanRequest, lock: &[u8]) -> LockOwner {
+    /// Whose the lock of the bytes `lock` is.
+    async fn owner(&self, request: &PlanRequest, lock: &[u8]) -> Result<LockOwner, StoreError> {
         let lock: Value = serde_json::from_slice(lock).unwrap_or_default();
         let who = lock["Who"].as_str().unwrap_or_default();
         let of = (&*self.store, &*self.executor, &*self.clock);
-        let owner = lock_owner(of, (&request.repo, &request.root), who).await;
-        owner.unwrap_or_else(|e| {
-            eprintln!("the lock of {who} on the state of {}: {e}", request.root);
-            LockOwner::Living
-        })
+        lock_owner(of, (&request.repo, &request.root), who).await
     }
 }
 
 #[async_trait]
 impl LeftLocks for RootLocks {
-    async fn free(&self, request: &PlanRequest, data: &Path, wait: bool) -> bool {
+    async fn free(&self, request: &PlanRequest, data: &Path, wait: bool) -> anyhow::Result<bool> {
         let Some((bucket, object)) = lock_object(data) else {
-            return false;
+            return Ok(false);
         };
         let objects = GcsStore::new(&self.base, &bucket, self.credentials.clone());
         let shown = format!("gs://{bucket}/{object}");
@@ -95,19 +90,19 @@ impl LeftLocks for RootLocks {
         loop {
             let lock = match objects.read(&object) {
                 Ok(Some(lock)) => lock,
-                Ok(None) => return true,
+                Ok(None) => return Ok(true),
                 Err(e) => {
                     eprintln!("the lock {shown}: {e}");
-                    return false;
+                    return Ok(false);
                 }
             };
-            match self.owner(request, &lock.value).await {
-                LockOwner::Kept => return false,
+            match self.owner(request, &lock.value).await? {
+                LockOwner::Kept => return Ok(false),
                 LockOwner::Living => {}
                 LockOwner::Dead => match objects.remove(&object, lock.generation) {
                     Ok(()) => {
                         eprintln!("released the lock {shown} of a dead run of Sandcastle");
-                        return true;
+                        return Ok(true);
                     }
                     // gone, or another's by now: judged by itself
                     Err(StoreError::Conflict(_)) => continue,
@@ -115,7 +110,7 @@ impl LeftLocks for RootLocks {
                 },
             }
             if !wait || self.clock.now() >= end {
-                return false;
+                return Ok(false);
             }
             self.clock.sleep(LOCK_POLL).await;
         }

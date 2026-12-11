@@ -1,11 +1,14 @@
-//! The outside reads of a staging's run, asked again after a fault that may
-//! pass (`docs/builds.md`, "The reads of a run").
+//! The outside reads of a run, asked again after a fault that may pass
+//! (`docs/builds.md`, "The reads of a run").
 //!
 //! Only what runs inside [`reading`] (one execution of a staging,
-//! `Converge::run`) asks again and counts silence: the adapters are shared
-//! with the passes, the admissions, the remover and the runs of long-lived
-//! roots, and outside it [`read`], [`download`] and [`heard`] make the one
-//! request and wait for it as long as it takes.
+//! `Converge::run`, or of the roots, `RootRun` and `DriftExecution`) asks
+//! again and counts silence: the adapters are shared with the passes, the
+//! admissions and the remover, and outside it [`read`], [`download`] and
+//! [`heard`] make the one request and wait for it as long as it takes.
+//!
+//! A run that nothing starts again is in [`bearing`] too: what its Store did
+//! not do is asked again by the same pauses and the same time ([`stored`]).
 
 use std::{sync::Arc, time::Duration};
 
@@ -14,6 +17,7 @@ use anyhow::Context;
 use crate::{
     clock::Clock,
     providers::{Passing, Result},
+    store::StoreError,
 };
 
 /// How long a request may give nothing new, neither the beginning of its
@@ -27,19 +31,58 @@ const WHOLE: Duration = Duration::from_mins(3);
 const FIRST_PAUSE: Duration = Duration::from_secs(5);
 
 tokio::task_local! {
-    /// The clock of the staging's run this task is in.
+    /// The clock of the run this task is in.
     static RUN: Arc<dyn Clock>;
+    /// Set in a run that waits the faults of its Store out.
+    static BEARS: ();
     /// Whether this attempt of a read repeats an earlier one.
     static REPEATED: bool;
 }
 
-/// Runs `run`, a staging's run: the reads made in it are asked again and
+/// Runs `run`, a run of a staging or of the roots: the reads made in it are asked again and
 /// their silence counted, on `clock`. Not those of a task it spawns.
 pub async fn reading<F: Future>(clock: Arc<dyn Clock>, run: F) -> F::Output {
     RUN.scope(clock, run).await
 }
 
-/// Whether this is a staging's run ([`reading`]), whose reads are repeated.
+/// Runs `run` as [`reading`] does, a run no pass starts again: a fault of its
+/// Store it waits out ([`stored`]).
+pub async fn bearing<F: Future>(clock: Arc<dyn Clock>, run: F) -> F::Output {
+    BEARS.scope((), reading(clock, run)).await
+}
+
+/// What the Store answers to `what`, asked again while it faults, in a run
+/// that waits its faults out ([`bearing`]); one attempt elsewhere.
+///
+/// A fault does not prove that nothing was written: `attempt` finds its own
+/// write when it is made again.
+///
+/// # Errors
+///
+/// The attempt's: a conflict at once, a fault once its repeats are used up,
+/// then naming `what` and how often it was asked.
+pub async fn stored<T, F: Future<Output = std::result::Result<T, StoreError>>>(
+    what: &str,
+    attempt: impl Fn() -> F,
+) -> std::result::Result<T, StoreError> {
+    let bears = BEARS.try_with(|()| ()).is_ok();
+    let Some(clock) = RUN.try_with(Arc::clone).ok().filter(|_| bears) else {
+        return attempt().await;
+    };
+    let mut repeats = Repeats::default();
+    loop {
+        let began = clock.now();
+        let fault = match attempt().await {
+            Err(e @ StoreError::Io(_)) => e.into(),
+            settled => return settled,
+        };
+        if !repeats.again(&*clock, began).await {
+            return Err(StoreError::Io(repeats.over(what, &fault).to_string()));
+        }
+    }
+}
+
+/// Whether this is a run ([`reading`]), whose reads are repeated.
 #[must_use]
 pub fn in_run() -> bool {
     RUN.try_with(|_| ()).is_ok()
@@ -288,6 +331,25 @@ mod tests {
         let e = read("x", || meets(|| Passing("answered 503".into()).into())).await;
         let e = format!("{:#}", e.unwrap_err());
         assert_eq!((e, *asked.lock().unwrap()), ("x: answered 503".into(), 2));
+    }
+
+    #[tokio::test]
+    async fn only_a_run_nothing_starts_again_waits_its_store_out() {
+        let clock = Arc::new(ManualClock::new(Duration::ZERO));
+        let asked = Mutex::new(Vec::new());
+        let down = || async {
+            asked.lock().unwrap().push(clock.now().as_secs());
+            Err::<(), _>(StoreError::Io("down".into()))
+        };
+        let e = reading(clock.clone(), stored("writing x", down)).await;
+        assert_eq!(e.unwrap_err().to_string(), "store: down");
+        let e = driven(&clock, bearing(clock.clone(), stored("writing x", down))).await;
+        let said = "store: writing x: asked 6 times, the last time: store: down";
+        assert_eq!(e.unwrap_err().to_string(), said);
+        assert_eq!(*asked.lock().unwrap(), [0, 0, 5, 15, 35, 75, 155]);
+        let conflict = || async { Err::<(), _>(StoreError::Conflict("x".into())) };
+        let e = bearing(clock.clone(), stored("writing x", conflict)).await;
+        assert!(matches!(e, Err(StoreError::Conflict(_))));
     }
 
     #[tokio::test]

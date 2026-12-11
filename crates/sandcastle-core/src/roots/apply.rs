@@ -195,9 +195,13 @@ impl RootApply {
 }
 
 impl Leased for Outcomes {
+    /// None once the set's admission names another start.
     fn read(store: &dyn Store, set: &str) -> Result<Option<(u64, Self)>, StoreError> {
         let (generation, found) = outcomes_read(store, set)?;
-        Ok(found.map(|o| (generation, o)))
+        let admitted = admission_read(store, set)?.and_then(|(_, admission)| admission.key);
+        Ok(found
+            .filter(|o| admitted.as_ref() == Some(&o.key))
+            .map(|o| (generation, o)))
     }
 
     fn put(&self, store: &dyn Store, set: &str, generation: u64) -> Result<bool, StoreError> {
@@ -253,17 +257,25 @@ pub struct PlanSetApplied {
 ///
 /// When the Store fails or a record does not parse.
 pub fn apply_read(store: &dyn Store, set: &str) -> Result<Option<(u64, ApplyRecord)>, StoreError> {
+    let Some((generation, admission)) = admission_read(store, set)? else {
+        return Ok(None);
+    };
+    let (_, recorded) = outcomes_read(store, set)?;
+    Ok(Some((generation, ApplyRecord::new(admission, recorded))))
+}
+
+/// The admission of `set`'s apply and its generation, if admitted.
+pub(super) fn admission_read(
+    store: &dyn Store,
+    set: &str,
+) -> Result<Option<(u64, Admission)>, StoreError> {
     let key = format!("{ROOT_APPLIES}{set}");
     let Some(record) = store.get(&key)? else {
         return Ok(None);
     };
     let admission =
         serde_json::from_slice(&record.value).map_err(|e| StoreError::Io(format!("{key}: {e}")))?;
-    let (_, recorded) = outcomes_read(store, set)?;
-    Ok(Some((
-        record.generation,
-        ApplyRecord::new(admission, recorded),
-    )))
+    Ok(Some((record.generation, admission)))
 }
 
 /// The record of `set`'s apply run and its generation (0: none), whatever

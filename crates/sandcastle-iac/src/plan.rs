@@ -6,7 +6,7 @@ use std::path::Path;
 
 use sandcastle_core::{
     process::{Cmd, ToolFailed},
-    providers::{Logged, PlanRequest},
+    providers::{Logged, PlanRequest, StillLeads},
 };
 
 use super::Tofu;
@@ -49,7 +49,11 @@ impl Tofu {
     /// which makes no plan of its own. As the plan, it gives no backend
     /// configuration, state path, lock flag or variable. Returns the output
     /// of both.
-    pub(crate) async fn apply_root(&self, request: &PlanRequest) -> anyhow::Result<Logged<()>> {
+    pub(crate) async fn apply_root(
+        &self,
+        request: &PlanRequest,
+        lease: &dyn StillLeads,
+    ) -> anyhow::Result<Option<Logged<()>>> {
         let dir = fresh_copy(request)?;
         if request.lock.exists() {
             std::fs::copy(&request.lock, dir.join(LOCK_FILE))?;
@@ -63,6 +67,9 @@ impl Tofu {
                 true,
             )
             .await?;
+        if !lease.leads().await? {
+            return Ok(None);
+        }
         let plan = request.out.display().to_string();
         let apply = cmd(&["apply", "-input=false", "-no-color", &plan]);
         let apply = self.launcher.run(&apply).await?;
@@ -70,7 +77,7 @@ impl Tofu {
         if !apply.success() {
             return Err(failed(iac, "apply", output));
         }
-        Ok(Logged { value: (), output })
+        Ok(Some(Logged { value: (), output }))
     }
 
     /// `init`, then `plan -detailed-exitcode -lock=false` in the root's
@@ -152,7 +159,7 @@ impl Tofu {
         };
         let mut init = self.launcher.run(&cmd(args)).await?;
         if let Some(left) = &self.left_locks {
-            let free = left.free(request, &data, locks || !init.success()).await;
+            let free = left.free(request, &data, locks || !init.success()).await?;
             // it may have failed on a lock gone since
             if free && !init.success() {
                 init = self.launcher.run(&cmd(args)).await?;

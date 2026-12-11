@@ -336,7 +336,7 @@ impl Ops {
             Some((generation, mut run)) => {
                 (run.launcher, run.key) = (self.me.clone(), key);
                 (run.execution, run.started) = (None, None);
-                (run.unanswered, run.renewed) = (None, None);
+                (run.unanswered, run.renewed, run.fault) = (None, None, None);
                 (run.starts, run.attempt) = (run.starts + 1, run.attempt + 1);
                 (generation, run)
             }
@@ -362,6 +362,7 @@ impl Ops {
                     starts: 1,
                     attempt: 1,
                     failed: None,
+                    fault: None,
                 },
             ),
         };

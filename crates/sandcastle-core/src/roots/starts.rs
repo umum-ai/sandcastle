@@ -8,9 +8,12 @@
 //! its renewals for as long as its process works. The run's record tells
 //! neither once a later start, or a later drift run, replaced it.
 
+use std::future::ready;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    again,
     clock::Clock,
     providers::Executor,
     receipts::valid_request_id,
@@ -65,25 +68,32 @@ fn read<T: for<'de> Deserialize<'de>>(
     Ok(Some((record.generation, value)))
 }
 
-/// Writes the record of the start `launch`, which alone writes it.
+/// Writes the record of the start `launch`, which alone writes it: a write
+/// that came first is its own, as new.
 pub(super) fn put(store: &dyn Store, launch: &str, start: &Started) -> Result<(), StoreError> {
     let key = format!("{ROOT_STARTS}{launch}");
     let generation = read::<Started>(store, &key)?.map_or(0, |(generation, _)| generation);
     let value = serde_json::to_vec(start).expect("a record serializes");
-    store.put(&key, &value, generation).map(|_| ())
+    match store.put(&key, &value, generation) {
+        Ok(_) | Err(StoreError::Conflict(_)) => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Whose the lock `who` (`<user>@<host>`) on the state of `root` (its
 /// repository and name) is.
 ///
 /// A start is dead once its last renewal is past the window and its
-/// execution is not alive, whatever became of its run's record. The lock of
-/// an apply goes only after an approver's `unlock-root` released `root`
-/// from the very plan set it applied.
+/// execution is not alive, whatever became of its run's record. These
+/// questions may take minutes, so its renewal counts as it stands after the
+/// last of the others. The lock of an apply goes only after an approver's
+/// `unlock-root` released `root` from the very plan set it applied. An
+/// `Executor` that does not tell shows nothing: the lock is kept.
 ///
 /// # Errors
 ///
-/// When the Store or the `Executor` fails: nothing is shown then.
+/// When the Store fails, as at any call of the run that asks
+/// ([`again::stored`]).
 pub async fn lock_owner(
     (store, executor, clock): (&dyn Store, &dyn Executor, &dyn Clock),
     (repo, root): (&str, &str),
@@ -93,30 +103,41 @@ pub async fn lock_owner(
     let Some(key) = key.filter(|k| valid_request_id(k)) else {
         return Ok(LockOwner::Kept);
     };
-    let Some((_, mark)) = read::<LaunchMark>(store, &format!("{LAUNCHES}{key}"))? else {
+    let key_of_mark = format!("{LAUNCHES}{key}");
+    let mark = || ready(read::<LaunchMark>(store, &key_of_mark));
+    let Some((_, mark)) = again::stored("reading the mark of a lock's owner", mark).await? else {
         return Ok(LockOwner::Kept);
     };
+    let key_of_start = format!("{ROOT_STARTS}{key}");
+    let start = || ready(read::<Started>(store, &key_of_start));
+    let start = || again::stored("reading the record of a lock's owner", start);
     // written before the start's first tool: without it nothing is shown
-    let Some((_, start)) = read::<Started>(store, &format!("{ROOT_STARTS}{key}"))? else {
+    let Some((_, owner)) = start().await? else {
         return Ok(LockOwner::Living);
     };
-    if fresh(clock.now(), start.renewed) {
+    if fresh(clock.now(), owner.renewed) {
         return Ok(LockOwner::Living);
     }
-    let alive = executor.alive(&start.execution).await;
-    if alive.map_err(|e| StoreError::Io(format!("whether {} lives: {e:#}", start.execution)))? {
-        return Ok(LockOwner::Living);
+    match executor.alive(&owner.execution).await {
+        Ok(false) => {}
+        Ok(true) => return Ok(LockOwner::Living),
+        Err(e) => {
+            eprintln!("the lock of {who} on the state of {root}: {e:#}");
+            return Ok(LockOwner::Kept);
+        }
     }
-    if mark.kind != Run::Apply {
-        return Ok(LockOwner::Dead);
+    if mark.kind == Run::Apply {
+        let locks = || ready(locks_read(store, repo));
+        let (_, locks) = again::stored("reading the unlocks of the roots", locks).await?;
+        let released = locks.unlocks.values().any(|answer| {
+            matches!(answer, UnlockAnswer::Released(u) if u.root == root && u.set == mark.run)
+        });
+        if !released {
+            return Ok(LockOwner::Kept);
+        }
     }
-    let (_, locks) = locks_read(store, repo)?;
-    let released = locks.unlocks.values().any(
-        |answer| matches!(answer, UnlockAnswer::Released(u) if u.root == root && u.set == mark.run),
-    );
-    Ok(if released {
-        LockOwner::Dead
-    } else {
-        LockOwner::Kept
+    Ok(match start().await? {
+        Some((_, owner)) if !fresh(clock.now(), owner.renewed) => LockOwner::Dead,
+        _ => LockOwner::Living,
     })
 }

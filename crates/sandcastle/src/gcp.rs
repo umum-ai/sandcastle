@@ -11,7 +11,7 @@
 //! only with the token it was given, never as the App; `remove`
 //! ([`remove()`]) is another, the remover a pass launches when a removal is
 //! owed (a pass here only judges: the service identity may not remove
-//! images). [`root_run()`] and [`drift_run()`] are the executions of the
+//! images). [`root_plan()`], [`root_apply()`] and [`drift_run()`] are the executions of the
 //! roots job. [`import()`] is a human's: it imports a service outside a
 //! staging's state from the staging's recorded bundle. Images and asset
 //! bundles are on Artifact Registry; migrations are executions of the
@@ -65,7 +65,7 @@ pub use import::import;
 pub use liveness::awake;
 pub use passes::{after_run, launching};
 pub use remove::remove;
-pub use root_run::{drift_run, root_run};
+pub use root_run::{drift_run, root_apply, root_plan};
 pub use user::Passwd;
 
 /// Everything outside the product that the gcp adapter reaches.

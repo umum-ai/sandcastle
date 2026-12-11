@@ -2,15 +2,14 @@
 //! record planned on its repository's commit, each repository in a checkout
 //! of its own read with a token of its own, saving no plan.
 
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, future::ready, path::PathBuf, sync::Arc};
 
 use crate::{
     again,
     binaries::Binaries,
     closure::{Checkout, Fetch},
     config::Config,
-    control,
-    process::ToolFailed,
+    control::Current,
     providers::{GitHub, IacRunner, PlanRequest},
     store::{Store, StoreError},
 };
@@ -20,6 +19,7 @@ use super::{
     drift_output::{DriftOutput, output_put},
     drift_plan::{DriftRepo, DriftRun},
     lease::Holder,
+    plan::{config, tool_error},
 };
 
 /// A drift run, as `sandcastle drift-run` puts it together.
@@ -42,7 +42,7 @@ impl DriftExecution {
     ///
     /// When the Store fails.
     pub async fn run(&self, id: &str) -> Result<bool, StoreError> {
-        again::reading(self.me.clock.clone(), self.running(id)).await
+        again::bearing(self.me.clock.clone(), self.running(id)).await
     }
 
     async fn running(&self, id: &str) -> Result<bool, StoreError> {
@@ -51,7 +51,7 @@ impl DriftExecution {
             return Ok(false);
         };
         (self.me)
-            .renewing::<DriftRun, _>(store, id, self.planning(&run))
+            .renewing::<DriftRun, _>(&self.store, id, self.planning(&run))
             .await
     }
 
@@ -66,7 +66,9 @@ impl DriftExecution {
         }
         // best effort: what stays is scratch
         let _ = std::fs::remove_dir_all(&dir);
-        (self.me).update(&*self.store, &run.id, |r: &mut DriftRun| r.ended = true)
+        (self.me)
+            .update(&*self.store, &run.id, |r: &mut DriftRun| r.ended = true)
+            .await
     }
 
     /// Plans each root of `repo` under `dir`, its output written before the
@@ -85,12 +87,12 @@ impl DriftExecution {
             return Ok(true);
         }
         let leads = || self.me.leads::<DriftRun>(&*self.store, &run.id);
-        let ready = self.ready(&repo.repo, commit, dir).await;
+        let checked = self.ready(&repo.repo, commit, dir).await?;
         for root in &repo.roots {
-            if !leads()? {
+            if !leads().await? {
                 return Ok(false);
             }
-            let (state, output) = match &ready {
+            let (state, output) = match &checked {
                 Ok((tree, binary, iac)) => {
                     let work = dir.join("roots").join(&root.name);
                     let request = PlanRequest {
@@ -107,49 +109,54 @@ impl DriftExecution {
                     match self.iac.drift(&request).await {
                         Ok(plan) if plan.value => (DriftState::Drifted, plan.output),
                         Ok(plan) => (DriftState::Clear, plan.output),
-                        Err(e) => {
-                            let text = e.downcast_ref::<ToolFailed>();
-                            let text = text.map_or_else(
-                                || format!("{e:#}\n"),
-                                |f| format!("{}{f}\n", f.output),
-                            );
-                            (DriftState::Failed, text)
-                        }
+                        Err(e) => (DriftState::Failed, tool_error(&e)?),
                     }
                 }
                 Err(e) => (DriftState::Failed, e.clone()),
             };
-            if !leads()? {
+            if !leads().await? {
                 return Ok(false);
             }
-            output_put(
-                &*self.store,
-                &DriftOutput {
-                    run: run.id.clone(),
-                    root: root.name.clone(),
-                    repo: repo.repo.clone(),
-                    commit: commit.clone(),
-                    at: run.at.clone(),
-                    state,
-                    output,
-                },
-            )?;
+            let output = DriftOutput {
+                run: run.id.clone(),
+                root: root.name.clone(),
+                repo: repo.repo.clone(),
+                commit: commit.clone(),
+                at: run.at.clone(),
+                state,
+                output,
+            };
+            let put = || ready(output_put(&*self.store, &output));
+            again::stored("keeping a root's drift plan", put).await?;
         }
         Ok(true)
     }
 
     /// The checkout of `repo` at `commit` under `dir`, and the config's
     /// binary (its path and which it is), or why there is none.
+    ///
+    /// # Errors
+    ///
+    /// When the Store fails: no reason of a root's failure.
     async fn ready(
         &self,
         repo: &str,
         commit: &str,
         dir: &std::path::Path,
+    ) -> Result<Result<(PathBuf, String, String), String>, StoreError> {
+        let config = config(&*self.store).await?;
+        Ok(self.checked_out(repo, commit, dir, config).await)
+    }
+
+    async fn checked_out(
+        &self,
+        repo: &str,
+        commit: &str,
+        dir: &std::path::Path,
+        config: Option<Current>,
     ) -> Result<(PathBuf, String, String), String> {
-        let config = control::current(&*self.store)
-            .map_err(|e| format!("reading the config in effect: {e}"))?
-            .ok_or("no config is in effect")?;
-        let config = Config::from_yaml(&config.1.content)
+        let config = config.ok_or("no config is in effect")?;
+        let config = Config::from_yaml(&config.content)
             .map_err(|e| format!("the config in effect: {e:#}"))?;
         let resolved = self.binaries.configured(config.iac.as_ref(), &*self.iac);
         let resolved = resolved.await.map_err(|e| format!("{e:#}"))?;

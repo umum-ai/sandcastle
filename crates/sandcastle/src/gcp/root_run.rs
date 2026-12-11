@@ -10,10 +10,11 @@
 //! the start ([`super::user`]), and the lock a dead start left on a root's
 //! state is released before the root is used ([`RootLocks`]).
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, future::ready, sync::Arc};
 
 use anyhow::Context as _;
 use sandcastle_core::{
+    again,
     basis::Basis,
     config::{GcpCloud, Settings},
     providers::GitHub,
@@ -67,15 +68,49 @@ fn holder(
     }
 }
 
-/// The root run or apply run of the plan set `run` in `world`, as the
+/// `root-run`: the root run of the plan set `run` in `world`, as the
 /// execution `me` (its name and launch key), reading the PR's repository
-/// with `token`.
+/// with `token`: the id of the set it saved, `None` when its lease is not
+/// this start's.
 ///
 /// # Errors
 ///
-/// When the settings have no `cloud.gcp`, the run's record cannot be read,
-/// or the container's user cannot be renamed.
-pub fn root_run(
+/// When the settings have no `cloud.gcp`, the container's user cannot be
+/// renamed, or the Store fails.
+pub async fn root_plan(
+    settings: Settings,
+    world: &World,
+    me: (String, String),
+    run: &str,
+    token: String,
+) -> anyhow::Result<Option<String>> {
+    let root = root_run(settings, world, me, run, token).await?;
+    Ok(root.run(run).await?)
+}
+
+/// `root-apply`: the apply run of the plan set `run`, as [`root_plan`], a
+/// fault of the Store waited out from its first read: whether it ended.
+///
+/// # Errors
+///
+/// As [`root_plan`].
+pub async fn root_apply(
+    settings: Settings,
+    world: &World,
+    me: (String, String),
+    run: &str,
+    token: String,
+) -> anyhow::Result<bool> {
+    let applying = async {
+        let root = root_run(settings, world, me, run, token).await?;
+        Ok(root.apply(run).await?)
+    };
+    again::bearing(world.clock.clone(), applying).await
+}
+
+/// The run of the plan set `run`, whose record names the repository `token`
+/// reads.
+async fn root_run(
     settings: Settings,
     world: &World,
     me: (String, String),
@@ -84,7 +119,8 @@ pub fn root_run(
 ) -> anyhow::Result<RootRun> {
     let gcp = settings.gcp()?.clone();
     let store = world.bucket(&gcp.store_bucket);
-    let record = run_read(&*store, run)?;
+    let record = || ready(run_read(&*store, run));
+    let record = again::stored("reading the root run's record", record).await?;
     let (_, record) = record.with_context(|| format!("no root run of the plan set {run}"))?;
     let repo = Basis::parse(&record.basis)
         .map_err(|e| anyhow::anyhow!(e.message))?

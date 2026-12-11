@@ -171,6 +171,16 @@ async fn a_failing_root_plan_carries_both_outputs() {
     );
 }
 
+/// Whether the run still holds its lease, right before the apply.
+struct Leads(bool);
+
+#[async_trait]
+impl StillLeads for Leads {
+    async fn leads(&self) -> anyhow::Result<bool> {
+        Ok(self.0)
+    }
+}
+
 #[tokio::test]
 async fn root_apply_applies_the_saved_plan_with_its_lock_file() {
     let data = tempfile::tempdir().unwrap();
@@ -195,7 +205,8 @@ async fn root_apply_applies_the_saved_plan_with_its_lock_file() {
     std::fs::write(&request.out, "the saved plan").unwrap();
     let checked_out = files(&request.tree);
     launcher.inner.0.lock().unwrap().clear();
-    let logged = tofu.apply_plan(&request).await.unwrap();
+    let logged = tofu.apply_plan(&request, &Leads(true)).await.unwrap();
+    let logged = logged.unwrap();
     assert_eq!(logged.output, "tofu init ran\ntofu apply ran\n");
     let copy = request.work.join("tree/roots/a");
     let chdir = format!("-chdir={}", copy.display());
@@ -248,6 +259,12 @@ async fn root_apply_applies_the_saved_plan_with_its_lock_file() {
     copied.sort();
     assert_eq!(copied, [".terraform.lock.hcl", "main.tf"]);
     assert_eq!(files(&request.tree), checked_out);
+    // a run that lost its lease while `init` ran applies nothing
+    launcher.inner.0.lock().unwrap().clear();
+    let stopped = tofu.apply_plan(&request, &Leads(false)).await.unwrap();
+    assert!(stopped.is_none());
+    let cmds = launcher.inner.0.lock().unwrap().clone();
+    assert!(cmds.iter().all(|c| c.args[1] == "init"), "{cmds:?}");
 }
 
 /// `init` succeeds; `plan` exits with the code given.

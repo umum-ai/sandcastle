@@ -2,7 +2,12 @@
 //! `logs/<name>/<seq>/<id>` (PRD §7.2), and the excerpt a failure shows of it
 //! (PRD §6.6).
 
-use crate::store::{Store, StoreError};
+use std::future::ready;
+
+use crate::{
+    again::stored,
+    store::{Store, StoreError},
+};
 
 /// The most of an output kept whole; past it, its first and last half.
 pub const OUTPUT_LIMIT: usize = 16 << 20;
@@ -56,12 +61,49 @@ pub fn key_of(name: &str, seq: &str, id: &str) -> Option<String> {
 ///
 /// When no random id can be made or the Store fails.
 pub fn keep(store: &dyn Store, name: &str, seq: u64, output: &str) -> Result<String, StoreError> {
+    let id = random_id()?;
+    put(store, name, seq, &id, output)
+}
+
+/// [`keep`] in a run that may ask again ([`stored`]): a repeat finds what it
+/// wrote under the same id.
+///
+/// # Errors
+///
+/// As [`keep`].
+pub(crate) async fn keep_again(
+    store: &dyn Store,
+    name: &str,
+    seq: u64,
+    output: &str,
+) -> Result<String, StoreError> {
+    let id = random_id()?;
+    stored("keeping an output", || {
+        ready(match put(store, name, seq, &id, output) {
+            // an id no other output has
+            Err(StoreError::Conflict(_)) => Ok(link(name, seq, &id)),
+            kept => kept,
+        })
+    })
+    .await
+}
+
+fn random_id() -> Result<String, StoreError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| StoreError::Io(format!("random id: {e}")))?;
-    let id = crate::bundles::hex::encode(&bytes);
+    Ok(crate::bundles::hex::encode(&bytes))
+}
+
+fn put(
+    store: &dyn Store,
+    name: &str,
+    seq: u64,
+    id: &str,
+    output: &str,
+) -> Result<String, StoreError> {
     let text = bound(output, OUTPUT_LIMIT);
-    store.put(&key(name, seq, &id), text.as_bytes(), 0)?;
-    Ok(link(name, seq, &id))
+    store.put(&key(name, seq, id), text.as_bytes(), 0)?;
+    Ok(link(name, seq, id))
 }
 
 /// `text` whole up to `limit` bytes; past it, its first and last `limit / 2`

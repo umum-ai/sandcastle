@@ -8,14 +8,17 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use sandcastle::{
     gcp::{self, Execution, World},
-    local::Local,
+    local::{
+        Local,
+        root_run::{self as local_run, Own},
+    },
 };
 use sandcastle_core::{
     clock::SystemClock,
     config::Settings,
     faults::Faults,
     ops::{APPROVERS, Converge, approvers},
-    roots::{RootRun, Run},
+    roots::Run,
 };
 use sandcastle_gcp::executor::{REPOS_VAR, TOKEN_VAR, TOKENS_VAR};
 
@@ -384,19 +387,6 @@ async fn converge_gcp(settings: &Path, name: &str, seq: u64, launch: String) -> 
     Ok(())
 }
 
-/// The execution of the plan set `run`'s roots, put together on the
-/// settings' adapter, GitHub its environment's token alone.
-fn root_run(settings: &Path, run: &str, launch: String) -> anyhow::Result<RootRun> {
-    let settings = std::path::absolute(settings)?;
-    let token =
-        std::env::var(TOKEN_VAR).context("the root run's token is not in its environment")?;
-    if is_gcp(&settings) {
-        let (world, me) = (World::google(&settings)?, (execution_id()?, launch));
-        return gcp::root_run(gcp::read(&settings)?, &world, me, run, token);
-    }
-    sandcastle::local::root_run::root_run(&settings, run, launch, &token)
-}
-
 /// On gcp, launches the pass that follows this execution of the run `id` of
 /// the roots; a failure is a line on stderr, never the run's.
 async fn ended(settings: &Path, run: Run, id: &str) {
@@ -413,10 +403,26 @@ async fn ended(settings: &Path, run: Run, id: &str) {
     }
 }
 
+/// The instance settings of a run of a plan set's roots, absolute, and its
+/// environment's token, its one access to GitHub.
+fn root_access(settings: &Path) -> anyhow::Result<(PathBuf, String)> {
+    let settings = std::path::absolute(settings)?;
+    let token =
+        std::env::var(TOKEN_VAR).context("the root run's token is not in its environment")?;
+    Ok((settings, token))
+}
+
 /// `root-run`: the root run of the plan set `run`.
 async fn plan(settings: &Path, run: &str, launch: String) -> anyhow::Result<()> {
-    let ran = root_run(settings, run, launch)?.run(run).await;
-    ended(settings, Run::Plan, run).await;
+    let (settings, token) = root_access(settings)?;
+    let ran = if is_gcp(&settings) {
+        let (world, me) = (World::google(&settings)?, (execution_id()?, launch));
+        gcp::root_plan(gcp::read(&settings)?, &world, me, run, token).await
+    } else {
+        let own = Own::open(&settings)?;
+        local_run::root_plan(&settings, &own, run, launch, &token).await
+    };
+    ended(&settings, Run::Plan, run).await;
     match ran? {
         Some(_) => eprintln!("root run of the plan set {run}: saved"),
         None => eprintln!("root run of the plan set {run}: its lease is not this start's"),
@@ -426,8 +432,15 @@ async fn plan(settings: &Path, run: &str, launch: String) -> anyhow::Result<()> 
 
 /// `root-apply`: the apply run of the plan set `run`.
 async fn apply(settings: &Path, run: &str, launch: String) -> anyhow::Result<()> {
-    let ran = root_run(settings, run, launch)?.apply(run).await;
-    ended(settings, Run::Apply, run).await;
+    let (settings, token) = root_access(settings)?;
+    let ran = if is_gcp(&settings) {
+        let (world, me) = (World::google(&settings)?, (execution_id()?, launch));
+        gcp::root_apply(gcp::read(&settings)?, &world, me, run, token).await
+    } else {
+        let own = Own::open(&settings)?;
+        local_run::root_apply(&settings, &own, run, launch, &token).await
+    };
+    ended(&settings, Run::Apply, run).await;
     if ran? {
         eprintln!("apply run of the plan set {run}: ended");
     } else {
@@ -446,7 +459,7 @@ async fn drift(settings: &Path, run: &str, launch: String) -> anyhow::Result<()>
         let (world, me) = (World::google(&settings)?, (execution_id()?, launch));
         gcp::drift_run(&gcp::read(&settings)?, &world, me, tokens)?
     } else {
-        sandcastle::local::root_run::drift_run(&settings, launch, tokens)?
+        local_run::drift_run(&settings, &Own::open(&settings)?, launch, tokens)?
     };
     let ran = drift.run(run).await;
     ended(&settings, Run::Drift, run).await;

@@ -14,7 +14,9 @@ pub use github::{
     HookPage, Issue, IssueComment, IssueComments, ListedIssue, NewCommit, OpenPull,
     PULL_FILES_LIMIT, PullFile, PullHead, PullRevision, Refused, RepoTokens, TestMerge,
 };
-pub use iac::{ApplyRequest, IacRunner, LeftLocks, PlanRequest, Probe, StackInputs, StackOutput};
+pub use iac::{
+    ApplyRequest, IacRunner, LeftLocks, PlanRequest, Probe, StackInputs, StackOutput, StillLeads,
+};
 pub use jobs::{Exit, JobRun, Jobs};
 pub use read_state::{NoSharedStates, SharedStates, fresh_dir, outputs_only, write_outputs};
 pub use registry::{Collected, Passing, Recorder, Registry, Scan, refused};

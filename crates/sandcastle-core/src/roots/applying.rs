@@ -12,9 +12,17 @@
 //! directory: each root's output behind a link to full output of its own,
 //! its outcome `applied` or `failed` written on the record before the next
 //! begins, a failure not stopping the others. A run found dead by a pass
-//! ([`super::publish`]) is not started again.
+//! ([`super::publish`]) is not started again, so what its Store did not do
+//! it asks again itself ([`again::bearing`]). Whether it still holds its
+//! lease it asks right before a saved plan is applied, after all that comes
+//! before: the user may read `apply interrupted` by then.
 
-use std::path::{Path, PathBuf};
+use std::{
+    future::ready,
+    path::{Path, PathBuf},
+};
+
+use async_trait::async_trait;
 
 use crate::{
     again,
@@ -23,15 +31,16 @@ use crate::{
     closure::{Checkout, Fetch},
     faults::fault,
     logs,
-    process::ToolFailed,
-    providers::PlanRequest,
+    providers::{PlanRequest, StillLeads},
     store::StoreError,
 };
 
 use super::{
     ApplyState, RootRun,
-    apply::{Admission, Outcomes, RootApply, apply_read, outcomes_put, outcomes_read},
-    lock_key, plan_key,
+    apply::{Admission, Outcomes, RootApply, admission_read, outcomes_read},
+    lock_key,
+    plan::tool_error,
+    plan_key,
     run::{RunRecord, run_read, saved_set},
 };
 
@@ -43,42 +52,40 @@ impl RootRun {
     ///
     /// When the Store fails, or the set's records are missing.
     pub async fn apply(&self, set: &str) -> Result<bool, StoreError> {
-        again::reading(self.me.clock.clone(), self.running_apply(set)).await
+        again::bearing(self.me.clock.clone(), self.running_apply(set)).await
     }
 
     async fn running_apply(&self, set: &str) -> Result<bool, StoreError> {
         let missing = |what: &str| StoreError::Io(format!("no {what} of the plan set {set}"));
-        let (_, apply) = apply_read(&*self.store, set)?.ok_or_else(|| missing("apply"))?;
-        let (admission, start) = (apply.admission, Some(self.me.launch.as_str()));
+        let admission = || ready(admission_read(&*self.store, set));
+        let admission = again::stored("reading the apply's admission", admission).await?;
+        let (_, admission) = admission.ok_or_else(|| missing("apply"))?;
+        let start = Some(self.me.launch.as_str());
         if admission.key.as_deref() != start || admission.withdrawn {
             return Ok(false);
         }
         // the lease, taken once: never over this start's own record, which
         // another execution of it or a pass that ended it wrote, nor by an
         // execution reported ended
-        loop {
-            if !self.me.lives().await? {
-                return Ok(false);
-            }
+        let find = || {
             let (generation, found) = outcomes_read(&*self.store, set)?;
-            if found.is_some_and(|o| o.key == self.me.launch) {
-                return Ok(false);
-            }
-            let lease = Outcomes {
+            let found = found.filter(|o| o.key == self.me.launch);
+            let free = || Outcomes {
                 key: self.me.launch.clone(),
-                execution: Some(self.me.execution.clone()),
-                renewed: self.me.renewal(),
+                execution: None,
+                renewed: None,
                 roots: (admission.roots.iter())
                     .map(|r| RootApply::new(r, ApplyState::Pending))
                     .collect(),
                 ended: false,
             };
-            if outcomes_put(&*self.store, set, &lease, generation)? {
-                break;
-            }
+            Ok(Some((generation, found.unwrap_or_else(free))))
+        };
+        if (self.me.take_in(&*self.store, set, find).await?).is_none() {
+            return Ok(false);
         }
         (self.me)
-            .renewing::<Outcomes, _>(&*self.store, set, self.applies(&admission))
+            .renewing::<Outcomes, _>(&self.store, set, self.applies(&admission))
             .await
     }
 
@@ -87,8 +94,12 @@ impl RootRun {
     async fn applies(&self, admission: &Admission) -> Result<bool, StoreError> {
         let set = admission.set.as_str();
         let missing = |what: &str| StoreError::Io(format!("no {what} of the plan set {set}"));
-        let (_, run) = run_read(&*self.store, set)?.ok_or_else(|| missing("root run"))?;
-        let saved = saved_set(&*self.store, set)?.ok_or_else(|| missing("saved plans"))?;
+        let run = || ready(run_read(&*self.store, set));
+        let run = again::stored("reading the root run of the plans", run).await?;
+        let (_, run) = run.ok_or_else(|| missing("root run"))?;
+        let saved = || ready(saved_set(&*self.store, set));
+        let saved = again::stored("reading the plan set", saved).await?;
+        let saved = saved.ok_or_else(|| missing("saved plans"))?;
         let dir = self.work.join(format!("roots-apply-{set}"));
         let ready = self.applying(&run, saved.binary.as_ref(), &dir).await;
         let admitted = (run.plan.iter()).filter(|r| admission.roots.contains(&r.name));
@@ -96,10 +107,13 @@ impl RootRun {
             if i > 0 {
                 fault!(self.faults, "between-root-applies");
             }
-            if !self.mark(set, &root.name, ApplyState::Applying, None)? {
+            if !self
+                .mark(set, &root.name, ApplyState::Applying, None)
+                .await?
+            {
                 return Ok(false);
             }
-            let output = match &ready {
+            let applied = match &ready {
                 Ok((checkout, binary, iac)) => {
                     let request = PlanRequest {
                         repo: root.repo.clone(),
@@ -115,53 +129,72 @@ impl RootRun {
                     self.apply_root(set, saved.attempt, &root.name, &request)
                         .await?
                 }
-                Err(e) => Err(e.clone()),
+                Err(e) => Some(Err(e.clone())),
             };
-            let (state, output) = match output {
-                Ok(output) => (ApplyState::Applied, output),
-                Err(output) => (ApplyState::Failed, output),
+            let (state, output) = match applied {
+                Some(Ok(output)) => (ApplyState::Applied, output),
+                Some(Err(output)) => (ApplyState::Failed, output),
+                None => return Ok(false),
             };
-            if !self.me.leads::<Outcomes>(&*self.store, set)? {
+            if !self.me.leads::<Outcomes>(&*self.store, set).await? {
                 return Ok(false);
             }
-            let name = format!("{}apply-{set}", logs::ROOTS);
-            let mut link = logs::keep(&*self.store, &name, i as u64 + 1, &output)?;
-            logs::under(&self.settings.public_url, &mut link);
+            let link = self.keep_output(set, i as u64 + 1, &output).await;
             let shown = (logs::excerpt(&output), link);
-            if !self.mark(set, &root.name, state, Some(&shown))? {
+            if !self.mark(set, &root.name, state, Some(&shown)).await? {
                 return Ok(false);
             }
         }
-        self.end(set)
+        self.end(set).await
+    }
+
+    /// The link to `output`, kept as the `number`th of the apply of `set`;
+    /// empty when it cannot be kept: that costs no root its outcome.
+    async fn keep_output(&self, set: &str, number: u64, output: &str) -> String {
+        let name = format!("{}apply-{set}", logs::ROOTS);
+        match logs::keep_again(&*self.store, &name, number, output).await {
+            Ok(mut link) => {
+                logs::under(&self.settings.public_url, &mut link);
+                link
+            }
+            Err(e) => {
+                eprintln!("the apply of the plan set {set}: {e}");
+                String::new()
+            }
+        }
     }
 
     /// One root's apply from the bytes saved for it: its output, `Err`
-    /// when it failed.
+    /// when it failed; `None`, nothing applied, when the lease was lost
+    /// before the tool was to apply them.
     async fn apply_root(
         &self,
         set: &str,
         attempt: u64,
         root: &str,
         request: &PlanRequest,
-    ) -> Result<Result<String, String>, StoreError> {
+    ) -> Result<Option<Result<String, String>>, StoreError> {
         // exactly the files of the attempt that saved the set
-        let plan = self.store.get(&plan_key(set, attempt, root))?;
-        let Some(plan) = plan else {
-            return Ok(Err(format!(
+        let (plan, lock) = (plan_key(set, attempt, root), lock_key(set, attempt, root));
+        let plan = || ready(self.store.get(&plan));
+        let Some(plan) = again::stored("reading a saved plan", plan).await? else {
+            return Ok(Some(Err(format!(
                 "no plan of {root} is saved in the plan set {set}\n"
-            )));
+            ))));
         };
-        let lock = self.store.get(&lock_key(set, attempt, root))?;
+        let lock = || ready(self.store.get(&lock));
+        let lock = again::stored("reading a saved lock file", lock).await?;
         let written = write(&request.out, &plan.value)
             .and_then(|()| lock.map_or(Ok(()), |lock| write(&request.lock, &lock.value)));
         if let Err(e) = written {
-            return Ok(Err(format!("writing the saved plan of {root}: {e}\n")));
+            return Ok(Some(Err(format!(
+                "writing the saved plan of {root}: {e}\n"
+            ))));
         }
-        Ok(match self.iac.apply_plan(request).await {
-            Ok(logged) => Ok(logged.output),
-            Err(e) => Err(e
-                .downcast_ref::<ToolFailed>()
-                .map_or_else(|| format!("{e:#}\n"), |f| format!("{}{f}\n", f.output))),
+        let lease = ApplyLease { run: self, set };
+        Ok(match self.iac.apply_plan(request, &lease).await {
+            Ok(applied) => applied.map(|logged| Ok(logged.output)),
+            Err(e) => Some(Err(tool_error(&e)?)),
         })
     }
 
@@ -195,7 +228,7 @@ impl RootRun {
     /// Writes `root`'s `state` (and its output's excerpt and link) on the
     /// run's record while this execution holds it: `false` when it does
     /// not (a pass ended the run).
-    fn mark(
+    async fn mark(
         &self,
         set: &str,
         root: &str,
@@ -210,16 +243,32 @@ impl RootRun {
                 }
             }
         })
+        .await
     }
 
     /// Ends the run on its record, its lease released.
-    fn end(&self, set: &str) -> Result<bool, StoreError> {
-        self.update(set, |apply| apply.ended = true)
+    async fn end(&self, set: &str) -> Result<bool, StoreError> {
+        self.update(set, |apply| apply.ended = true).await
     }
 
     /// Writes `change` on the run's record while this execution holds it.
-    fn update(&self, set: &str, change: impl Fn(&mut Outcomes)) -> Result<bool, StoreError> {
-        self.me.update(&*self.store, set, change)
+    async fn update(&self, set: &str, change: impl Fn(&mut Outcomes)) -> Result<bool, StoreError> {
+        self.me.update(&*self.store, set, change).await
+    }
+}
+
+/// The lease of the apply run of `set`, asked for right before a saved plan
+/// is applied.
+struct ApplyLease<'a> {
+    run: &'a RootRun,
+    set: &'a str,
+}
+
+#[async_trait]
+impl StillLeads for ApplyLease<'_> {
+    async fn leads(&self) -> anyhow::Result<bool> {
+        let (me, store) = (&self.run.me, &*self.run.store);
+        Ok(me.leads::<Outcomes>(store, self.set).await?)
     }
 }
 

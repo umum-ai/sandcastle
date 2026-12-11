@@ -53,9 +53,12 @@ impl Ops {
         if run.starts < STARTS {
             return Ok(Recovery::Restart(generation, Box::new(run)));
         }
+        let last = (run.fault.as_ref())
+            .map(|fault| format!("; the last one ended on a fault of the Store: {fault}"));
         run.failed = Some(format!(
-            "its root run died before it saved the plan set {} on each of its {STARTS} starts",
-            run.id
+            "its root run died before it saved the plan set {} on each of its {STARTS} starts{}",
+            run.id,
+            last.unwrap_or_default()
         ));
         if !run_put(&*self.store, &run, generation)? {
             return Ok(Recovery::Nothing);

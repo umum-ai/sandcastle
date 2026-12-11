@@ -110,8 +110,14 @@ pub trait IacRunner: Send + Sync {
     /// its own, in the root's directory of a fresh copy of the checkout,
     /// with the backend its own code declares, nothing overriding it;
     /// returns the run's output (a failure a [`crate::process::ToolFailed`]
-    /// carrying it).
-    async fn apply_plan(&self, _request: &PlanRequest) -> Result<Logged<()>> {
+    /// carrying it). `lease` is asked right before that `apply`, after all
+    /// that comes before it; it is not launched, and the answer none, once
+    /// the run does not lead.
+    async fn apply_plan(
+        &self,
+        _request: &PlanRequest,
+        _lease: &dyn StillLeads,
+    ) -> Result<Option<Logged<()>>> {
         anyhow::bail!("this runner applies no root")
     }
     /// Plans a long-lived root to see whether it drifted: as
@@ -124,6 +130,12 @@ pub trait IacRunner: Send + Sync {
     }
 }
 
+/// Whether the run that is about to change a root still holds its lease.
+#[async_trait]
+pub trait StillLeads: Send + Sync {
+    async fn leads(&self) -> Result<bool>;
+}
+
 /// The release of the backend lock a dead start of Sandcastle left on the
 /// state of a long-lived root, by the next run that is to use the root.
 #[async_trait]
@@ -133,7 +145,11 @@ pub trait LeftLocks: Send + Sync {
     /// start's is released; with `wait`, one of a start not yet shown dead
     /// is waited for, for a bounded time. Whether no lock is there now:
     /// `false` too when the place is not known.
-    async fn free(&self, request: &PlanRequest, data: &Path, wait: bool) -> bool;
+    ///
+    /// # Errors
+    ///
+    /// When the instance's Store fails, which tells whose a lock is.
+    async fn free(&self, request: &PlanRequest, data: &Path, wait: bool) -> Result<bool>;
 }
 
 /// The plan of one long-lived root on a checkout of its merge commit.

@@ -132,14 +132,19 @@ impl Stand {
             return returned;
         }
         let token = ran.env[TOKEN_VAR].clone();
-        let root = sandcastle::gcp::root_run(settings, &world, me, &run, token).map_err(text)?;
         let (kind, returned) = match ran.args[0].as_str() {
-            "root-run" => (Run::Plan, root.run(&run).await.map(|set| set.is_some())),
-            "root-apply" => (Run::Apply, root.apply(&run).await),
+            "root-run" => {
+                let set = sandcastle::gcp::root_plan(settings, &world, me, &run, token).await;
+                (Run::Plan, set.map(|set| set.is_some()))
+            }
+            "root-apply" => {
+                let ended = sandcastle::gcp::root_apply(settings, &world, me, &run, token).await;
+                (Run::Apply, ended)
+            }
             verb => panic!("the roots job runs no {verb}"),
         };
         self.after(&world, kind, (&run, ran)).await;
-        returned.map_err(failed)
+        returned.map_err(text)
     }
 
     /// What the command does once its run is over, as `main` does.

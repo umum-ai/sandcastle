@@ -13,14 +13,28 @@
 //! ([`super::starts`]), also once it lost the lease, for as long as its
 //! process works: its tool may hold the lock of a root's state.
 //!
+//! What the Store did not do, or did not say, ends a plan run as a crash,
+//! its successor left to a pass; an apply run and a drift run, which nothing
+//! starts again, ask again ([`crate::again::stored`]), and each write finds
+//! the one it made when only its answer was lost.
+//!
 //! A start whose launcher got an error has no known end: the launcher notes
 //! when ([`Start::unanswered`]) and a pass settles it by its launch key.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    future::ready,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
+use tokio::task::JoinSet;
 
 use crate::{
+    again,
     clock::Clock,
     ops::{LEASE_LIVENESS, LEASE_RENEW, OpError, Ops},
     providers::{Executor, Launch},
@@ -47,6 +61,7 @@ pub struct LaunchMark {
 }
 
 /// An execution of the roots, as the holder of its run's lease.
+#[derive(Clone)]
 pub struct Holder {
     /// Its id, as the `Executor` that launched it returned it.
     pub execution: String,
@@ -60,7 +75,7 @@ pub struct Holder {
 }
 
 /// The record a run's execution holds its lease in.
-pub(super) trait Leased: Sized {
+pub(super) trait Leased: Clone + PartialEq + Send + 'static {
     /// The record of the run `id` and its generation.
     fn read(store: &dyn Store, id: &str) -> Result<Option<(u64, Self)>, StoreError>;
     /// Writes it if the record is still at `generation`.
@@ -70,16 +85,19 @@ pub(super) trait Leased: Sized {
     fn lease(&mut self) -> (&str, &mut Option<String>, &mut Option<u64>);
     /// Whether its run has no end yet.
     fn open(&self) -> bool;
+    /// Notes the fault of the Store its start ended on, where a later start
+    /// or its end may tell it.
+    fn crashed(&mut self, _fault: &StoreError) {}
 }
 
 impl Holder {
     /// The renewal of a lease now; none where none is renewed.
-    pub(super) fn renewal(&self) -> Option<u64> {
+    fn renewal(&self) -> Option<u64> {
         self.renews.then(|| self.clock.now().as_secs())
     }
 
     /// Whether the `Executor` says that this execution lives.
-    pub(super) async fn lives(&self) -> Result<bool, StoreError> {
+    async fn lives(&self) -> Result<bool, StoreError> {
         let lives = self.executor.alive(&self.execution).await;
         lives.map_err(|e| {
             let me = &self.execution;
@@ -94,23 +112,60 @@ impl Holder {
         store: &dyn Store,
         id: &str,
     ) -> Result<Option<R>, StoreError> {
-        loop {
-            let Some((generation, mut record)) = R::read(store, id)? else {
-                return Ok(None);
-            };
-            let open = record.open();
-            let (key, execution, _) = record.lease();
-            if !open || key != self.launch || execution.is_some() || !self.lives().await? {
-                return Ok(None);
-            }
-            let (_, execution, renewed) = record.lease();
-            (*execution, *renewed) = (Some(self.execution.clone()), self.renewal());
-            // again when another write came first: its launcher's, recording
-            // this start
-            if record.put(store, id, generation)? {
-                return Ok(Some(record));
-            }
+        let taken = self.take_in(store, id, || R::read(store, id)).await;
+        if let Err(e) = &taken {
+            self.crashed::<R>(store, id, e);
         }
+        taken
+    }
+
+    /// [`Holder::take`] in the record `find` gives with its generation, one
+    /// not written yet included.
+    ///
+    /// Each attempt asks anew whether this execution lives: an answer from
+    /// before a pause is worth nothing. A lease already held by this very
+    /// execution is its own only once an attempt of it met a fault: its
+    /// launch key alone proves nothing, another container has it too.
+    pub(super) async fn take_in<R: Leased>(
+        &self,
+        store: &dyn Store,
+        id: &str,
+        find: impl Fn() -> Result<Option<(u64, R)>, StoreError>,
+    ) -> Result<Option<R>, StoreError> {
+        let wrote = AtomicBool::new(false);
+        let (find, wrote) = (&find, &wrote);
+        let what = format!("taking the lease of the run {id}");
+        let taken = again::stored(&what, || async move {
+            loop {
+                let Some((generation, mut record)) = find()? else {
+                    return Ok(Ok(None));
+                };
+                let open = record.open();
+                let (key, execution, _) = record.lease();
+                if !open || key != self.launch {
+                    return Ok(Ok(None));
+                }
+                if let Some(holder) = execution {
+                    let mine = *holder == self.execution && wrote.load(Ordering::Relaxed);
+                    return Ok(Ok(mine.then_some(record)));
+                }
+                // a question to the `Executor`, repeated by its own rule
+                match self.lives().await {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(Ok(None)),
+                    Err(e) => return Ok(Err(e)),
+                }
+                let (_, execution, renewed) = record.lease();
+                (*execution, *renewed) = (Some(self.execution.clone()), self.renewal());
+                wrote.store(true, Ordering::Relaxed);
+                // again when another write came first: its launcher's,
+                // recording this start
+                if record.put(store, id, generation)? {
+                    return Ok(Ok(Some(record)));
+                }
+            }
+        });
+        taken.await?
     }
 
     fn holds(&self, record: &mut impl Leased) -> bool {
@@ -120,69 +175,155 @@ impl Holder {
     }
 
     /// Whether this execution still holds the lease of the run `id`.
-    pub(super) fn leads<R: Leased>(&self, store: &dyn Store, id: &str) -> Result<bool, StoreError> {
-        Ok(R::read(store, id)?.is_some_and(|(_, mut record)| self.holds(&mut record)))
+    pub(super) async fn leads<R: Leased>(
+        &self,
+        store: &dyn Store,
+        id: &str,
+    ) -> Result<bool, StoreError> {
+        let what = format!("reading who holds the lease of the run {id}");
+        let record = again::stored(&what, || ready(R::read(store, id))).await?;
+        Ok(record.is_some_and(|(_, mut record)| self.holds(&mut record)))
     }
 
     /// Writes `change` on the record of the run `id` while this execution
-    /// holds its lease, read again when another write came first: `false`
-    /// when it holds it no more.
-    pub(super) fn update<R: Leased>(
+    /// holds its lease: `false` when it holds it no more.
+    pub(super) async fn update<R: Leased>(
         &self,
         store: &dyn Store,
         id: &str,
         change: impl Fn(&mut R),
     ) -> Result<bool, StoreError> {
+        let lost = Mutex::new(None);
+        let what = format!("writing the record of the run {id}");
+        again::stored(&what, || {
+            let mut lost = lost.lock().unwrap_or_else(PoisonError::into_inner);
+            ready(self.write(store, id, &change, &mut lost))
+        })
+        .await
+    }
+
+    /// One attempt of [`Holder::update`], the record read again when another
+    /// write came first. `lost` is what an earlier attempt wrote whose
+    /// answer was a fault: found on the record, that write was made.
+    fn write<R: Leased>(
+        &self,
+        store: &dyn Store,
+        id: &str,
+        change: &impl Fn(&mut R),
+        lost: &mut Option<R>,
+    ) -> Result<bool, StoreError> {
         loop {
             let Some((generation, mut record)) = R::read(store, id)? else {
                 return Ok(false);
             };
+            if let Some(mut wrote) = lost.take() {
+                // renewed meanwhile, at most
+                *wrote.lease().2 = *record.lease().2;
+                if wrote == record {
+                    return Ok(true);
+                }
+            }
             if !self.holds(&mut record) {
                 return Ok(false);
             }
             change(&mut record);
-            if record.put(store, id, generation)? {
-                return Ok(true);
+            match record.put(store, id, generation) {
+                Ok(true) => return Ok(true),
+                Ok(false) => {}
+                Err(e) => {
+                    *lost = Some(record);
+                    return Err(e);
+                }
             }
         }
     }
 
-    /// Runs `work`, the lease of the run `id` renewed meanwhile. A lease
-    /// lost stops nothing here: a tool cut short would leave its state's
-    /// lock behind, and the work's next write finds the loss. Work that
-    /// fails ends the renewals, so its death counts at the next pass.
+    /// Runs `work`, the lease of the run `id` and the record of this start
+    /// renewed meanwhile, in a task of their own, so that a call to the
+    /// Store that blocks the work, or is asked again, holds no renewal up. A
+    /// lease lost stops nothing here: a tool cut short would leave its
+    /// state's lock behind, and the work's next write finds the loss. Work
+    /// that fails ends the renewals, so its death counts at the next pass.
     pub(super) async fn renewing<R: Leased, T>(
         &self,
-        store: &dyn Store,
+        store: &Arc<dyn Store>,
         id: &str,
         work: impl Future<Output = Result<T, StoreError>>,
     ) -> Result<T, StoreError> {
-        if !self.renews {
-            return work.await;
+        let mut renewals = JoinSet::new();
+        if self.renews {
+            let (me, store, id) = (self.clone(), store.clone(), id.to_owned());
+            renewals.spawn(async move {
+                loop {
+                    me.clock.sleep(LEASE_RENEW).await;
+                    me.renew::<R>(&*store, &id);
+                }
+            });
         }
-        let own = |renewed: Option<u64>| {
-            let execution = self.execution.clone();
-            starts::put(store, &self.launch, &Started { execution, renewed })
+        let working = async {
+            if self.renews {
+                // before the first tool: by it another run judges its lock
+                let own = || ready(self.started(&**store, self.renewal()));
+                again::stored("writing the record of this start", own).await?;
+            }
+            work.await
         };
-        own(self.renewal())?;
-        let renew = |at: Option<u64>| {
-            let renewed = self.update(store, id, |r: &mut R| *r.lease().2 = at);
-            for e in [renewed.err(), own(at).err()].into_iter().flatten() {
+        let done = working.await;
+        if let Err(e) = &done {
+            renewals.shutdown().await;
+            self.crashed::<R>(&**store, id, e);
+            if self.renews
+                && let Err(e) = self.started(&**store, None)
+            {
+                eprintln!("the run {id} of roots: ending the record of its start: {e}");
+            }
+        }
+        done
+    }
+
+    /// Writes the record this start keeps of itself.
+    fn started(&self, store: &dyn Store, renewed: Option<u64>) -> Result<(), StoreError> {
+        let execution = self.execution.clone();
+        starts::put(store, &self.launch, &Started { execution, renewed })
+    }
+
+    /// One renewal of both records; one that fails is tried again at the
+    /// next.
+    fn renew<R: Leased>(&self, store: &dyn Store, id: &str) {
+        let at = self.renewal();
+        let lease = self.write(store, id, &|r: &mut R| *r.lease().2 = at, &mut None);
+        for e in [lease.err(), self.started(store, at).err()] {
+            if let Some(e) = e {
                 eprintln!("the run {id} of roots: renewing its lease: {e}");
             }
-        };
-        tokio::pin!(work);
-        loop {
-            tokio::select! {
-                biased;
-                done = &mut work => {
-                    if done.is_err() {
-                        renew(None);
-                    }
-                    return done;
+        }
+    }
+
+    /// What this start leaves on the record of the run `id` as it ends on
+    /// the fault `e`: no renewal any more, and the fault, where the record
+    /// keeps one. Best effort: the next pass finds the execution dead.
+    fn crashed<R: Leased>(&self, store: &dyn Store, id: &str, e: &StoreError) {
+        let left = || -> Result<(), StoreError> {
+            loop {
+                let Some((generation, record)) = R::read(store, id)? else {
+                    return Ok(());
+                };
+                let mut left = record.clone();
+                let (open, (key, execution, renewed)) = (record.open(), left.lease());
+                // a lease not taken yet is still this start's
+                let mine = execution.as_ref().is_none_or(|e| *e == self.execution);
+                if !open || key != self.launch || !mine {
+                    return Ok(());
                 }
-                () = self.clock.sleep(LEASE_RENEW) => renew(self.renewal()),
+                *renewed = None;
+                left.crashed(e);
+                if left == record || left.put(store, id, generation)? {
+                    return Ok(());
+                }
             }
+        };
+        if let Err(e) = left() {
+            eprintln!("the run {id} of roots: recording its end: {e}");
         }
     }
 }
