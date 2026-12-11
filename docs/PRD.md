@@ -97,6 +97,7 @@ there is no behaviour available in one and missing in another, except approvals
 | approve-config | config id | (approvers only) |
 | unlock | name, lock id | the seq that goes on and the lock released (approvers only) |
 | apply-root | plan-set id | (approvers only, §14) |
+| unlock-root | the root's repository and name, optional request id | the root released (approvers only, §14) |
 
 `ref` is `#<PR>`, a branch or a commit SHA. Not provided on purpose: cancel
 (destroy or a new create), recreate (destroy + create), database reset.
@@ -156,8 +157,10 @@ a staging created without one, which stays unbound.
 ### 6.2 REST API
 
 `/v1/stagings`, `/v1/stagings/{name}`, `/v1/stagings/{name}/wait`,
-`/v1/stagings/{name}/logs`, `/v1/approvals/{id}`, `/v1/config/{id}`, JSON over
-HTTPS, plus `/v1/health` and the OAuth endpoints (§11.2). Requests carry
+`/v1/stagings/{name}/logs`, `/v1/stagings/{name}/unlock/{lock}`,
+`/v1/approvals/{id}`, `/v1/config`, `/v1/config/{id}` and the calls of the
+long-lived roots (§14), JSON over HTTPS, plus `/v1/health` and the OAuth
+endpoints (§11.2); every call: [rest](rest.md#calls). Requests carry
 `Authorization: Bearer <sandcastle token>` and an optional `Idempotency-Key`.
 
 ### 6.3 MCP server
@@ -185,7 +188,8 @@ SDK's compatibility for 2025-11-25 clients), streamable HTTP at `/mcp`, built on
 
 ### 6.4 CLI
 
-`sandcastle create|destroy|status|wait|logs|list|approve|approve-config|unlock`
+`sandcastle create|destroy|status|wait|logs|list|config|approve|approve-config|unlock`
+and, for the long-lived roots (§14), `roots|apply|unlock-root|drift-plan`,
 against an instance URL; `sandcastle login` obtains a token (browser flow, or
 exchange of `gh auth token` with `--github-token`) and stores it per instance;
 `SANDCASTLE_TOKEN` overrides. Plus `sandcastle validate --config <file>
@@ -198,7 +202,8 @@ and `sandcastle serve|converge|reconcile` for the service itself.
 
 Comments of their own on an issue or PR, starting with `sandcastle`:
 `sandcastle create [name] [svc=ref …]`, `destroy`, `status`, `list`, `approve
-<id>`, `approve-config <id>`, `unlock <name> <lock-id>`, `apply <plan-set-id>`.
+<id>`, `approve-config <id>`, `unlock <name> <lock-id>`, `apply <plan-set-id>`,
+`unlock-root <owner/repo> <root>`.
 The issue or PR is the basis. Each command gets one reply comment, edited in
 place, ending with the result block; a `create` or `destroy` is admitted under
 the comment's id as its request id, and its reply is edited as its seq moves on
@@ -208,7 +213,7 @@ never edited again after (docs/github.md). A create, update or destroy given
 over MCP, REST or the CLI with a basis also writes one comment on the basis,
 showing its seq and edited the same way until it shows the seq's end; a
 command without a basis, or refused, writes none.
-Built so far (milestones 32, 33, 35): `create`, `destroy`, `status` and `list`
+Built (milestones 32, 33, 35): `create`, `destroy`, `status` and `list`
 on issues and pull requests, the issue or PR the basis, a staging bound to it
 until destroyed (`bound_elsewhere` from any other issue or PR); a fork's PR
 answers every command `fork_pr`; a basis composes each service not
@@ -240,7 +245,8 @@ newest command winning by the journal's watermark, a stale create or
 destroy answered `superseded` with no seq allocated (milestone 45,
 docs/github.md); replies published by `serve` and `sandcastle reconcile`
 alike, one publisher at a time by a claim in the reply's record (milestone
-45, docs/app.md). Planned: `apply` by comment (docs/roadmap.md).
+45, docs/app.md); `apply` and `unlock-root` by comment, from an approver, on
+a pull request (§14; milestones 54 and 56, docs/github.md).
 
 ### 6.6 Result block
 
@@ -336,9 +342,9 @@ Scheduler tick ───┘     │ authorize · resolve · record · start · r
 - `events/<name>/<seq>` — bounded structured event log of a run (steps,
   failures with excerpts, links); `logs` reads it.
 - `logs/<name>/<seq>/<id>` — the full output of one tool run (build, IaC run,
-  migration job, probe attempts) where the adapter has no log service of its
-  own (the local adapter), and a migration's output on `gcp` too, read from
-  Cloud Logging, its last line the execution's `logUri`: whole up to 16 MiB, past that its first and last
+  migration job, probe attempts), on `gcp` all but a build's, whose link is
+  Cloud Build's own; a migration's there is read from Cloud Logging, its last
+  line the execution's `logUri`: whole up to 16 MiB, past that its first and last
   8 MiB with a mark where the middle was cut. Never the output of a command
   that prints sensitive values (`tofu output -json`). `converge` records the
   link as a path; `serve` serves it read-only as `text/plain; charset=utf-8`
@@ -691,10 +697,11 @@ Identity is a GitHub account everywhere.
     refresh tokens for the interactive flow; the account is re-checked against
     `allow` / approvers on every request.
 
-On the local adapter, a link to a tool's full output is a capability URL:
-served without a bearer, it carries an unguessable random id and shows that
-one output and nothing else. How links are protected beyond that is decided
-with authentication (roadmap milestone 7).
+On both adapters, a link to a tool's full output that the instance serves is a
+capability URL: served without a bearer, it carries an unguessable random id
+and shows that one output and nothing else. An instance may also have a link
+password, optional and unset by default: with one, such a link opens only with
+HTTP Basic carrying it ([auth](auth.md#the-link-password)).
 
 ### 11.3 Identities (GCP adapter)
 
@@ -745,8 +752,8 @@ repository's `repo` and the config file's `path` in it), `iac_releases`
 `https://github.com/opentofu/opentofu/releases/download`) and
 `terraform_releases` (Terraform's, by default
 `https://releases.hashicorp.com/terraform`); the config holds
-`version`, `iac`, `allow`, `limits`, `repos`, `env`, `stack`, `services` and
-`roots`.
+`version`, `iac`, `allow`, `limits`, `repos`, `env`, `env_secrets`,
+`build_secrets`, `read_state`, `stack`, `services` and `roots`.
 On the `gcp` adapter `cloud` holds `adapter: gcp` and `gcp`: the project,
 the region and the names of what `bootstrap/gcp` created (the Store's and
 the state's buckets, the Artifact Registry repositories, the converge job,
@@ -847,7 +854,7 @@ content is not fetched), and the stack contract (§9.1).
   |---|---|
   | async, HTTP server | `tokio`, `axum` 0.8 |
   | MCP | `rmcp` 3.x (`server`, `transport-streamable-http-server`) |
-  | GitHub | `octocrab` 0.55 (`jwt`) for App auth and REST; webhook HMAC with `hmac` + `sha2` + constant-time compare |
+  | GitHub | its REST API through `reqwest`, the App's JWT with `jsonwebtoken`; webhook HMAC with `hmac` + `sha2` + constant-time compare |
   | Google Cloud | the APIs' REST (JSON) endpoints through `reqwest`, with a token from the metadata server or `GOOGLE_OAUTH_ACCESS_TOKEN` (46: the SDK crates' build cost and their unverified endpoint override against the gate's budget and in-process doubles); Secret Manager's secrets mounted by Cloud Run |
   | OCI artifacts | `oci-client` |
   | OAuth / JWT | `jsonwebtoken` |
@@ -864,8 +871,9 @@ content is not fetched), and the stack contract (§9.1).
     `aarch64-unknown-linux-musl` (native runners, no emulation);
   - image: `linux/amd64` + `linux/arm64`, binary + default `tofu`, published to
     `ghcr.io/umum-ai/sandcastle:<version>` and `:<sha>`;
-  - a stand's image (decision 20): `linux/amd64` alone, built on a push that
-    changes its inputs, published to
+  - a stand's image (decisions 20 and 23): `linux/amd64` alone, built only when
+    a stand asks for it and ghcr holds no image of its inputs yet, never on a
+    push of a work branch, published to
     `ghcr.io/umum-ai/sandcastle:src-<hash of its inputs>` alone, which the
     Google Cloud stand pulls: it holds the stand's repositories, and `:<sha>`
     is the release image's; the release image keeps its matrix;
