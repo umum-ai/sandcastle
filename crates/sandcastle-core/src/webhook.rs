@@ -3,7 +3,7 @@
 //! The header `X-Hub-Signature-256` of a delivery is `sha256=` and the
 //! lowercase hex HMAC-SHA256 of the exact bytes of its body under the
 //! webhook's secret. The fake GitHub signs with [`signature`]; `serve` takes a delivery only
-//! when [`verifies`] holds (PRD §11.2).
+//! when [`verifies`] holds.
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;

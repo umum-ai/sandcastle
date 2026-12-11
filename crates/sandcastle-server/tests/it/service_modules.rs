@@ -1,8 +1,6 @@
-//! Service modules (PRD §11.1, §9.4; milestone 22): a service's `module`
-//! is a trust component of its own (role `service`), read at the commit the
-//! staging resolved for the service, called by the stack as `../svc/<name>`
-//! and bundled beside it, linked there; destroy, expiry and replay run from
-//! the stored bundle alone.
+//! A service's `module` is a separate trust component with role `service`
+//! at the service's pinned commit. The stack calls it as `../svc/<name>`.
+//! The bundle preserves that layout for offline destroy, expiry and replay.
 
 use crate::common;
 

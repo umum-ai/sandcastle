@@ -1,10 +1,7 @@
-//! A basis given over MCP and REST (PRD §6.1, §6.5, §6.6) on the real router
-//! and core: the in-memory Store, the clock the test moves, the GitHub
-//! double (its issues and pull requests) and the double of the bot's
-//! comments. A command with a basis is the one a comment on it gives (the
-//! name from it, the binding, a PR's branches, `fork_pr`), and writes one
-//! comment of its own on the basis, edited by `serve`'s pass until it shows
-//! its seq's end; a command without a basis, or refused, writes none.
+//! MCP and REST commands with a basis follow the same rules as comments
+//! for names, binding, PR branches and fork refusals. Each admitted command
+//! posts one comment and updates it until its seq ends. A refused command
+//! or a command without a basis posts nothing.
 
 use crate::common;
 

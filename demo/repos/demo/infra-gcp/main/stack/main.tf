@@ -1,4 +1,4 @@
-# Google Cloud's example stack (PRD §9.1): the hello service on Cloud Run by
+# Google Cloud's example stack runs hello on Cloud Run through
 # its local module ../modules/run, its image by digest (images.hello is the
 # complete Artifact Registry reference, <images_repository>/…@sha256:…),
 # named and labelled by the instance and the staging, public with the invoker
@@ -30,7 +30,7 @@ variable "images" {
   type = map(string)
 }
 
-# The stack contract's (PRD §9.1): each asset service's directory, site's.
+# Sandcastle unpacks each asset service into a directory. This stack reads assets.site.
 variable "assets" {
   type    = map(string)
   default = {}

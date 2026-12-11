@@ -1,7 +1,6 @@
-//! Plan sets made void (PRD §14, docs/roots.md): a push to the PR, or its
-//! base branch moved, voids its approval and every set of it; an apply of
-//! such a set is refused, and one admitted before the PR moved is started
-//! by no pass, which reads the PR's live head and base first.
+//! Moving a PR's head or base voids its approval and plan sets. New applies
+//! are refused. A pass checks the live head and base before launch so even
+//! an apply admitted before the move cannot start on a stale revision.
 
 use crate::common::{
     root_plans::FakePlans,

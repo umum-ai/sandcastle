@@ -1,5 +1,5 @@
 //! A root run: the execution that plans the roots of one plan set of an
-//! approval on its merge commit (PRD §14).
+//! approval on its merge commit.
 //!
 //! It takes its lease in its record ([`super::run`]) only when the record
 //! names its launch key, no execution holds it yet and it lives itself

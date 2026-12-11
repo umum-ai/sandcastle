@@ -5,6 +5,10 @@
 //! renewed before they expire, each asking only for the permissions of its
 //! use ([`Grant`]); and the tokens scoped to some repositories for an
 //! execution that may not act as the App, minted anew each time.
+//!
+//! Use the REST token endpoint directly so each request can restrict both
+//! `repositories` and `permissions`. Repository selection alone would still
+//! expose the App's wider grants within the selected repositories.
 
 use std::{
     collections::{BTreeMap, HashMap},

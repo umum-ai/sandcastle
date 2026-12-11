@@ -1,7 +1,6 @@
-//! `bootstrap/gcp`, read from its `.tf` files as blocks and attributes (no
-//! tofu): the settings it writes are `GcpCloud`'s, the converge identity
-//! never reads the App key nor writes the trust area, and the service and
-//! the job run the image by digest as PRD §11.3 and the stand need.
+//! Read the `bootstrap/gcp` HCL without running `OpenTofu`. Check that the
+//! settings match `GcpCloud`, the deployer cannot read the App key or write
+//! the trust area, and the service and job pin the instance image by digest.
 
 use hcl::{Block, Body, Expression};
 use sandcastle_core::config::Settings;

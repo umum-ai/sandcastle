@@ -1,4 +1,4 @@
-//! Criterion 6: a create or update reads the current config's sources and
+//! A create or update reads the current config's sources and
 //! records them in its new bundle; replay, destroy and expiry read their
 //! bundle's sources again, with their values now.
 

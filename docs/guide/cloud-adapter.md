@@ -3,9 +3,9 @@
 Sandcastle runs on Google Cloud and on one machine's Docker. This page is for
 a Rust developer who brings it to another cloud. An adapter is three things: a
 crate that implements the provider traits, the wiring of it in the binary, and
-a bootstrap module that installs an instance. What each trait has to mean is
-[PRD §8](../PRD.md#8-cloud-adapter); how the parts fit together is
-[architecture](../architecture.md#which-depends-on-which).
+a bootstrap module that installs an instance. See [the traits](#the-traits) for the
+contracts and [architecture](../architecture.md#which-depends-on-which) for
+the dependencies.
 
 The core, `crates/sandcastle-core`, knows no cloud. It depends on traits and on
 a clock, and an adapter crate depends on the core alone.
@@ -87,9 +87,8 @@ your state backend beside `gcs.rs`, on the same `Tofu`.
    `crates/sandcastle-core/src/kinds.rs` ([upgrades](../upgrades.md)).
 4. Write the bootstrap module, `bootstrap/<cloud>`: the identities, buckets,
    registry, secrets, `serve`, the jobs and the schedule of a pass every five
-   minutes. Keep the split of identities of
-   [PRD §11.3](../PRD.md#113-identities-gcp-adapter): the one that runs approved
-   stacks can write neither trust nor the config. `bootstrap/gcp` and
+   minutes. Separate [identities](security.md#the-identities) so the
+   account running approved stacks cannot write trust or configuration. `bootstrap/gcp` and
    [its document](../gcp.md#the-bootstrap-module) show each grant and why.
 
 ## The contract suites
@@ -128,7 +127,8 @@ An adapter is held by four, from the cheapest to the dearest.
    only as right as your reading of the documentation. Each assumption becomes a
    point with a verdict in an example of the crate
    (`crates/sandcastle-gcp/examples/contract`), run by hand against a real
-   project, never by the gate. It costs money and removes what it made.
+   project, never by the gate. These checks cost money. Write or run them
+   only on the owner's explicit request.
 
    ```sh
    SANDCASTLE_GCP_TEST_PROJECT=<project> mise run contract

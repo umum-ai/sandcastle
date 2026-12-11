@@ -1,4 +1,4 @@
-//! The kinds of the Store's records (PRD §7.2), one list: the keys of each,
+//! The kinds of the Store's records, one list: the keys of each,
 //! which adapter writes it and the type the code reads it with.
 //!
 //! The recorded data of a version (`docs/upgrades.md`) holds a record of

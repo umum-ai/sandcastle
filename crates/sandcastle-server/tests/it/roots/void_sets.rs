@@ -1,9 +1,7 @@
-//! A newer plan set voids the older (PRD §14, docs/roots.md): once `app`'s
-//! set is published after `network`'s was applied, a fresh apply of
-//! `network`'s set is refused `void_plan_set` and changes nothing, while
-//! the command that applied it, retried, answers its own admission; the
-//! reply strikes the old id through and still shows what `network` applied
-//! on which merge commit.
+//! Publishing the dependent `app` set voids the applied `network` set. A new
+//! apply of the old id gets `void_plan_set` without changes. A retry replays
+//! its original admission. The reply strikes through the old id and preserves
+//! the applied root and merge commit.
 
 use std::sync::Arc;
 

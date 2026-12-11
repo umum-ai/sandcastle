@@ -7,16 +7,16 @@ the [map](../CLAUDE.md#the-documents) names for it.
 ## The parts
 
 One repository, one Cargo workspace, one binary `sandcastle` (`serve`,
-`converge`, `reconcile` and [the CLI](cli.md)). The crates are those of PRD
-§7.1; a crate is added when the code first needs it.
+`converge`, `reconcile` and [the CLI](cli.md)). Adapters plug into the same
+operations. Each cloud deployment has its own bootstrap module.
 
 | Part | Area it owns |
 |---|---|
 | `crates/sandcastle` | the binary: `serve`, `converge`, `reconcile` (each started from the instance settings, `--settings`, on the adapter of their `cloud.adapter`, `local` or [`gcp`](gcp.md) (`serve.rs` picks it; `gcp.rs`, `gcp/converge.rs`, `gcp/remove.rs` and `gcp/liveness.rs` put the gcp adapter together), and acting on GitHub as the App with its id and key from the secret area, but `converge` on `gcp`, which reads with the token it was given: [the App](app.md#the-apps-credentials)), `root-run`, `root-apply` and `drift-run` (a plan set's root run, its apply run and a drift plan, each with the tokens it was given alone: `local/root_run.rs` and `gcp/root_run.rs`, [root runs](root-runs.md#the-root-run), [gcp roots](gcp-roots.md#the-runs)), the fake GitHub of the stand and its App key (`app-key`), the client commands of [the CLI](cli.md) and its offline `validate`; it puts the adapters and the core together |
-| `crates/sandcastle-core` | the domain model and records, the core operations (PRD §6.1) and the converge run, [the config](#the-config) and its approval, [trust](trust.md), [builds](builds.md), [bundles](bundles.md), [removal](removal.md), [reclamation](reclaim.md), refresh tokens, the replies to commands by comment and their publishing ([github](github.md)), a pull request's long-lived roots: their selection, record, merge commit, root runs, plan sets, applies, the base's advance, their status and reply (`roots`, [roots](roots.md)), the Store and the other provider traits (PRD §8), the injected clock, the fault-injection points |
+| `crates/sandcastle-core` | the domain model and records, the [staging operations](rest.md#calls) and the converge run, [the config](#the-config) and its approval, [trust](trust.md), [builds](builds.md), [bundles](bundles.md), [removal](removal.md), [reclamation](reclaim.md), refresh tokens, the replies to commands by comment and their publishing ([github](github.md)), a pull request's long-lived roots: their selection, record, merge commit, root runs, plan sets, applies, the base's advance, their status and reply (`roots`, [roots](roots.md)), the Store and the other [provider traits](guide/cloud-adapter.md#the-traits), the injected clock, the fault-injection points |
 | `crates/sandcastle-server` | the ways in: `/v1/health`, [REST](rest.md) under `/v1`, the MCP server at `/mcp`, the token endpoint, the browser flow and the discovery documents of [authentication](auth.md), the links to full output, GitHub's webhook: the commands by comment ([github](github.md)) and the pull requests' deliveries ([roots](roots.md)) |
 | `crates/sandcastle-github` | the GitHub client: repository contents (default branch, ref to SHA, the tree at a SHA), the account a GitHub token names, the GitHub App's user authorization, a branch by name (`branches/{name}`), a pull request's head (its SHA, branch and fork), its revision (head, base branch, count of changed files) and the files it changes (every page), the GitHub App authenticating as itself (its JWT, each repository's installation, the installation tokens renewed before they expire and minted anew on a 401: `installations`), the bot's issue comments and collaborator permissions (`Bot`, with the installation's token), the commit statuses and the issue of the drift report (`drift`), the App's webhook delivery log and its redeliveries, and the fetcher of clients' metadata documents |
-| `crates/sandcastle-iac` | running the stack with the bundle's binary, `tofu` or `terraform` (PRD §9.2), on the local backend or, on Google Cloud, the `gcs` backend with native locking off (`gcs.rs`, [gcp](gcp.md#builds-state-and-remnants)), and the plugin cache of each run ([bundles](bundles.md#the-provider-plugin-cache)); the plan of a long-lived root in its own directory with its own backend, and the apply of a saved plan (`plan.rs`, [root runs](root-runs.md#the-root-run)) |
+| `crates/sandcastle-iac` | running the stack with the bundle's binary, [`tofu` or `terraform`](bundles.md#the-iac-binary), on the local backend or, on Google Cloud, the `gcs` backend with native locking off (`gcs.rs`, [gcp](gcp.md#builds-state-and-remnants)), and the plugin cache of each run ([bundles](bundles.md#the-provider-plugin-cache)); the plan of a long-lived root in its own directory with its own backend, and the apply of a saved plan (`plan.rs`, [root runs](root-runs.md#the-root-run)) |
 | `crates/sandcastle-local` | the local adapter: a filesystem Store, child processes as executions, `buildx` on the local Docker, HTTP probes, the stand's OCI registry and its gate, the secret area, the instance's env file (`env_file`, the local `Secrets`), the shared states a config reads (`read_state.rs`, the local `SharedStates`), the fake GitHub (and its stand mode on Cloud Run) |
 | `crates/sandcastle-gcp` | the [Google Cloud adapter](gcp.md), on the APIs' REST endpoints: the credentials, the Store on Cloud Storage, the processes' identities and records (`process`), the executions on Cloud Run jobs (`executor`), the builds on Cloud Build (`build`, its asset publishing step `publish.sh`), the images on Artifact Registry (`images`), the asset bundles there (`assets`), the state locks on the state bucket (`state`), the migrations on the stack's Cloud Run jobs, their output from Cloud Logging (`jobs`), the labelled Cloud Run services and jobs (`remnants`), the adopter's secrets on Secret Manager (`secrets`, [gcp secrets](gcp-secrets.md)), and the in-process doubles of the APIs (`double`, feature `double`, tests only) |
 | `bootstrap/gcp` | the OpenTofu module that makes an instance in a Google Cloud project: its identities, buckets, repositories, secrets, settings, `serve` and its Cloud Run jobs, and the image ([gcp](gcp.md#the-bootstrap-module)) |
@@ -26,7 +26,7 @@ One repository, one Cargo workspace, one binary `sandcastle` (`serve`,
 
 ## Which depends on which
 
-The core (`sandcastle-core`) depends only on the provider traits of PRD §8
+The core (`sandcastle-core`) depends only on provider traits
 and on an injected clock; an adapter (`sandcastle-local`, `sandcastle-gcp`)
 implements them. `sandcastle-server`, `sandcastle-github`, `sandcastle-iac`,
 `sandcastle-local` and `sandcastle-gcp` each depend on the core and on no other crate of the
@@ -40,9 +40,21 @@ rule that asks a read again (`again.rs`,
 
 A caller reaches `serve` over MCP or [REST](rest.md) ([the CLI](cli.md) calls
 REST), with an access token of [authentication](auth.md). The surface calls
-the core operation (PRD §6.1), which reads the current config at that moment
-(no staging operation runs while none is approved: `no_config`); a create or
-a destroy writes its receipt, is resolved and is admitted.
+the core operation, which reads the current config. Without an approved
+config, staging operations return `no_config`. For a create or destroy,
+`Ops::command` writes `receipts/<request-id>` before admission. A create pins
+refs once. The conditional write to `journal/<name>` allocates the seq
+and records the request id, so a crash before the receipt gets its answer
+cannot cause a second admission. The caller gets the handle or refusal
+after admission (HTTP 200 for a successful REST request). A comment
+delivery can return 202 before its reply reaches GitHub.
+
+The Store is the recovery boundary. Each write and delete compares the
+generation read, with generation zero reserved for creation. The journal
+keeps the current command, result, lease, pending apply and bundle references
+together. Reply ids live in [reply records](app.md#replies-and-how-they-are-published).
+The [record kinds](upgrades.md#the-kinds-of-records) describe what each
+adapter persists.
 
 `serve` admits commands and records them in the Store; one `converge`
 execution per staging does the work (build, apply, probe) and records the
@@ -68,11 +80,20 @@ Different stagings converge in parallel, at most `limits.stagings` live.
 
 An execution reads the current config when it starts and finishes on it,
 also across the seqs it moves on to; a config approved meanwhile applies to
-the executions started after. An execution of a create or update checks
-[trust](trust.md) before anything else, [builds](builds.md) what is missing, writes its [bundle](bundles.md) and
-applies it, then probes. Around each apply and each destroy step the execution
-holds the staging's state lock, a record the adapter keeps beside the state
-([bundles](bundles.md#the-state-lock), PRD §10): a lock of an unknown writer
+the executions started after. On a fresh create or update, `converge`
+computes component digests from the pins and checks [trust](trust.md)
+before it [builds](builds.md) anything. It prepares the assets, shared
+states and IaC binary, takes the [state lock](bundles.md#the-state-lock)
+and records the [bundle](bundles.md) as pending before running the apply.
+It releases the lock, runs each declared migration in order, then probes
+until healthy or the deadline. A newer command takes over between steps,
+never partway through an apply or migration. Migrations can run again after
+a crash and need their own lock and history table.
+
+Destroy uses the recorded bundles under the same lock, independently of
+current refs and approval. Success requires both an empty state and no
+labelled resources left in the adapter's inventory (Docker containers or
+Cloud Run services and jobs). A lock of an unknown writer
 ends the seq `needs_attention`, which an approver clears with `unlock` or a
 new update or destroy. Under that lock, before the apply runs (a replay
 included), the execution lists the containers labelled with the staging
@@ -80,13 +101,13 @@ included), the execution lists the containers labelled with the staging
 state does not hold: `sandcastle-iac` reads the ids of the managed
 `docker_container` resources from the state file, running no command, and
 writes for each container outside it a `sandcastle import` from the
-recorded bundle, standing alone (PRD §10, *Resources outside the state*;
-`local/import.rs`); on `gcp` the labelled Cloud Run services, each with a
+recorded bundle (`local/import.rs`). On `gcp` the check covers labelled
+Cloud Run services and jobs, each with a
 `sandcastle import` and a `gcloud` delete ([gcp](gcp-recovery.md#remnants)). A
 replay first removes those its dead start created (`Remnants` gives each
 one's creation time and whether the instance's identity made it: created
 since the lease's `first`, the seq's first start), each only while it is
-the one found (`Remnants::remove`), then applies (PRD §10). Any other one ends the seq
+the one found (`Remnants::remove`), then applies. Any other one ends the seq
 `needs_attention` (`outside_state`), nothing applied, the bundle
 referenced by the journal so that a destroy runs from it once a container
 is imported; an approver's new update checks again. `get`, `wait`, `list` and `logs` read the Store.
@@ -192,8 +213,15 @@ runs](root-runs.md#a-fault-of-the-store-in-a-run)).
 
 ## The skills of the MCP server
 
-The MCP server also serves the skills of the repository's `skills/`
-(`use-sandcastle`, `adopt-sandcastle`; PRD §6.3, §15) through `rmcp`'s
+The axum router mounts `rmcp`'s Streamable HTTP service at `/mcp` behind
+[the bearer check](auth.md#audience-allow-and-the-challenge). The SDK handles
+protocol 2026-07-28 and initialization for 2025-11-25 clients. The [six
+tools](rest.md#calls) cover staging operations. Even a caller with an
+approver's token has no tool for approving code, applying plans or unlocking
+state. A failed run returns its step, error, excerpt and output links in
+the tool result so an agent can investigate without consulting GitHub.
+
+The server exposes `use-sandcastle` and `adopt-sandcastle` through `rmcp`'s
 `SkillCatalog` (`sandcastle-server`'s `skills.rs`): the extension
 `io.modelcontextprotocol/skills` in `server/discover`, `skills/list`,
 `skills/get`, and each file as the resource `skill://<skill>/<file>`; the
@@ -291,7 +319,7 @@ record that only a dead holder loses, each POST settled before another
 
 `serve`, `reconcile` and `converge` start from the instance settings, a local
 file; the config is the control repository's file they name, in effect only
-once approved (PRD §12, [trust](trust.md#config-approval)). One Store
+once [approved](trust.md#config-approval). One Store
 record, `config/current`, holds it:
 
 - the approved config, its id, the control repository's commit it came
@@ -326,11 +354,15 @@ once before any step and kept across its handoffs to newer seqs; it
 finishes on them, and a later execution reads the config current then. An apply replayed and a destroy
 run from their recorded bundles.
 
+The config has no rollback, history of approved versions, diff or revocation
+operation. Inspect pending changes through `GET /v1/config` or `sandcastle
+config`. There is no separate notification.
+
 ## The gate
 
 The `ci` script of `t3.json` (`./scripts/ci.sh`) checks that every member
 takes the workspace's lints and that no file the repository tracks is over
-500 lines (but `Cargo.lock` and `docs/PRD.md`), then runs clippy with warnings
+500 lines (except the generated workspace `Cargo.lock`), then runs clippy with warnings
 denied, the tests, the commit hooks of `.pre-commit-config.yaml` over every
 file and, where clippy found something, its own fixes, with the whole list
 (`xtask/src/gate.rs`). A finding stops no later check: one run names them all.
@@ -395,8 +427,8 @@ line per member, ``ci: member `<name>` (<manifest>) <why>``.
 
 Beside it, the length gate (`xtask/src/lengths.rs`, decision 14) checks
 every file the repository tracks (`git ls-files`), of any kind and wherever
-it lies, scripts and documents included, but the decision's two exceptions,
-`Cargo.lock` (generated) and `docs/PRD.md` (a document a reader needs whole).
+it lies, scripts and documents included. Only the generated `Cargo.lock`
+at the workspace root is exempt.
 A symbolic link is not followed, a file the repository does not track
 (`target/`, say) is not checked, and each file's lines are counted as `wc -l`
 does (a last line without its newline counts too). Every file over 500 lines

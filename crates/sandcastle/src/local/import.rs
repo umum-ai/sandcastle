@@ -1,8 +1,8 @@
 //! `import` on the local adapter.
 //!
-//! It is the command a seq `needs_attention` for a container outside the
-//! staging's state names (PRD §10), run by a human on the instance's host
-//! once the execution has ended, from a directory of their own.
+//! When `needs_attention` reports a container outside the staging's
+//! state, the operator supplies its resource address and runs the given
+//! command on the instance's host after the execution ends.
 //!
 //! It stands alone, as on `gcp` ([`crate::gcp::import`]): it reads the
 //! staging's recorded bundle from the Store and works in a directory of

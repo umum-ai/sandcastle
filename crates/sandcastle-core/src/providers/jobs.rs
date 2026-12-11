@@ -1,9 +1,10 @@
-//! The migration jobs a stack declares (PRD §8 `Jobs`).
+//! Migration jobs run after apply, in the order the stack declares.
 
 use anyhow::Result;
 use async_trait::async_trait;
 
-/// Runs the migration jobs a stack declares (PRD §8 `Jobs`).
+/// A migration can run again after a crash. The job must guard its own
+/// changes with a lock and a migration history.
 #[async_trait]
 pub trait Jobs: Send + Sync {
     /// Runs the job `job` of the staging `name` to its end and returns its

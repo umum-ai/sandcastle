@@ -1,11 +1,8 @@
-//! `#<PR>` refs (PRD §6.1, §6.2) on the real router and core, over MCP,
-//! REST and signed comment deliveries, with the GitHub double's pull
-//! requests: an override `#N` is resolved at admission to the head commit
-//! of PR N of the service's repository, fetched, built and shown as
-//! `requested: "#N"` with that SHA; an update with `#N` again resolves it
-//! again; a PR from a fork is refused `fork_pr`, a number of no PR (one
-//! past `u64` too) `unresolved_ref`, and a refusal admits nothing, changes nothing and
-//! starts nothing. `list`'s entries carry the composition.
+//! An explicit `#N` override pins the service PR's head at admission, even
+//! after the branch disappears. Every new create resolves it again. MCP,
+//! REST and comment replies show the requested ref and SHA, as does `list`.
+//! Refuse forks with `fork_pr` and unknown or oversized numbers with
+//! `unresolved_ref` without admitting a command or starting an execution.
 
 use crate::common;
 

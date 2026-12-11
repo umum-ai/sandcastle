@@ -1,7 +1,6 @@
-//! An approver's apply of a plan set (PRD §14, docs/roots.md) by comment,
-//! over REST and refused over MCP: exactly the set's saved plans, with the
-//! binary and the provider selections they were made with, each root's
-//! output behind a link of its own; each refusal applies nothing.
+//! An approver can apply a plan set by comment or REST. MCP cannot apply.
+//! Use exactly the saved plans, binary and provider selections, and give
+//! each root its own output link. A refusal applies nothing.
 
 use crate::common::{
     mcp,

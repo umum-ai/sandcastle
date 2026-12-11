@@ -1,11 +1,7 @@
-//! An apply admitted once (PRD §14, docs/roots.md) starts one apply run,
-//! whatever stops or competes: a command stopped after its admission's
-//! write answers that admission when retried (REST) or recovered (by
-//! comment), also once a pass started its run, while a new command is
-//! refused; a command that loses its admission's write to its own retry
-//! answers that admission too; passes competing start one run; the run
-//! takes its lease also
-//! when the pass recording its start writes first.
+//! An apply admission starts one run even when passes overlap. A REST retry
+//! or a recovered comment replays its own admission after a crash or a lost
+//! write race, even after launch. A fresh command is refused. The run can take
+//! its lease even if the launching pass records the start first.
 
 use std::sync::Arc;
 

@@ -1,6 +1,6 @@
-//! The core of sandcastle: the domain model and records, the core operations
-//! and the converge run, on the provider traits of PRD §8 and an injected
-//! clock. Adapters implement the traits.
+//! Sandcastle's domain model, records and operations, including the converge
+//! run. Adapters supply the [provider traits](providers), [Store](store::Store)
+//! and [clock](clock::Clock) so the same core runs in acceptance tests.
 
 pub mod again;
 pub mod answer;

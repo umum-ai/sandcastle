@@ -1,12 +1,9 @@
-//! A base moved by someone else between Sandcastle's read and its write
-//! (PRD §14, docs/roots.md): the write is refused and the base left there;
-//! each applied root reads `applied_unmerged`, the reply keeps what was
-//! applied on which merge commit and asks for a new approval of the
-//! selection taken again on the new base. A base moved to the PR's head
-//! merges the PR on GitHub: holding the very tree the roots were applied
-//! from, it is recorded merged there; moved on by another commit since, its
-//! roots are planned on the base's tip itself and recorded merged there,
-//! with no `updateRefs` either way.
+//! A base move between read and write prevents the update. Report each
+//! applied root as `applied_unmerged`, keep the applied merge commit in the
+//! reply and request approval of the new selection. If the base moves to
+//! the PR head, GitHub considers it merged and the tree already matches.
+//! If it advances further, plan on the new tip. Record these merges without
+//! issuing another `updateRefs`.
 
 use crate::common::{
     root_plans::FakePlans,

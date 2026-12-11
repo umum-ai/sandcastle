@@ -14,9 +14,8 @@ an adopter to the documents written for adopters.
 |---|---|
 | `docs/system/rules.md` | always: the rules binding every change |
 | `docs/system/overview.md` | always: what Sandcastle is, the repositories, the glossary of its terms |
-| `docs/PRD.md` | a requirement is in question |
 | `docs/agents/decisions.md` | a behaviour, a setting or an interface changes: the owner's decisions, not revisited; or the owner said something: what of it is a decision, and what becomes of the rest |
-| `docs/roadmap.md` | planning: the owner's directions to the program, the milestones done and ahead, what still holds |
+| `docs/roadmap.md` | planning work or checking an unresolved product decision |
 | `docs/architecture.md` | a change crosses parts, or you need to know where something lives |
 | `docs/trust.md` | a change touches the stack's or a module's code, trust or approvals |
 | `docs/builds.md` | a change touches builds or assets |
@@ -52,7 +51,7 @@ an adopter to the documents written for adopters.
 | `docs/guide/commands.md` | a change touches a command of the CLI or by comment, an exit code or the result block, as a user sees them |
 | `docs/guide/operations.md` | a change touches what an operator does or meets: upgrades, restarts, `needs_attention`, a failed apply, costs, removing an instance, the limits |
 | `docs/guide/security.md` | a change touches who may do what, an identity, a secret or an accepted risk |
-| `docs/guide/cloud-adapter.md` | a change touches a port of PRD §8 or the suites an adapter passes |
+| `docs/guide/cloud-adapter.md` | a change touches a provider trait or the suites an adapter passes |
 | `skills/use-sandcastle/SKILL.md` | a change touches what an agent does on Sandcastle: requests, results, failures, cleanup (served over MCP) |
 | `skills/adopt-sandcastle/SKILL.md` | a change touches connecting a project: the stack, the config, what only a human does (served over MCP) |
 | `demo/README.md` | a change touches the stand or the demo, or you walk the product on it |

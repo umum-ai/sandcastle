@@ -1,9 +1,8 @@
-//! The stack's local module closure (PRD §11.1, §9.4): the stack's
-//! component is its entry directory with every directory its local module
-//! calls reach, transitively; its digest covers their files and the calls;
-//! a change outside it leaves the stack trusted; a closure that cannot be
-//! approved fails the seq at the step `trust`; a bundle holds exactly the
-//! closure's files, and an apply reading a file outside it fails.
+//! Trust covers the stack directory and every local module it calls, including
+//! transitive calls. The digest covers the files and calls within this closure.
+//! Changes outside it preserve trust. A closure that cannot be approved fails
+//! at `trust`. The bundle contains exactly the closure, so an apply that reads
+//! an outside file fails.
 
 use crate::common;
 

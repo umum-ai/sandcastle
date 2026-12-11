@@ -1,10 +1,10 @@
 # REST
 
-The REST API under `/v1` (PRD §6.2): its calls, the requests it takes,
-idempotency and the one table of its error codes.
-
-REST is under `/v1`, over the same core operations as the MCP tools, each call
-doing what its tool does and answering the same content as JSON (PRD §6.2).
+The REST API serves JSON under `/v1` over HTTPS. Its staging routes
+share core operations and results with the six MCP tools. The CLI uses
+these routes. To stop a deployment, issue a new create or destroy. To
+start with a fresh incarnation, destroy and then create. There is no
+separate cancel, recreate or database reset operation.
 `GET /v1/health` answers `{"status": "ok", "version": "<version>"}`, the version
 of the `serve` that answers, with no token.
 Every other route needs `Authorization: Bearer <Sandcastle access
@@ -48,11 +48,46 @@ MCP's (`sandcastle-server`'s `links.rs`).
 | `GET /v1/drift-plans/{run}/{root}` (accounts of `allow`) | none: never over MCP | `{run, root, repo, commit, at, state, output}`: a root's plan in a drift run, `state` `clear`, `drifted` or `failed` ([root drift](root-drift.md#the-output-of-a-drift-plan)); `not_found` 7 days after the drift issue linked it last |
 
 Who may approve, and what an approval does: [trust](trust.md#approvals); a
-config's approval: [trust](trust.md#config-approval). What `unlock` checks and
-does, and who else clears a staging in `needs_attention`: PRD §10. A staging operation
+config's approval: [trust](trust.md#config-approval). See [the state
+lock](bundles.md#the-state-lock) for the generation check and how an approver
+can clear `needs_attention`. A staging operation
 (create, destroy, get, list, wait, logs) while no config is approved is
 refused `no_config`; `/v1/health`, the metadata and the OAuth endpoints
-answer, and so do the four routes above.
+remain available.
+
+## Staging results
+
+The [result block](guide/commands.md#the-result-block) is
+`sandcastle-result/v1`, defined by `ResultBlock` in `sandcastle-core`.
+`get` and `list` show current state. Only `wait` synthesizes a
+`superseded` result for an older seq. It names the **next** admitted seq
+as `superseded_by`, even if several followed. Apart from version, name,
+seq, status and that pointer, its fields are empty or null. A stale command
+refused before admission instead gets the 409 below.
+
+To follow progress, read the step events through `logs`. The result
+itself has no separate current-step field. The composition identifies each service by requested ref and commit SHA.
+Each entry in `builds` has the artifact digest and the originating name
+and seq in the same incarnation. **Open question.** Should the result also
+have a top-level `digest`? No input or algorithm is defined for it and the
+server emits no such field. For pending approvals, compare links are
+`diff_url` values on entries in each component's `directories` and optional
+`remote_modules`.
+
+An execution failure includes the step, message, the final 40 lines of tool
+output capped at 4 KiB, and links to full output when available. For a
+probe, the excerpt identifies the URL and last response or timeout.
+The event log at `events/<name>/<seq>` has a 256 KiB budget. To preserve
+the failure and end, `EventLog::bound` drops intermediate step events and
+records the count in `truncated`. This does not enforce a hard maximum
+when the retained events alone exceed the budget.
+
+The Store keeps tool output under `logs/<name>/<seq>/<id>`, whole up to
+16 MiB, then the first and last 8 MiB with a cut marker. Never store
+sensitive output such as `tofu output -json`. The instance serves one
+output per [capability URL](auth.md#the-link-password) as read-only UTF-8
+text. Cloud Build links go directly to the builder. Destroy currently
+leaves history readable. Owner decision 2 permits future cleanup.
 
 The steps of a run, as a failure's `step`, the events' `started`/`ended` and
 the result block's `phases` name them: `resolve`, `trust`, `build`, `iac`,
@@ -84,11 +119,18 @@ account answers that apply's admission again, whatever happened since
 ([root applies](root-applies.md#apply)). `Idempotency-Key` on a create or a
 destroy is the command's request id with MCP's rules, in one namespace with
 MCP's `request_id`: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` (any other value,
-non-UTF-8 or sent twice: `invalid_request_id`); the same key with the same
-command answers the first answer again (the handle or the refusal) and admits
-nothing; with another command, `request_id_reused`, and nothing changes.
-Without it the server makes the id, which the handle answers. A REST command's
-receipt records the surface `api`, or `cli` when the request carries the CLI's
+non-UTF-8 or sent twice: `invalid_request_id`). Retrying the same operation,
+name, overrides and basis from the same account returns its original handle
+or admission refusal, even after destruction or supersession. A different
+command returns `request_id_reused` and changes nothing. Without a key
+the server makes one. A handle includes the id and a refusal omits it.
+
+**Open question.** Should an identical retry by a different allowed account
+be refused? The receipt records the original actor, but `Command::same`
+compares only the four command fields. Today another allowed account gets
+the same stored answer and no new command is admitted.
+
+A REST command's receipt records the surface `api`, or `cli` when the request carries the CLI's
 mark `Sandcastle-Surface: cli` ([the CLI](cli.md)); a command by comment's,
 `comment`, under the comment's id, in the same namespace; the basis is part
 of the command, so the same key with another basis is `request_id_reused`.

@@ -1,7 +1,6 @@
-//! GitHub's webhook endpoint on the real router (PRD §11.2): a delivery is
-//! taken only signed with the instance's secret over the exact bytes sent;
-//! a missing or wrong signature, or an instance without a secret, is
-//! refused 401 `unauthorized`, and nothing is recorded.
+//! The router checks the signature over the exact delivery bytes. No secret,
+//! an unsigned request or a signature mismatch yields 401 `unauthorized` and
+//! leaves no record.
 
 use crate::common;
 

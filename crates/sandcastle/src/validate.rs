@@ -1,4 +1,4 @@
-//! `sandcastle validate` (PRD §6.4, `docs/cli.md`).
+//! Offline checks for `sandcastle validate`.
 //!
 //! A config file, the control repository's, and local checkouts of the
 //! repositories whose code a create reads at its step `trust` (the stack's,
@@ -10,7 +10,8 @@
 //! 2. the trust check's, in a create's order: the services' names, the
 //!    stack's closure, each service's module by name; a missing checkout in
 //!    the place of the component it holds;
-//! 3. the stack contract's (PRD §9.1).
+//! 3. missing input variables and output in the stack's entry directory
+//!    ([`closure::contract`]).
 //!
 //! A refusal of the trust check has the text a create gets at `trust` for
 //! the same content; one whose subject is written in the config is shown

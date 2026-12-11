@@ -1,6 +1,5 @@
-//! A receipt whose answer is written late (PRD §7.4): a newer seq admitted
-//! while the older one's answer waits for the Store still ends that receipt
-//! superseded, whether the waiting write lands or is lost.
+//! A newer seq supersedes a pending receipt even if the Store delays the
+//! original answer until after admission of that seq or loses the write.
 
 use crate::common;
 

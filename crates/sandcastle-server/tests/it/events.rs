@@ -1,6 +1,5 @@
-//! The events log of each run and `get_staging_logs` (PRD §6.1 `logs`, §6.6,
-//! §7.2 `events/<name>/<seq>`): written from admission on, continued by the
-//! run, bounded, kept after a destroy.
+//! Admission starts `events/<name>/<seq>`. The execution appends to this
+//! bounded log and `get_staging_logs` can still read it after destroy.
 
 use crate::common;
 

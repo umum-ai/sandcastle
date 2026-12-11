@@ -1,4 +1,4 @@
-//! The drift of a repository's long-lived roots (PRD §14): the PRs merged
+//! The drift of a repository's long-lived roots: the PRs merged
 //! by hand before their roots were applied, and what the daily drift plan
 //! found of each root.
 //!

@@ -194,7 +194,7 @@ pub enum Command {
     /// a create's step `trust` would: no instance, token or network. Prints
     /// what it checked, or every problem and exits 1.
     Validate {
-        /// The config file, the control repository's (PRD §12).
+        /// The local copy of the project config from the control repository.
         #[arg(long)]
         config: PathBuf,
         /// A local checkout of a repository: of the stack's, and of each

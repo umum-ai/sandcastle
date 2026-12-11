@@ -1,7 +1,7 @@
 # Long-lived roots
 
-Sandcastle's second job (PRD §14): it takes the place of Digger for an
-adopter's long-lived infrastructure roots. This document holds the
+Sandcastle plans and applies long-lived infrastructure on a pull request's
+merge commit. This document covers the
 config's `roots`, the selection of a pull request's roots from the paths
 it changes, the PR's record and its approval id, an approver's approval of
 that id, the reply on the PR, the read of a PR's roots outside it, and
@@ -19,7 +19,7 @@ applied, and the daily plan that finds drift: [root drift](root-drift.md).
 
 ## The config's roots
 
-`roots` of the config (PRD §12) is a list; each entry is a mapping:
+The config lists long-lived roots under `roots`. Each entry is a mapping.
 
 ```yaml
 roots:

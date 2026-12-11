@@ -1,4 +1,4 @@
-//! Replies to commands by comment (PRD §6.5, §7.5): `replies/<request-id>`.
+//! Replies to commands by comment: `replies/<request-id>`.
 //!
 //! There is one per command a comment gave, its request id the comment's id.
 //! It is written before its reply is first attempted and, for a `create` or
@@ -142,7 +142,7 @@ impl Reply {
     }
 }
 
-/// An approver's command by comment (PRD §6.5), the core's operation of
+/// An approver's command by comment, the core's operation of
 /// the same name ([`crate::ops::Ops::approve`],
 /// [`crate::ops::Ops::approve_config`], [`crate::ops::Ops::unlock`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

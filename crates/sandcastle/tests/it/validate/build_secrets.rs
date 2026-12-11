@@ -1,7 +1,6 @@
-//! `validate` checks the config's `build_secrets` offline (PRD §12): each
-//! id a service names is one `build_secrets` maps, each id and source a
-//! secret's name; whether the instance reaches a source is no offline
-//! question.
+//! Offline validation checks the syntax of `build_secrets` ids and sources
+//! and requires a mapping for every id a service uses. The instance checks
+//! access at approval.
 
 use super::*;
 
@@ -33,9 +32,8 @@ fn with_build_secrets(yaml: &str, ids: &str, mapping: &str) -> String {
     replaced(&yaml, hello, &format!("{hello}secrets: [{ids}], "))
 }
 
-/// Criterion 5, offline: an id missing from `build_secrets`, a malformed
-/// id and a malformed source are problems naming them; a mapping to any
-/// secret's name, `builder-access-token` among them, passes.
+/// Report every missing id, malformed id and malformed source by name.
+/// A mapping to `builder-access-token` passes without an instance.
 #[tokio::test]
 async fn build_secrets_problems_offline_by_validate() {
     let dir = tempfile::tempdir().unwrap();

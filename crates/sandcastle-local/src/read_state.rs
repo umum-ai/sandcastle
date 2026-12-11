@@ -1,6 +1,5 @@
-//! The local adapter's shared states (PRD §12 `read_state`): state files
-//! the instance settings list (`cloud.local.read_state`), read and never
-//! written.
+//! The local adapter reads only the shared state files listed in
+//! `cloud.local.read_state`. It never writes them.
 //!
 //! A source is judged on its resolved path (every symbolic link and `..`
 //! followed): it may not be inside the stagings' state directory (an

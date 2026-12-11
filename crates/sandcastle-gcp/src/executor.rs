@@ -1,8 +1,10 @@
-//! The `Executor` on Cloud Run jobs (PRD §8).
+//! The `Executor` launches Cloud Run jobs.
 //!
 //! Each `converge` is an execution of the one converge job, each run of the long-lived roots
 //! (`root-run`, `root-apply`, `drift-run`) one of the roots job, its
 //! arguments and GitHub access given as the run's container overrides.
+//! Execution labels are output-only, so the launcher passes the launch key
+//! in `args`, where it can find it again in the execution template.
 //!
 //! A launch is recorded in the Store at `launches/<key>`, a root's at
 //! `roots/launches/<key>` ([`LAUNCHES`]): first the mark (`{}`, a root's

@@ -1,15 +1,13 @@
-//! The stack's local module closure (PRD §11.1; `docs/trust.md`, the stack's
-//! component).
+//! The module closure of a stack or service component (`docs/trust.md`).
 //!
-//! It is the entry directory and every directory that a `module` call's
-//! local source names in it and, transitively, in the directories so
-//! reached. The calls are read from the files the config's binary
-//! ([`Reader`]) reads directly in each directory, as its `init` loads them,
-//! and for the entry directory from the test files its `init` reads too. A
-//! closure that cannot be approved
-//! (a source that is remote, not a plain string, leaves the repository or
-//! names no directory of it; a file that cannot be read) is refused,
-//! naming the file, the source and the call that reached the file.
+//! A change in a transitive dependency can change what runs with deployer
+//! rights. Follow local module calls within each repository and permit
+//! remote calls only to listed GitHub repositories pinned by commit.
+//! Offline validation checks remote sources without fetching them.
+//!
+//! Follow the selected binary's [file rules](Reader), including any test
+//! files its `init` reads in the entry directory. A refusal identifies the
+//! file, source and call that led to it.
 
 use std::{
     collections::BTreeMap,

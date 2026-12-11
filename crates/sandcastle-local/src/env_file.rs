@@ -1,11 +1,9 @@
-//! The local adapter's env secrets (PRD §8 `Secrets`, §12).
+//! The local `Secrets` provider reads the adopter's environment and build secrets.
 //!
-//! They are the instance's env file, named by `cloud.local.env_file`, of
-//! `NAME=value` lines (blank
-//! lines and lines starting with `#` skipped; the value is the rest of the
-//! line after the first `=`, as it is; of two lines of one name, the last).
-//! It is read anew at each call: a value changed in it is the one the next
-//! run gets.
+//! The file at `cloud.local.env_file` holds one `NAME=value` per line.
+//! Ignore blank lines and lines starting with `#`. Keep everything after
+//! the first `=` and use the last entry for each name. Read the file
+//! on every call so the next run picks up changed values.
 
 use std::path::PathBuf;
 

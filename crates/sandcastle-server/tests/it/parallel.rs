@@ -1,11 +1,10 @@
-//! Parallel stagings and the staging limit over MCP (PRD §6.1, §7.4):
-//! different stagings converge at the same time, independently; a create of
-//! a new or destroyed name is refused while `limits.stagings` (3 in the
-//! harness, as on the stand) are live, with nothing written.
+//! Two agents can create and run different stagings concurrently over MCP.
+//! At `limits.stagings`, admission refuses a new or destroyed name without
+//! writing anything but still allows updates to live stagings.
 
 use crate::common;
 
-use common::{Harness, block, call, last_event};
+use common::{BASE, Harness, KEY, block, call, call_as, last_event, token_for};
 use sandcastle_core::{providers::Prober, staging::Status};
 use serde_json::{Value, json};
 
@@ -25,8 +24,20 @@ async fn at(h: &Harness, name: &str, kind: &str, step: &str) -> String {
 #[tokio::test]
 async fn two_stagings_converge_interleaved_and_both_reach_ready() {
     let h = Harness::new();
+    // One agent can create a staging while another is still resolving its refs.
+    let resolved = h.gates.hold("resolve", "demo/hello");
+    let token = token_for(KEY, "second-agent", BASE, 4_000_000_000);
+    let router = h.router.clone();
+    let pending = tokio::spawn(async move {
+        let args = json!({"name": "bb", "overrides": {"web": "feature"}});
+        call_as(router, &token, "create_staging", args).await
+    });
+    h.gates.entered.notified().await;
     h.create("aa", json!({})).await.unwrap();
-    h.create("bb", json!({"web": "feature"})).await.unwrap();
+    resolved.send(()).unwrap();
+    let handle = pending.await.unwrap().unwrap();
+    let id = handle["request_id"].as_str().unwrap();
+    assert_eq!(h.receipt(id)["actor"], "second-agent");
     let release = h.gates.hold("apply", "aa");
     let converge = h.converge_as(&h.executor.last("aa"));
     let aa = converge.run("aa", 1);
@@ -211,8 +222,7 @@ async fn a_stale_recreate_retrying_keeps_the_newer_reservation_of_its_name() {
     release_fresh.send(()).unwrap();
     assert_eq!(fresh.await.unwrap().unwrap()["seq"], 5);
     release_again.send(()).unwrap();
-    // the stale request, issued before seq 5, is older than the journal's
-    // watermark: superseded, nothing admitted (PRD §7.4)
+    // The journal's watermark supersedes the older request before admission.
     let refused = stale.await.unwrap().unwrap_err();
     assert!(refused.starts_with("superseded:"), "{refused}");
     assert_eq!(h.get("old").await.unwrap()["seq"], 5);

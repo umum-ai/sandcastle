@@ -1,6 +1,6 @@
-//! `validate` checks the config's `env_secrets` offline (PRD §11.1, §12):
-//! each variable one the `IaC` run's environment may hold, each secret a
-//! secret's name; whether the instance reaches it is no offline question.
+//! Offline validation checks whether the `IaC` environment allows each
+//! variable in `env_secrets` and whether its source is a valid secret name.
+//! The instance checks access at approval.
 
 use super::*;
 
@@ -14,10 +14,8 @@ fn with_mapping(yaml: &str, mapping: &str) -> String {
     )
 }
 
-/// Criterion 7, offline: a mapping to `PATH`, to a `TF_VAR_` key that
-/// names no variable of a stack and one to no secret's name are problems
-/// naming the variable; one to a `TF_VAR_*` (a hyphenated one too) and to
-/// `CLOUDFLARE_API_TOKEN` pass, whatever secret the instance holds.
+/// Reject `PATH`, a malformed `TF_VAR_` key and an invalid secret name.
+/// A hyphenated variable and `CLOUDFLARE_API_TOKEN` both pass.
 #[tokio::test]
 async fn env_secrets_mapping_is_checked_offline_by_validate() {
     let dir = tempfile::tempdir().unwrap();

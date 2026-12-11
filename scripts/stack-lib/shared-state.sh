@@ -1,6 +1,6 @@
 # A part of scripts/stack-lib.sh, which sources it: the stand's shared state
-# (the config's read_state, PRD §12), a long-lived state the example stack
-# reads the output greeting of and Sandcastle never writes.
+# supplies the example stack's greeting through read_state. Sandcastle
+# reads this state and never writes it.
 
 # Its file, as an adopter's shared state would be: format version 4, one
 # output, greeting, its value SHARED_GREETING, no resource.

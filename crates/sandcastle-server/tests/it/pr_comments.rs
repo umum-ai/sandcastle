@@ -1,11 +1,8 @@
-//! Commands by comment on pull requests (PRD §6.1, §6.5) on the real router
-//! and core: signed deliveries marked as a pull request's, the in-memory
-//! Store, the clock the test moves, the GitHub double. The PR is the basis
-//! and names the staging; a service not overridden deploys its repository's
-//! branch named like the PR's head branch, else its default branch, each
-//! resolved once at admission; the stack keeps its default branch. A fork's
-//! PR answers every command `fork_pr`; a PR that cannot be read is answered
-//! 502, nothing recorded.
+//! A signed command on a PR uses that PR as its basis and derives the
+//! staging name from it. At admission each service without an override uses
+//! the matching head branch if present, otherwise its default branch. The
+//! stack keeps its default branch. A fork gets a `fork_pr` reply without
+//! admission. A failed PR lookup returns 502 and records nothing.
 
 use crate::common;
 

@@ -1,10 +1,10 @@
-//! The ways in: `/v1/health`, REST under `/v1` and the MCP server at `/mcp`, both behind the check of
-//! Sandcastle's own access tokens, the token endpoint at `/oauth/token` (token
-//! exchange and authorization code), the browser flow at `/authorize` and
-//! `/oauth/callback`, their discovery documents under `/.well-known/`, and the full outputs of
-//! tool runs at their capability links `/logs/<name>/<seq>/<id>` (PRD §11.2,
-//! local adapter), behind the instance's link password when it has one, and
-//! GitHub's webhook deliveries at [`WEBHOOK_PATH`], behind their signature.
+//! HTTP routes for the Sandcastle instance.
+//!
+//! REST and MCP share the instance's bearer check. Health and OAuth discovery
+//! are public. The token endpoint supports exchange, authorization codes and
+//! refresh. GitHub deliveries at [`WEBHOOK_PATH`] require a valid signature.
+//! A capability URL at `/logs/<name>/<seq>/<id>` opens a tool's output with
+//! the instance's link password if one was set.
 
 pub mod auth;
 mod authorize;
@@ -168,6 +168,8 @@ pub fn router(
         Arc::default(),
         config.with_allowed_hosts(hosts),
     );
+    // Authenticate before rmcp dispatches a tool. It carries the verified
+    // Account in the request Parts so tools never need a caller-supplied login.
     Router::new()
         .route_service("/mcp", mcp)
         .route_layer(middleware::from_fn_with_state(

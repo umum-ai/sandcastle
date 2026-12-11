@@ -1,11 +1,9 @@
 # Google Cloud: the adopter's secrets
 
-How the `gcp` adapter ([gcp](gcp.md)) reaches the secrets a staging's IaC run
-holds in its environment: the config's `env_secrets` (PRD §12), a map of an
-environment variable to the name of a secret; and those a service's build
-gets, the config's `build_secrets` ([below](#build-secrets)). They are no
-instance secret (those are [the secrets](gcp.md#the-secrets) `serve`
-mounts).
+The project config maps IaC environment variables to Secret Manager
+names in `env_secrets` and build secret ids to sources in
+[`build_secrets`](#build-secrets). These grants are separate from the
+[instance secrets](gcp.md#the-secrets) mounted by `serve`.
 
 ## Secret Manager as `Secrets`
 
@@ -125,8 +123,8 @@ a build that runs past its token's lifetime fails where it uses the token
 
 The variable `read_state` (list of `gs://<bucket>/<prefix>`, default `[]`;
 a bucket's name, then `/`-separated segments, none empty, `.` or `..`, with
-no `"` nor `\`) names the shared states a config's `read_state` may name
-(PRD §12). On each it grants `roles/storage.objectViewer` to the service
+no `"` nor `\`) limits which shared states a project can request in its
+config. For each state the module grants `roles/storage.objectViewer` to the service
 identity (`serve` and the reconcile job, which judge) and to the deployer
 (the converge job, which runs), a bucket IAM binding under a condition on
 the one object `projects/_/buckets/<bucket>/objects/<prefix>/default.tfstate`

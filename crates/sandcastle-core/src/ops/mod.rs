@@ -1,5 +1,5 @@
-//! The core operations (PRD §6.1) the surfaces call, and the converge run
-//! (PRD §7.3) of one staging, in the part this milestone needs.
+//! All surfaces share these operations. Each staging has its own lease,
+//! so separate stagings can converge in parallel.
 
 use std::{
     sync::{Arc, Mutex},
@@ -65,8 +65,9 @@ pub const POLL: Duration = Duration::from_secs(1);
 /// The longest one probe attempt may take, on the injected clock.
 pub const PROBE_ATTEMPT: Duration = Duration::from_secs(10);
 
-/// The starts one seq gets: when the last of them is dead, the seq ends
-/// `failed` (PRD §7.5, §10 "Repeated crashes").
+/// A seq fails at `start` when its last permitted start dies. A launch
+/// marked as begun counts even if the launcher died before recording an
+/// execution. A claim alone does not consume a start.
 pub const MAX_STARTS: u32 = 3;
 
 /// How often an execution that renews its lease ([`Converge::renews`])

@@ -1,9 +1,11 @@
-//! The Google Cloud adapter (PRD §8, GCP column), on the APIs' REST (JSON)
-//! endpoints through `reqwest` (PRD §13). Built so far: the credentials, the
-//! Store on Cloud Storage, the executions on Cloud Run, the builds on Cloud
-//! Build, the images and the asset bundles on Artifact Registry, the state
-//! locks, the remnants, the migration jobs on Cloud Run with their
-//! output on Cloud Logging, and the env secrets on Secret Manager.
+//! The Google Cloud adapter runs executions and migrations on Cloud Run,
+//! builds on Cloud Build and stores images and asset bundles in Artifact
+//! Registry. It uses Cloud Storage for the Store, state and locks, Cloud
+//! Logging for migration output, and Secret Manager for secrets.
+//!
+//! Using the workspace's `reqwest` for the JSON APIs keeps SDK compilation
+//! out of the gate's time budget. [`Endpoints`] lets tests point every client
+//! at an in-process double.
 
 pub mod assets;
 pub mod build;

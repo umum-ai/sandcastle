@@ -1,4 +1,4 @@
-//! A basis (PRD §6.1, §6.5): an issue or pull request `owner/repo#N`.
+//! A basis: an issue or pull request `owner/repo#N`.
 //!
 //! A command names it by its comment, or gives it over MCP, REST or the CLI.
 //! It is parsed here once, and the name a command without one takes comes
@@ -85,7 +85,7 @@ const CLOSING: [&str; 9] = [
 
 impl Basis {
     /// Whether the body of a pull request of `repo` names this basis after
-    /// a closing keyword (PRD §6.1): a keyword of [`CLOSING`] in any case, as
+    /// a closing keyword: a keyword of [`CLOSING`] in any case, as
     /// a word of its own, an optional `:`, whitespace, then `owner/repo#N`
     /// (the repository in any case) or, for a PR of the basis's own
     /// repository, `#N`; the number ends there (`#70` is not `#7`) and has

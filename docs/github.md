@@ -1,7 +1,6 @@
 # Commands by comment
 
-Commands by comment (PRD §6.5, §11.2 for comments, §7.5 for publishing
-replies): a person with write access to a repository runs `sandcastle create
+A person with write access to a repository runs `sandcastle create
 [name] [svc=ref …]`, `sandcastle destroy [name]`, `sandcastle status [name]`
 or `sandcastle list`, and an approver `sandcastle approve <id>`, `sandcastle
 approve-config <id>`, `sandcastle apply <plan-set-id>`, `sandcastle unlock
@@ -60,7 +59,7 @@ no execution started (the receipt keeps the refusal, so the same request id
 answers it again; by comment it is the reply's answer):
 
 - a PR whose head lives in a fork, `fork_pr` (422): `#N of <repo> is a pull
-  request from a fork: fork PRs are not deployed` (PRD §6.1). The head is a
+  request from a fork: fork PRs are not deployed`. The head is a
   fork's when `head.repo` is null (a deleted fork) or is not `base.repo`,
   compared by repository id, else by full name in any case (a repository
   configured as `Demo/Hello` is not a fork of `demo/hello`);
@@ -137,7 +136,7 @@ the body's first line counts; its words after `sandcastle`:
   (`[a-z][a-z0-9-]*`, 2 to 29 characters) the reply asks for a name.
 - `list`: the reply holds what `list` answers (`stagings:` and the live
   stagings).
-- `create [name] [svc=ref …]`: the core's create (PRD §6.1), as over MCP,
+- `create [name] [svc=ref …]`: the core's create, as over MCP,
   REST and the CLI: the same limits, trust, approvals, refusals, update and
   supersession of a live staging. The name, when given, is the first word
   after `create` without a `=`; without one it is the basis's, as for
@@ -184,7 +183,7 @@ of each name keeps a watermark across its incarnations: the newest second a
 command was admitted in, and the greatest comment id admitted in that
 second (GitHub numbers comments in the order it creates them). The
 conditional write that would admit a `create` or `destroy` decides with the
-watermark it reads (PRD §7.4):
+watermark it reads:
 
 - a command of an older second is stale, whatever its surface;
 - in the same second, a comment whose id is below the kept comment id is
@@ -213,7 +212,7 @@ sandcastle-reply: <comment id> -->`. The YAML block of a `create` or
 ## Composition from a basis
 
 A `create` with a basis (by comment, or given over MCP, REST or the CLI)
-composes the staging from it (PRD §6.1). Per service of the config, in this
+composes the staging from it. Per service of the config, in this
 order:
 
 1. an explicit override `svc=ref` wins;
@@ -300,7 +299,7 @@ and so has `wait`'s block of a superseded seq.
 
 ### When the basis closes
 
-Each reconciler pass (PRD §7.5; `serve`'s and `sandcastle reconcile`'s)
+Each [reconciler pass](architecture.md#the-reconciler)
 reads the state of the basis of every live bound staging whose create has
 had no automatic `down` yet (GitHub's `GET /repos/{owner}/{repo}/issues/{N}`,
 which answers for an issue and a PR alike; a merged PR is `closed`). When it
@@ -377,7 +376,7 @@ Its record is `replies/request-<request id>` and its marker line
 another record and another comment, while the receipts stay one namespace
 (the comment's command, under the same id, is then answered as that
 receipt says: its replay, or `request_id_reused`). The same command is
-the operation, the name, the overrides and the basis (PRD §6.1), whether
+the operation, the name, the overrides and the basis, whether
 or not the delivery said the basis is a pull request. When both follow the
 same seq, each shows that seq's end: the journal keeps the end until both
 records hold it, and a record moved on only after the other took the end
@@ -390,7 +389,7 @@ reconcile`'s), which posts it.
 
 `sandcastle approve <id>`, `sandcastle approve-config <id>` and `sandcastle
 unlock <name> <lock-id>` run the core's `approve`, `approve-config` and
-`unlock` (PRD §6.1, §11.1; [trust](trust.md#approvals)) as the comment's
+`unlock` ([trust](trust.md#approvals)) as the comment's
 author, with the rules and answers of REST and the CLI: an account that is
 no approver is refused `not_approver`, and every other refusal is REST's
 (`unknown_approval`, `unknown_config`, `stale_config`, `already_current`,
@@ -399,7 +398,7 @@ no approver is refused `not_approver`, and every other refusal is REST's
 the answer as REST answers it (YAML: the approval with its components and
 the stagings restarted; `{id, commit}`; `{name, seq, lock}`) or the
 refusal, and is never edited after. An approval by comment restarts the
-stagings waiting on it as over REST (PRD acceptance criterion 7), and the
+stagings waiting on it on the same seq as over REST, and the
 replies of their commands move on to their end. These commands are taken
 from an author in `allow` or among the approvers ([above](#which-comments-are-commands));
 every other rule holds: not a bot, write permission, a fork's PR answered

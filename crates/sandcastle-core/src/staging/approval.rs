@@ -1,12 +1,11 @@
-//! What a seq waiting for approval shows, and what `approve` answers
-//! (PRD §6.6 `approval`).
+//! Pending infrastructure approvals and the response to `approve`.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::BuildRef;
 
-/// What a seq waiting for approval waits on (PRD §6.6 `approval`).
+/// The `approval` field of a result with status `awaiting_approval`.
 ///
 /// It is the id of its pending manifest (16 hex of the manifest's digest;
 /// stagings waiting on the same content share it) and its untrusted

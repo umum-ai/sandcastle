@@ -1,13 +1,13 @@
 # Authentication
 
-How a caller of MCP and REST gets and uses Sandcastle's own access tokens (PRD
-§11.2): the token exchange, the browser flow and its clients, codes, refresh
-tokens, the signing key, and the link password of the links to full output.
+Sandcastle is the OAuth 2.1 authorization server for MCP and REST. GitHub
+identifies the account. Its tokens have the wrong audience for this service,
+so a raw GitHub token is never a bearer credential here.
 
 ## Access tokens
 
 Callers of `/mcp` and of REST under `/v1` authenticate with Sandcastle's own
-access tokens only (PRD §11.2): signed JWTs of one hour on the injected clock,
+access tokens only. These are signed JWTs of one hour on the injected clock,
 whose issuer and audience are the instance's public URL (`public_url` of the
 instance settings). A caller gets one in one of two ways, each issuing only
 to an account in the current config's `allow` or an approver

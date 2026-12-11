@@ -1,4 +1,4 @@
-//! Criterion 5: the runner gets one variable listing run-local files of
+//! The runner gets one variable listing run-local files of
 //! the listed states' outputs only, in the config's order, and nothing it
 //! is given, nor anything the real runner composes, names a listed state.
 

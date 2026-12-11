@@ -1,8 +1,7 @@
-//! `import` (`sandcastle::local::import`) on the local adapter: the command
-//! a container outside the state gets names the bundle and holds no value;
-//! run after the env secrets changed, it gives the `IaC` binary their
-//! current values in its environment alone, and with the env file gone it
-//! fails naming the secret before any `IaC` command (PRD §10, §12).
+//! The local import command for a container outside the state names the
+//! bundle and carries no secret values. Import reads the current values
+//! into the `IaC` process environment. If the env file is gone it names the
+//! missing secret and stops before running any `IaC` command.
 
 use std::{
     os::unix::fs::PermissionsExt,
@@ -55,9 +54,8 @@ pub fn flag(line: &str, flag: &str) -> String {
     words[at.unwrap() + 1].to_owned()
 }
 
-/// Criteria 5 and 8 on the local adapter: two env secrets, one of a
-/// hyphenated variable, rotated after the update that needs attention; the
-/// import reads both again and gives them to `init` and `import` alone.
+/// Rotate both secrets after the update stops, including the one for
+/// the hyphenated variable. Only `init` and `import` get the new values.
 #[tokio::test]
 async fn the_local_import_reads_the_bundles_secrets_again() {
     let mapping = "\nenv_secrets: {TF_VAR_key: demo-key, TF_VAR_api-key: api-key}\nrepos: [";

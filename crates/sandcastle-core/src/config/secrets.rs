@@ -1,14 +1,13 @@
-//! The config's `env_secrets` and `build_secrets` checked offline (PRD
-//! §11.1, §12): each variable one the `IaC` run's environment may hold,
-//! each secret a name the instance can look up, each build secret a
-//! service names one the config maps.
+//! Offline checks for `env_secrets` and `build_secrets`. Check which
+//! variables can reach an `IaC` run, the form of each secret name and
+//! whether the config maps every build secret the services request.
 
 use std::collections::BTreeMap;
 
 use super::Config;
 
-/// The provider credentials an `IaC` run's environment may hold beside
-/// `TF_VAR_*` (PRD §11.1): a closed list.
+/// Only these provider credentials may enter an `IaC` run alongside
+/// `TF_VAR_*`. Arbitrary environment variables could alter how the tool runs.
 pub const PROVIDER_CREDENTIALS: &[&str] = &[
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
@@ -26,7 +25,7 @@ pub const PROVIDER_CREDENTIALS: &[&str] = &[
     "VAULT_TOKEN",
 ];
 
-/// Whether `var` may reach the `IaC` run (PRD §11.1): `TF_VAR_<name>`, the
+/// Whether `var` may reach the `IaC` run: `TF_VAR_<name>`, the
 /// name an identifier of the stack's variable (a letter or `_`, then
 /// letters, digits, `_` and `-`), or one of [`PROVIDER_CREDENTIALS`].
 #[must_use]

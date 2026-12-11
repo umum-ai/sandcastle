@@ -4,12 +4,30 @@ What Sandcastle is, the repositories and the area each owns, and the glossary
 of its terms. The documents, each with when to read it:
 [`CLAUDE.md`](../../CLAUDE.md#the-documents).
 
-Sandcastle builds throwaway staging environments from chosen refs of several
-GitHub repositories: it resolves each ref to a commit SHA, builds the images,
-applies the adopter's OpenTofu or Terraform stack, probes the URLs the stack declares and
-reports the result block over MCP, REST and the CLI. It trusts only approved
-infrastructure code, survives a crash mid-deploy and shares nothing between
-stagings.
+Sandcastle is a self-hosted Rust service and GitHub App. A developer can
+try an API pull request with the web front end from another repository and a
+worker pinned to a commit. An agent can do the same over MCP, wait for
+working URLs, inspect failures and destroy the staging or let it expire.
+
+Each project runs its own instance. An operator applies the bootstrap and
+installs the App. Sandcastle never manages its own infrastructure. The
+approved configuration in Git controls what the instance deploys. A human
+approves privileged code, including changes to local and remote modules.
+
+A staging runs the adopter's stack. Sandcastle pins commits at admission,
+builds changed inputs, applies the stack, runs migrations and probes the
+URLs. MCP, REST, the CLI and GitHub comments report the same result.
+Different stagings run in parallel. Only the latest command for one name
+wins, including after a crash. No adopter workflow or GitHub Actions
+minutes are required. The builder may share its layer cache, but each
+staging owns its artifacts and resources.
+
+For [long-lived roots](../roots.md), Sandcastle plans a pull request's
+merge commit, applies approved plans and advances the base branch.
+It provides no production deployment or artifact promotion, hosted runtime,
+dashboard, database or secrets service. The adapters are Google Cloud and
+local Docker. OpenTofu is the default. Terraform can be selected through
+the same runner without a separate maintenance commitment.
 
 ## The repositories
 
@@ -24,10 +42,11 @@ stagings.
 - **`allow`**: the config's list of accounts that may run staging
   operations, checked on every call; approvers get tokens without it.
 - **`applied_unmerged`**: the status of a root applied on its merge commit
-  whose PR's base branch was not advanced to it (PRD §14).
+  whose PR's base branch was not advanced to it
+  ([base advancement](../root-runs.md#the-base-advanced-and-the-pr-merged)).
 - **App manifest**: the description of the GitHub App, its webhook, callback,
   events and permissions, that `sandcastle` hands GitHub through the human's
-  browser so that nobody fills in the App's form (PRD §15).
+  browser so that nobody fills in the App's form ([App creation](../app.md#creating-the-app)).
 - **approval**: the act of an approver that records trust of every
   component of a pending manifest and restarts the stagings waiting on it;
   its **id** is 16 hex of the SHA-256 of that manifest
@@ -43,7 +62,8 @@ stagings.
   ([builds](../builds.md#build-keys)).
 - **backend lock**: the lock `tofu` or `terraform` itself takes on a root's
   state, in the backend the root's code declares (`gcs`: an object beside the
-  state); no **root lock**, which is Sandcastle's own (PRD §14).
+  state). See [backend lock recovery](../gcp-root-locks.md) for the
+  difference from a **root lock**.
 - **basis**: an issue or pull request, `owner/repo#N`, that a command names
   ([github](../github.md)).
 - **bootstrap module**: an adapter's OpenTofu module that creates an
@@ -59,7 +79,7 @@ stagings.
 - **component**: a unit of infrastructure code that is trusted as a whole: the
   stack (role `stack`) or a service's module (role `service`), with its
   closure and digest ([trust](../trust.md)).
-- **config**: the adopter's configuration (PRD §12), one file in the
+- **config**: the adopter's [configuration](../architecture.md#the-config), one file in the
   control repository, in effect only once approved; it has an **id**.
 - **config approval** (`approve-config`): an approver's act that makes the
   pending config the current one.
@@ -69,9 +89,9 @@ stagings.
   the App's delivery log; a **redelivery** posts it again.
 - **drift issue**: the pinned issue of a repository holding roots where
   Sandcastle reports drift: PRs merged by hand before their roots were
-  applied, and the daily drift plan's findings (PRD §14).
+  applied, and the daily drift plan's findings ([drift issue](../root-drift.md#the-drift-issue)).
 - **drift plan** (daily): a plan of every root on the tip of its repository's
-  default branch that saves no set, reported in the drift issue (PRD §14).
+  default branch that saves no set, reported in the [drift issue](../root-drift.md#the-daily-drift-plan).
 - **execution**: one run of `sandcastle converge` for a staging, the holder of
   its lease ([architecture](../architecture.md#the-path-of-a-request)), or a
   **root run**.
@@ -93,7 +113,7 @@ stagings.
 - **journal**: a staging's record in the Store of its seqs, its lease and the
   bundles it references ([architecture](../architecture.md#the-path-of-a-request)).
 - **`needs_attention`**: the status of a seq whose outcome Sandcastle cannot
-  settle by itself ([PRD §10](../PRD.md#10-failure-and-restart-behaviour)).
+  settle by itself ([playbook](../guide/operations.md#needs_attention-a-playbook)).
 - **kept binary**: an IaC binary the instance downloaded and verified, kept
   for later executions ([bundles](../bundles.md)).
 - **lease**: the journal's record of the one execution a staging has at a
@@ -107,47 +127,49 @@ stagings.
   it saw ([removal](../removal.md#removing-an-image)).
 - **outside the state**: a container labelled with a staging and the
   instance that no resource of the staging's IaC state is (matched by
-  container id) ([PRD §10](../PRD.md#10-failure-and-restart-behaviour)).
+  container id). See [replay](../bundles.md#running-from-a-bundle).
 - **owed**, **eligible**, **unresolved**: digests whose stored bytes wait to be
   reclaimed, those with data stored and no link, and those whose links could
   not be read ([reclaim](../reclaim.md)).
 - **merge commit** (of a root PR): the commit Sandcastle makes of a PR's head
-  onto its base, which the PR's roots are planned on (PRD §14).
+  onto its base, used to [plan the roots](../root-runs.md#the-merge-commit).
 - **pending config**: the control repository's config when it differs from
   the current one.
 - **plan set**: saved plans of a PR's roots on one merge commit, under a
-  **plan-set id** (PRD §14).
+  [**plan-set id**](../root-runs.md#the-plan-set).
 - **receipt**: `receipts/<request-id>`, one per create or destroy, holding the
   answer a retry with the same request id gets again; it records the
-  **surface** (`api`, `cli`).
+  **surface** (`api`, `cli`, `mcp`, `comment`).
 - **reconciler**: the pass of `serve`'s loop and of `sandcastle reconcile` that
   resumes, restarts, expires, sweeps, removes and reclaims
   ([architecture](../architecture.md#the-reconciler)).
 - **recorded data** (of a version): what that version writes into the Store
   and its bundles, kept in the repository
-  ([rules](rules.md#no-compatibility-before-a-release)).
+  ([rules](rules.md#release-compatibility)).
 - **refresh token**: a rotating token of the browser flow, 30 days, kept in
   the Store as a hash ([auth](../auth.md#refresh-tokens)).
 - **registry gate**: the docker-held object that excludes a collection of the
   local registry from a start of it ([reclaim](../reclaim.md#collection-on-the-local-adapter)).
 - **reply** (reply comment): Sandcastle's comment answering a command on its
-  basis ([github](../github.md)), or a PR's roots on that PR (PRD §14).
+  basis ([github](../github.md)), or [a PR's roots on that PR](../roots.md#the-reply-on-the-pr).
 - **release rehearsal**: a run on GitHub of the release's builds that
-  publishes no release and no version (PRD §13).
+  publishes no release and no version ([rehearsal](../release.md#a-rehearsal)).
 - **result block**: the `sandcastle-result/v1` answer of a seq, the same on
-  every surface (PRD §6.6).
+  every surface ([fields](../guide/commands.md#the-result-block)).
 - **root** (long-lived infrastructure root): an entry of the config's
   `roots`: a directory of a listed repository, the include patterns of its
-  code and the roots it follows (`depends_on`) (PRD §14).
+  code and the roots it follows ([`depends_on`](../roots.md#the-configs-roots)).
 - **root run**: an execution that plans or applies a PR's roots on its merge
-  commit (PRD §14).
+  commit ([root runs](../root-runs.md#the-root-run)).
 - **root lock** (a root's hold): the one PR that holds a root, from its
   apply's admission to its recorded merge or an approver's `unlock`
-  ([roots](../roots.md), PRD §14).
+  ([root locks](../root-locks.md#the-holds)).
 - **root approval**: an approver's approval of a PR's selected roots, its id
-  bound to the PR's head and base (PRD §14).
+  bound to the PR's head and base, with a narrow [exception for a waiting
+  PR](../root-locks.md#the-approval-carried).
 - **roots identity**: on Google Cloud, the service account that root runs and
-  the runs of drift plans run as, apart from the stagings' deployer (PRD §11.3).
+  the runs of drift plans run as, apart from the stagings' deployer
+  ([grants](../gcp-roots.md#the-identity-and-its-grants)).
 - **seq**: the number of an admitted command of a staging; the latest admitted
   one wins and older ones end **superseded**.
 - **service module**: the directory `module: <path>` of a service, a component
@@ -164,7 +186,7 @@ stagings.
   stand** is its counterpart in a project, applied from `bootstrap/gcp`.
 - **staging**: a named throwaway environment composed of chosen refs.
 - **Store**: the durable records under keys, every write conditional on the
-  generation read (PRD §8).
+  generation read ([provider contract](../guide/cloud-adapter.md#the-traits)).
 - **sweeper**: the part of a reconciler pass that removes what a live
   incarnation no longer references ([removal](../removal.md#the-sweeper)).
 - **trust record**: `trust/<digest>` in the Store: the component, its role, the
@@ -173,5 +195,5 @@ stagings.
   ([rest](../rest.md)), or of a root lock, naming the root's repository and
   name.
 - **write token**: the installation token with contents write on the roots'
-  repositories (PRD §14).
+  repositories ([scope](../root-runs.md#the-write-token)).
 - **watermark**: the journal's mark of its newest admitted command.

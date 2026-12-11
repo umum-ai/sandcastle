@@ -30,7 +30,7 @@ impl Run<'_> {
 
     /// The build: each service's context fetched at its pinned SHA into
     /// this run's own directory, its key computed, its image or asset bundle
-    /// taken from the build index or built (PRD §9.3). Each is recorded in
+    /// reused from this incarnation's index or built. Each is recorded in
     /// the result block and the events as it is known.
     pub(super) async fn build(&self) -> anyhow::Result<Built> {
         let journal = &self.journal;

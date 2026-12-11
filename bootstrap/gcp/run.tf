@@ -171,7 +171,7 @@ resource "google_cloud_run_v2_job" "reconcile" {
 
 # The tick: every 5 minutes, the Run API's run of the reconcile job, called
 # with an OAuth token of the service identity (which may only invoke that
-# job). A run Google refuses (49's walk saw two 401s) or that gets no answer
+# job). A run Google refuses (including a 401) or that gets no answer
 # within the attempt's deadline is tried again, the first retry 10 s after a
 # 60 s deadline at the latest, the last within 4 minutes of the tick: before
 # the next. Scheduler jobs take no labels: the description holds the owner.

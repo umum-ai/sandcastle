@@ -1,7 +1,6 @@
-//! The rotating refresh tokens of the browser flow (PRD §11.2) on the real
-//! router and core: issued with each redeemed code, used up by a refresh
-//! that issues a new pair, bound to their client, living 30 days on the
-//! clock, kept in the Store as a hash only.
+//! The browser flow issues a rotating refresh token with each redeemed code.
+//! A refresh consumes it and issues a new pair. Each token is bound to its
+//! client, lives 30 days on the injected clock and is stored only as a hash.
 
 use crate::common;
 

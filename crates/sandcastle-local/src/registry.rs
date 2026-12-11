@@ -1,4 +1,4 @@
-//! The local `Registry` (PRD §8), the stand's OCI registry container.
+//! The stand's OCI registry container stores the local adapter's asset bundles.
 //!
 //! It is spoken to with `oci-client` over plain HTTP and without authentication (the
 //! registry is local to the stand). An asset bundle is one OCI artifact in

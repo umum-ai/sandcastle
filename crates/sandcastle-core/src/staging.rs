@@ -1,5 +1,4 @@
-//! What the surfaces return for a staging: the handle and the result block
-//! (PRD §6.6, `sandcastle-result/v1`).
+//! Staging handles and the `sandcastle-result/v1` block shared by all surfaces.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -17,7 +16,7 @@ pub use journal::{
 mod approval;
 mod journal;
 
-/// The longest a `wait` may block (PRD §6.1).
+/// The longest a `wait` may block.
 pub const MAX_WAIT_SECONDS: u64 = 15 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -36,18 +35,17 @@ pub enum Status {
     Ready,
     Failed,
     Destroyed,
-    /// The seq's stack content is not trusted (PRD §11.1): nothing was
-    /// built or applied, and `approval` names what an approver must
-    /// approve; an approval restarts the same seq. Ends a `wait` at once.
+    /// One or more infrastructure components need approval. This stops
+    /// the run before build or apply and ends `wait` immediately. Approving
+    /// the manifest in `approval` restarts the same seq.
     AwaitingApproval,
-    /// Sandcastle cannot settle the seq's outcome by itself (PRD §10):
-    /// nothing was applied, and `attention` names what a human must
-    /// inspect. An approver clears it (`unlock`, or a new update or
-    /// destroy); the reconciler never restarts or expires it. Ends a `wait`
-    /// at once.
+    /// The run stopped for human review. See `attention` for the cause.
+    /// Only an approver can resume work with `unlock`, an update or a
+    /// destroy. The reconciler leaves the staging alone even past expiry.
+    /// This status ends `wait` immediately.
     NeedsAttention,
-    /// Only `wait` answers it, for a seq a newer command superseded; never
-    /// stored, never answered by `get` or `list`.
+    /// A newer command replaced this seq. `wait` and the seq's reply can
+    /// show this status. The current result in `get` and `list` never does.
     Superseded,
 }
 
@@ -62,12 +60,13 @@ pub struct Pinned {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StagingError {
-    /// The step that failed: `resolve`, `start`, `build`, `apply`,
-    /// `migrate`, `probe` or `destroy`.
+    /// The step that failed, such as `start`, `trust`, `build`, `iac`,
+    /// `apply`, `migrate`, `probe` or `destroy`.
     pub step: String,
     pub message: String,
     /// The end of the failing tool's output, at most 40 lines and 4 KiB; for
-    /// a probe, the URL checked and what it last got. Empty where no tool ran.
+    /// a probe, the URL checked and what it last got. A diagnostic can
+    /// stand in for missing tool output.
     pub excerpt: String,
     /// Links to the failing tool's full output.
     pub links: Vec<String>,
@@ -92,10 +91,10 @@ pub struct ResultBlock {
     pub composition: BTreeMap<String, Pinned>,
     /// Service → URL, from the stack's `sandcastle` output.
     pub urls: BTreeMap<String, String>,
-    /// Phase → whole seconds it took (`resolve`, `build`, `apply`, `migrate`,
-    /// `probe`, `destroy`).
+    /// Phase → whole seconds it took (`resolve`, `build`, `iac`, `apply`,
+    /// `migrate`, `probe`, `destroy`).
     pub phases: BTreeMap<String, u64>,
-    /// Service → the image it runs and the build that made it.
+    /// Service → its image or asset bundle and the build that made it.
     pub builds: BTreeMap<String, ImageBuild>,
     pub error: Option<StagingError>,
     /// With `awaiting_approval`: what waits for an approver. Otherwise null.
@@ -106,9 +105,9 @@ pub struct ResultBlock {
     pub expires_at: String,
 }
 
-/// What a seq in `needs_attention` waits on a human for (PRD §6.6
-/// `attention`): its cause, and the fields of that cause: `lock`, or
-/// `outside_state` with `resources` and `message`.
+/// What to inspect when a seq needs attention. The cause determines which
+/// fields are present. A lock has `lock`, while `outside_state` has
+/// `resources` and `message`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Attention {
     pub cause: Cause,
@@ -184,9 +183,9 @@ pub struct HeldLock {
     pub holder: String,
 }
 
-/// The image a service runs (PRD §6.6 `builds`): its digest, whether this
-/// seq built it or reused it, the build that made it and that build's
-/// output.
+/// An image or asset bundle and the build that produced it. Reuse is
+/// limited to the same staging incarnation, so `from` always names this
+/// staging, even when the build ran in an earlier seq.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ImageBuild {
     /// What the stack runs: the image digest, which pins it; of an asset
@@ -339,7 +338,7 @@ pub fn parse_rfc3339(text: &str) -> Option<Duration> {
     Some(Duration::new(u64::try_from(secs).ok()?, nanos))
 }
 
-/// PRD §6.1: lowercase `[a-z][a-z0-9-]*`, 2–29 characters.
+/// A staging name matches `[a-z][a-z0-9-]*`, 2–29 characters.
 #[must_use]
 pub fn valid_name(name: &str) -> bool {
     let b = name.as_bytes();
@@ -386,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn names_follow_prd_6_1() {
+    fn staging_names_start_with_a_lowercase_letter_and_use_2_to_29_characters() {
         for ok in ["ab", "api-76", "a-", &"a".repeat(29)] {
             assert!(valid_name(ok), "{ok}");
         }

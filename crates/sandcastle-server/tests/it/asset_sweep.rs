@@ -1,12 +1,9 @@
-//! Sweeping asset bundles (milestone 11; `docs/removal.md`, the
-//! sweeper): an asset's sweep record, the holds of every path that gives it
-//! to a journal (each followed by a check that the registry holds it), its
-//! pins, and a removal by digest that goes past a point of no return
-//! (*deleting*) only while no hold landed, is finished only by its remover
-//! or, once that is confirmed dead and one interval passed, by a later pass,
-//! and never leaves a holder's artifact deleted. Each case is of one live
-//! incarnation (milestone 12): an update replaced the asset, and the old one
-//! is swept (its manifest alone) past its grace while the staging lives.
+//! Sweep the obsolete manifest by digest after an update and the grace
+//! period, while the staging is live (`docs/removal.md`). Each path that
+//! hands an asset to a journal must take a hold and check registry presence.
+//! The remover can enter `deleting` only without a competing hold. Only it
+//! can finish deletion unless it dies and a full interval passes. The next
+//! pass can then take over. A held asset must survive.
 
 use crate::common;
 

@@ -249,7 +249,7 @@ pub(super) fn pending(journal: &Journal) -> Option<u64> {
 }
 
 /// Marks the receipt that admitted the `pending` seq of `journal`
-/// superseded once a newer seq is admitted (PRD §7.4), its answer kept.
+/// superseded once a newer seq is admitted, its answer kept.
 // A receipt whose admitter has not stored its answer yet is only written
 // again ([`crate::receipts::supersede`]); its settlement reads
 // `journal.superseded` and stores it superseded.

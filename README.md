@@ -35,8 +35,7 @@ instance with [skills/use-sandcastle](skills/use-sandcastle/SKILL.md), both
 served over MCP too.
 
 Try or change it: the stand runs all of it on one machine against a fake GitHub
-([demo/README.md](demo/README.md)). How it works inside starts at
-[docs/system/overview.md](docs/system/overview.md), what it must be is
-[docs/PRD.md](docs/PRD.md), what is ahead [docs/roadmap.md](docs/roadmap.md).
+([demo/README.md](demo/README.md)). See the [overview](docs/system/overview.md) for how it works
+and the [roadmap](docs/roadmap.md) for open questions.
 
 License: [Apache-2.0](LICENSE).

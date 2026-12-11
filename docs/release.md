@@ -100,7 +100,10 @@ fault was GitHub's, run the failed jobs again in both cases
 When the fault is in the code or the workflow, a release that is not published
 is taken back: delete the tag and the draft, repair the fault and begin again at
 step 1 with the same version. A published one stays as it is, and the fault is
-repaired in the next version.
+repaired in the next version. This is a maintainer obligation even where
+the repository settings allow replacing assets. For example, the archived
+`v0.1.0` guide gives incorrect checksum instructions. Use the corrected
+instructions from `v0.1.1` for that check.
 
 What decides this is `xtask/src/release.rs`, which the gate tests on doubles
 of GitHub and the registry; `xtask/src/release/tools.rs` calls `gh` and
@@ -120,7 +123,7 @@ In the first change that follows it:
    version writes into the Store and its bundles, and the next release is tested
    to read it, no later one: an instance is upgraded one release at a time
    ([what the gate holds](upgrades.md#what-the-gate-holds),
-   [rules](system/rules.md#no-compatibility-before-a-release)). A recording of
+   [rules](system/rules.md#release-compatibility)). A recording of
    another version than the code's is a released one, never written again.
 3. `mise run record` makes `recorded/<next version>/`, which follows the code
    until that version is released in its turn.

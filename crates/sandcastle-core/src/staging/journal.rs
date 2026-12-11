@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{HeldLock, ResultBlock, Status};
 
-/// The record of one staging in the Store, `journal/<name>` (PRD §7.2, the
-/// part this milestone needs).
+/// The record at `journal/<name>`. Keeping the command, result and lease
+/// together lets the final write release the lease and publish the result
+/// atomically, conditional on this seq still being current.
 ///
 /// It holds what is shown, the command of the current (latest admitted) seq,
 /// the stack it is applied from, its expiry, the execution that runs and the
@@ -30,7 +31,7 @@ pub struct Journal {
     /// The expiry check, or the check of a closed basis, queued the current
     /// create's automatic `down`; they queue one per create, together.
     pub expired: bool,
-    /// The bundles (`bundles/<digest>`, PRD §9.4) whose apply may have
+    /// Bundle digests in this incarnation whose applies may have
     /// written the `IaC` state, oldest first: each apply's bundle is added
     /// before it runs, and one that succeeds leaves only itself, since the
     /// state then holds only what it manages. A destroy runs from the newest
@@ -40,7 +41,7 @@ pub struct Journal {
     pub bundles: Vec<String>,
     /// The bundle of the last apply that succeeded.
     pub good: Option<String>,
-    /// The lease of the staging's one execution (PRD §7.2): claimed when an
+    /// The lease of the staging's one execution: claimed when an
     /// execution is launched, taken by it, released in the write of the
     /// terminal status.
     pub lease: Option<Lease>,
@@ -92,8 +93,9 @@ pub struct Journal {
     pub untrusted: Vec<Untrusted>,
     /// The approved config the current seq was admitted under: its pins were
     /// resolved against it, and every execution of the seq takes its sources
-    /// (stack, `repos`, services) from it; `env` and `iac` come from the
-    /// config current when the execution starts, kept across its handoffs.
+    /// (stack, `repos`, services) from it; `env`, `env_secrets`, `read_state` and `iac`
+    /// come from the config current when the execution starts and stay
+    /// fixed across handoffs to newer seqs.
     pub config: crate::control::Current,
     /// When the newest command admitted for the name was issued, kept
     /// across its incarnations: a command issued before it is stale

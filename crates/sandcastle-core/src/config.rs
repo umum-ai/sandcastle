@@ -1,4 +1,4 @@
-//! The instance's two sources (PRD §12).
+//! Installation settings and version-controlled configuration.
 //!
 //! They are its *instance settings* ([`Settings`]), a local file `serve`,
 //! `reconcile` and `converge` start from, and the adopter's *config*
@@ -33,7 +33,7 @@ pub mod roots;
 mod secrets;
 mod settings;
 
-/// The adopter's config (PRD §12): one file in the control repository.
+/// The adopter's config takes effect only after approval.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     pub version: u32,
@@ -47,17 +47,16 @@ pub struct Config {
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     /// Variables of the `IaC` run's environment, each mapped to the name of
-    /// a secret the instance reaches (PRD §12): read for each run, never
-    /// kept.
+    /// a secret the instance reads afresh for each run. Only names persist.
     #[serde(default)]
     pub env_secrets: BTreeMap<String, String>,
     /// The build secrets a service's `build.secrets` may name, each id
-    /// mapped to its source (PRD §12): a secret the instance reaches, or
+    /// mapped to its source: a secret the instance reaches, or
     /// `builder-access-token`. A build gets each as a `BuildKit` secret;
     /// no value is kept, and none is part of a build key.
     #[serde(default)]
     pub build_secrets: BTreeMap<String, String>,
-    /// The long-lived states the stack reads the outputs of (PRD §12), in
+    /// The long-lived states whose outputs the stack reads, in config
     /// order: each a source the instance settings list. A run gets a file
     /// of each one's outputs only; nothing a run does reaches the source.
     #[serde(default)]
@@ -66,22 +65,22 @@ pub struct Config {
     pub services: BTreeMap<String, Service>,
     #[serde(default)]
     pub limits: Limits,
-    /// The long-lived infrastructure roots (PRD §14), in the config's order.
+    /// The long-lived infrastructure roots in configuration order.
     #[serde(default)]
     pub roots: Roots,
 }
 
-/// PRD §12 `limits`; durations are written as `72h`, `2m`, `30s`.
+/// Staging limits. Write durations as `72h`, `2m` or `30s`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Limits {
     /// How long a staging lives after its create: `expires_at = created + ttl`.
     #[serde(default = "default_ttl", deserialize_with = "duration")]
     pub ttl: Duration,
-    /// How often `serve` checks for stagings past their `expires_at` (PRD §7.5).
+    /// Interval between reconciler passes when `serve` runs the loop.
     #[serde(default = "default_expiry_interval", deserialize_with = "duration")]
     pub expiry_interval: Duration,
-    /// How many stagings may be live (not destroyed; failed counts) at once: a
-    /// create of a new or destroyed name past it is refused (PRD §7.4).
+    /// A create needs a free slot unless it updates a live staging.
+    /// Failed stagings and those waiting for a human still occupy a slot.
     #[serde(default = "default_stagings", deserialize_with = "positive")]
     pub stagings: usize,
 }
@@ -153,7 +152,7 @@ pub struct LocalCloud {
     pub instance: String,
     /// Directory the local adapter owns: store, sources, `IaC` state.
     pub data: String,
-    /// `host:port` of the instance's OCI registry (the `Registry` of PRD §8),
+    /// `host:port` of the instance's OCI registry,
     /// spoken to over plain HTTP with no authentication: asset bundles are
     /// pushed to and pulled from it. `stack-up` starts one per `EPIC_ID`.
     #[serde(default)]
@@ -299,7 +298,7 @@ pub struct Build {
     pub secrets: Vec<String>,
 }
 
-/// What a build produces (PRD §9.3).
+/// What a service build produces.
 ///
 /// It is an image, or an asset bundle (the files of the `target` stage,
 /// pushed to its staging incarnation's repository of the instance's
@@ -427,8 +426,7 @@ impl Config {
         problems.extend(secrets::problems(&config));
         problems.extend(read_state::problems(&config));
         problems.extend(roots::problems(&config.roots, &config.repos));
-        // repos is everything Sandcastle may fetch (PRD §12): the stack's
-        // and the services' own repositories too
+        // The fetch allowlist also covers the stack and the services themselves.
         let stack = std::iter::once((config.stack.repo.as_str(), "the stack's".to_owned()));
         let services = config
             .services

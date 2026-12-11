@@ -1,4 +1,4 @@
-//! The sweeper (milestone 9, per incarnation since milestone 12): the last
+//! The sweeper works within one incarnation. The last
 //! part of every reconciler pass removes what a live staging made and an
 //! update moved past (an image Sandcastle issued tags for, with those tags
 //! and the `builds/` entries naming its ID, and a bundle) once unreferenced

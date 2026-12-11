@@ -6,17 +6,23 @@ A foreign lock, containers outside the state and the link password, walked on th
 
 An apply or a destroy holds the staging's state lock, a record the local
 adapter keeps beside the state file, and a lock that no dead execution of the
-staging left ends the seq `needs_attention` ([PRD §10](../docs/PRD.md);
-`unlock`: [REST](../docs/rest.md#calls), [the CLI](../docs/cli.md)). On the
+staging left ends the seq `needs_attention`. See `unlock` in
+[REST](../docs/rest.md#calls) and [the CLI](../docs/cli.md#needs_attention-and-unlock). On the
 stand the state directory is `$SANDCASTLE_DATA_DIR/data/state`. For the
 staging `<name>` it holds `<name>.tfstate`, the state; `<name>.lock`, the
 record, one JSON object `{"id": "<16 hex>", "holder": "<holder>"}` that exists
 only while someone holds the lock (Sandcastle's executions write a random id
-and their execution id as holder; anyone may put any text); and `<name>.guard`,
+and their execution id `<pid>@<start time>` as holder; a foreign writer may use any text); and `<name>.guard`,
 an empty file whose exclusive `flock` serialises every take, release and read
 of the record, and stays after a destroy. Every hand edit of the record goes
 under that `flock` (`flock(1)`), as the walk does; a record that is not that
 JSON object fails the apply or destroy as an error naming the file.
+
+A release checks the generation derived from the file's device, inode,
+size, modification time and change time. A rewritten lock survives even
+if the writer reused the same id. OpenTofu also takes its own `fcntl`
+lock on the state file. Contention there gives a tool failure (`failed`),
+separate from Sandcastle's `needs_attention` handling.
 
 The walk leaves a foreign lock by hand, so that each update or destroy
 meets it. It runs on a stand whose stack content is trusted (a fresh stand's
@@ -139,7 +145,7 @@ Before an apply, a container labelled with the staging and the instance
 (`sandcastle=<name>`, `sandcastle-instance=<EPIC_ID>`) that no managed
 `docker_container` resource of the staging's state is, matched by its id,
 ends the seq `needs_attention` with `attention.cause` `outside_state`,
-nothing applied ([PRD §10](../docs/PRD.md), *Resources outside the state*).
+nothing applied. See the [CLI recovery commands](../docs/cli.md#needs_attention-and-unlock).
 Each entry of `attention.resources` has the container's `name`, its full
 `id` and `import`, a command for a POSIX shell on the instance's host: with
 `<address>` replaced by the stack's resource address of that container,

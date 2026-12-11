@@ -4,11 +4,9 @@
 
 ## Pull requests on the stand
 
-The walk of `#<PR>` refs on [the stand's pull requests](README.md#pull-requests-of-demohello),
-over the CLI, REST, MCP and by comment, numbered by the criteria of
-milestone 33; the blocks marked 34 (a number past `u64`, the merged `#6`)
-are milestone 34's. It runs on a stand started as the walks start it
-(the product's `limits.ttl` and `limits.expiry_interval`, `limits.stagings` 3); on a fresh one the first create
+Try `#<PR>` refs on [the stand's pull requests](README.md#pull-requests-of-demohello)
+through the CLI, REST, MCP and comments. Start with the default `limits.ttl`
+and `limits.expiry_interval` and set `limits.stagings` to 3. The first create
 waits for the approval of the stack and web's module, which `ready`
 gives at once. Each staging that stands alone is destroyed before the next
 is created; a create, its push and its update run together, the `ready`
@@ -128,7 +126,7 @@ for n in 99 1; do
   "$cli" status none-$n                           # not_found (exit 1)
 done
 
-# 34. a number past u64: refused as a number of no PR, never resolved as a branch,
+# A number past u64: refused as a number of no PR, never resolved as a branch,
 # on a never-used name and as an update of pr-closed; the stagings unchanged
 big=99999999999999999999
 before=$("$cli" list; "$cli" status pr-closed); rbefore=$(rest /stagings)
@@ -142,7 +140,7 @@ done
 "$cli" status huge                                # not_found (exit 1)
 "$cli" destroy pr-closed && "$cli" wait pr-closed # status: destroyed
 
-# 34. the merged #6: its last head, over the CLI and by comment
+# The merged #6: its last head, over the CLI and by comment
 curl -sS "$gh/repos/demo/hello/pulls/6" | jq -c '{state, merged, sha: .head.sha}'   # {"state":"closed","merged":true,"sha":"<$(pr_head 6)>"}
 "$cli" create pr-merged hello=#6 && "$cli" wait pr-merged   # status: ready
 "$cli" status pr-merged | pinned                  # requested: '#6' / sha: <$(pr_head 6)>
@@ -172,13 +170,10 @@ body 2 "$b17"                                     # â€¦ bound to demo/hello#1 â€
 "$cli" destroy bind && "$cli" wait bind           # status: destroyed
 ```
 
-18 to 21: the walks of the CLI, REST, MCP and commands by comment above
-pass unchanged, each on its own stand as it says.
-
 ## Commands by comment on pull requests
 
-The walk of [commands by comment on a pull request](../docs/github.md#composition-from-a-basis),
-the PR as basis, numbered by the criteria of milestone 35. A command on
+A [command on a pull request](../docs/github.md#composition-from-a-basis)
+uses the PR as its basis. A command on
 `#3` (open, head `pr-greeting`) composes `hello-3`: `hello` at `#3`'s head
 branch, `web` at `demo/web`'s branch of the same name (`pr-greeting`, whose
 page shows `web from pr-greeting`), `site` at its default branch, the stack
@@ -337,20 +332,18 @@ curl -sS "$SANDCASTLE_PR_PAGE" | grep -o '<p id="pull">[^<]*'   # <p id="pull">h
 "$c" demo-agent 3 'sandcastle destroy' >/dev/null   # hello-3 destroyed: the stand as it was
 ```
 
-14: the walks of commands by comment on issues ([above](comments.md#each-criterion-on-the-stand),
-basis the issue, default name `<repo>-<N>`, overrides and default branches
-only) and of `#<PR>` refs ([above](#pull-requests-on-the-stand)) pass
-unchanged, each on its own stand as it says.
+For [commands on issues](comments.md#creating-and-destroying-a-staging-by-comment),
+the issue is the basis and the default name is `<repo>-<N>`. See also
+[explicit pull request refs](#pull-requests-on-the-stand).
 
 ## Linked pull requests on the stand
 
-The walk of [the open PRs linked to a basis](../docs/github.md#composition-from-a-basis),
-numbered by the criteria of milestone 44, on [the stand's fixtures for
-them](README.md#pull-requests-of-demohello): issue `#7` of `demo/hello`,
-closed by `demo/web#1` and the newer `demo/web#2` (both open); issue `#8`,
-named only by the closed `demo/web#3`, the merged `#4` and the fork's `#5`;
-the PR `#9` (head `pr-basis`), which the open `#10` (head `pr-fixes`)
-names with `Fixes #9`. It runs on a stand started as the walks start it,
+To see how [linked PRs affect a staging](../docs/github.md#composition-from-a-basis),
+use [the stand's fixtures](README.md#pull-requests-of-demohello). Two open
+PRs close `demo/hello#7`, `demo/web#1` and the newer `demo/web#2`. Issue
+`#8` is named only by the closed `demo/web#3`, the merged `#4` and the fork's
+`#5`. PR `#9` (head `pr-basis`) has a link from the open `#10` (head
+`pr-fixes`) with `Fixes #9`. Use the usual settings
 with the helpers of [the walk above](#commands-by-comment-on-pull-requests)
 (`post`, `until_shows`, `svc`, `field`, `id`); on a fresh stand approve
 the first wait as there. Each block destroys what it created.
@@ -397,8 +390,8 @@ d=$(post 9 'sandcastle destroy'); until_shows 9 "$d" destroyed
 
 ## A closed basis on the stand
 
-The walk of [the `down` of a closed basis](../docs/github.md#when-the-basis-closes),
-numbered by the criteria 6 to 10 of milestone 44, with the helpers of
+The walk of [automatic teardown when a basis closes](../docs/github.md#when-the-basis-closes)
+uses the helpers of
 [the walk above](#linked-pull-requests-on-the-stand), on a stand started
 as the walks start it (the product's `limits.ttl` and `limits.expiry_interval`): a
 close and the pass after it run back to back, and when

@@ -1,4 +1,4 @@
-//! The documents an adopter reads (PRD §15: the README, `docs/guide/`, the skills), held to what the
+//! The documents an adopter reads (the README, `docs/guide/`, the skills), held to what the
 //! code takes: their links, the commands by comment, the configs, the reference's keys and the order
 //! of a human's steps. The commands for a shell are the binary's tests' (`src/main.rs`).
 
@@ -110,41 +110,61 @@ async fn every_command_by_comment_is_taken() {
     assert!(taken > 0);
 }
 
-/// A human's steps are the same, in the same order, in the install guide and in the adoption skill,
-/// and in the order of PRD §15.
+/// The bootstrap takes the App credentials and approvers. A staging can
+/// request `IaC` approval only after the first config takes effect.
 #[test]
 fn a_humans_steps_have_one_order() {
     let guide = read("docs/guide/install.md");
-    let numbered = |line: &str| {
-        let (number, title) = line.split_once(". ")?;
-        number.parse::<u32>().ok().map(|_| title.to_owned())
-    };
-    let steps: Vec<String> = (guide.lines())
-        .filter_map(|line| numbered(line.strip_prefix("## ")?))
-        .collect();
     let skill = read("skills/adopt-sandcastle/SKILL.md");
-    let asked = skill.split("\n## 3. ").nth(1).unwrap();
-    let titles: Vec<String> = (asked.lines())
-        .filter_map(numbered)
-        .map(|step| step.split("**").nth(1).unwrap().to_owned())
+    let numbered = |line: &str| {
+        line.split_once(". ")
+            .is_some_and(|(n, _)| n.parse::<u32>().is_ok())
+    };
+
+    let sections: Vec<_> = guide
+        .split("\n## ")
+        .skip(1)
+        .filter(|s| numbered(s))
         .collect();
-    assert_eq!(steps, titles);
-    let prd = read("docs/PRD.md");
-    let human = prd.split("what only a human can do").nth(1).unwrap();
-    let words = human.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut rest = words.as_str();
-    for (step, said) in steps.iter().zip([
-        "cloud account and billing",
-        "creating and installing the App",
-        "choosing approvers",
-        "applying the bootstrap",
-        "approving the first config",
-        "the first IaC",
-    ]) {
-        let found = rest.split_once(said);
-        rest = found
-            .unwrap_or_else(|| panic!("{step}: {said} in {rest}"))
-            .1;
+    let handoff = skill
+        .split("\n## ")
+        .find(|s| s.contains("sandcastle create-app") && s.lines().skip(1).any(numbered))
+        .expect("the handoff must include the App creation command");
+    let lines: Vec<_> = handoff
+        .lines()
+        .skip(1)
+        .skip_while(|line| !numbered(line))
+        .collect();
+    let items: Vec<_> = lines
+        .chunk_by(|_, next| !numbered(next))
+        .map(|step| step.join(" "))
+        .collect();
+
+    let actions = [
+        ["project", "billing"],
+        ["sandcastle create-app", "install"],
+        ["approver", "account"],
+        ["bootstrap/gcp", "apply"],
+        ["sandcastle config", "sandcastle approve-config "],
+        ["awaiting_approval", "sandcastle approve "],
+    ];
+    for (source, steps) in [
+        ("install guide", sections),
+        ("adoption skill", items.iter().map(String::as_str).collect()),
+    ] {
+        assert_eq!(steps.len(), actions.len(), "{source}");
+        for (step, required) in steps.into_iter().zip(actions) {
+            let words = step
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            for action in required {
+                assert!(
+                    words.contains(action),
+                    "{source}: expected {action} in {step}"
+                );
+            }
+        }
     }
-    assert_eq!(steps.len(), 6);
 }

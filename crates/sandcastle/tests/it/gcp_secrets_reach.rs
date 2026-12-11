@@ -1,7 +1,6 @@
-//! The reach of `env_secrets` on `gcp` settings (PRD §12): judged from
-//! Secret Manager's metadata alone on every pass and at `approve-config`,
-//! and a secret that cannot be read after the approval fails the run at its
-//! step.
+//! Each pass and `approve-config` check `env_secrets` against Secret Manager
+//! metadata alone. Losing access after approval must fail the step that
+//! needs the secret.
 
 use sandcastle_core::{config::config_id, faults::Faults, staging::Status};
 use serde_json::{Value, json};

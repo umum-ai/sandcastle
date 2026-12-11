@@ -6,10 +6,11 @@ jobs a staging's state does not hold.
 
 ## Recovery
 
-A pass recovers a dead execution on `gcp` as on the local adapter (PRD
-§10), with no manual action. Cloud Run may report an execution cancelled
-and still start its container afterwards (seen live in 49's walk), so its
-report alone proves no death. An execution that took the lease renews it
+A reconciler pass automatically recovers dead staging executions. Cloud Run
+can start a container after reporting its execution cancelled. The pass
+therefore checks both the execution and the lease.
+
+An execution that took the lease renews it
 every 30 s while it runs (`LEASE_RENEW`, a write conditional on the
 generation read), and counts dead only once Cloud Run reports it ended (its
 one task succeeded, failed or cancelled) or does not know it (a get answers
@@ -40,8 +41,8 @@ left on Cloud Build is found by its attempt tag (`builds.list`,
 `tags="<attempt>"`): still `WORKING`, it is waited for; ended `SUCCESS`, its
 image and its `logUrl` are taken, and nothing is submitted again. The
 pending bundle of an apply it left is replayed alone, launched with no token
-(above). The acceptance tests `gcp_recovery` and `gcp_recovery_locks` hold
-each, stopping the execution at a fault-injection point or by cancelling or
+([GitHub access](gcp.md#the-executions-github-token)). The acceptance
+tests `gcp_recovery` and `gcp_recovery_locks` cover these cases, stopping the execution at a fault-injection point or by cancelling or
 deleting it on the Cloud Run double.
 
 ## Mid-migration
@@ -54,10 +55,9 @@ every page, and awaits each that has no `completionTime`, whichever start or
 seq launched it, then runs the job anew (a migration reruns on every
 apply, so it is replay-safe: [the skill](../skills/use-sandcastle/SKILL.md)).
 It awaits, never cancels: a migration stopped half-way may leave half its
-changes, and Cloud Run may start a cancelled execution's container late (as
-49's walk saw of converge's), which would then run beside the new one. Two
-executions of one job never run at once, and the seq reaches `ready` with no
-manual action. A dead start that had found the job changed right after its
+changes, and Cloud Run may start a cancelled execution's container late,
+which would then run beside the new one. Waiting prevents overlaps and
+lets the seq reach `ready` without manual action. A dead start that had found the job changed right after its
 start ([migrations](gcp-migrations.md)) and died before it recorded that
 failure is recovered the same: nothing tells the next start of it, which
 awaits the execution, checks the job as it is now and, unless it refuses it,
@@ -90,9 +90,10 @@ Sandcastle does not infer): a `GET` must still answer the `uid` found, and
 the `DELETE` carries the `etag` that `GET` answered, which Cloud Run
 refuses (`409`) once the service changed or another took its name; its
 `Operation` is awaited, then the bundle is applied and creates the service
-anew. This is 49's failure: a late container that created the service and
-was stopped before the state recorded it recovers alone, one service left;
-the stack's migration job it created is deleted and made anew the same way.
+anew. This recovers even when a late container stopped between creating
+the service and recording it in the state. The same applies to the stack's
+migration job.
+
 A service no start of the seq created (there before its first start, or
 made by another identity) ends the seq `needs_attention` (`outside_state`,
 nothing applied) and is left untouched, also when the dead start's own was
@@ -184,25 +185,14 @@ that Google sets and the module cannot; the task's timeout, 180 s, leaves
 the rest of the 5 minutes to it. A retried pass need not end before the
 next tick: a pass takes over nothing a live one holds.
 
-### The two 401s of 49's walk
+### Scheduler authentication failures
 
-Two ticks of 49's walk on `fixmate-r0` were refused by the Run API with
-401 (the Scheduler's log: `UNAUTHENTICATED`, `URL_ERROR-ERROR_AUTHENTICATION`),
-at 00:00:03 and 00:15:16 on 2026-12-08; every other tick of both stands
-of that walk got 200 (read with `gcloud logging read`, decision 4). What
-was checked in `bootstrap/gcp` and found right: the token is OAuth (the
-Run API takes no OIDC token) of scope `cloud-platform`, minted for the
-service identity, which holds `run.invoker` on the reconcile job (a
-missing role answers 403, not 401), and the project's Cloud Scheduler
-service agent holds `roles/cloudscheduler.serviceAgent`, which may mint it
-(without it every tick would fail). Both refusals came on the walk's second
-stand: its teardown at 23:31 deleted the service identity, and its second
-`gcp-up` created one under the same email at 23:43, the reconcile job and
-its grant at 23:58:03, the Scheduler job at 23:58:15; the first refused
-tick came two minutes later, the second after two that passed. A grant
-not yet in effect would answer 403, and a token minted for an identity
-deleted minutes before under the same email is the likeliest cause left
-(Google warns that a new service account reusing a deleted one's name may
-be confused with it for a while); that is unverified. The cause stays
-unknown, and nothing in the module could be shown wrong: the retries above
-are the repair, a refused tick being tried again within seconds.
+A tick can fail with HTTP 401 (`UNAUTHENTICATED` in the Scheduler log)
+even when other ticks succeed. Check the Scheduler's OAuth scope
+(`cloud-platform`), the service identity's `run.invoker` grant on the
+reconcile job and the Scheduler service agent's
+`roles/cloudscheduler.serviceAgent` grant. A missing invoker grant would
+normally give 403. The cause of intermittent 401s after recreating a
+service account under the same email remains unknown. Reuse of the email
+is a possible explanation. Scheduler retries limit the delay, but their
+effectiveness against this failure is unverified on Google Cloud.

@@ -1,4 +1,4 @@
-//! Bundles, `bundles/<incarnation>/<digest>` (PRD §9.4): what one apply ran.
+//! Bundles, `bundles/<incarnation>/<digest>`: what one apply ran.
 //!
 //! A bundle holds it whole, so that destroy, expiry and the replay of a dead
 //! apply run from the Store alone and fetch nothing from GitHub. The digest
@@ -263,7 +263,7 @@ pub type Layout = (
 );
 
 /// The files, root module directory, module entries and overrides of a
-/// bundle (PRD §9.4).
+/// bundle.
 ///
 /// The stack's closure `stack` of its directory `path`
 /// at its repository paths (under [`ROOT_STACK`] for a stack at the root),

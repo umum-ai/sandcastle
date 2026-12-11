@@ -1,9 +1,7 @@
-//! The base advanced once every selected root is applied (PRD §14,
-//! docs/roots.md): one `updateRefs` with the write token moves the base
-//! fast-forward from the planned base to Sandcastle's merge commit, and the
-//! PR reads merged; a lost answer or a pass stopped before recording it is
-//! recorded merged by the next pass with no second write; a recorded merge
-//! stays when the base advances after.
+//! After all selected roots apply, one `updateRefs` with the write token
+//! fast-forwards the planned base to the merge commit. GitHub shows the PR
+//! as merged. A lost answer or interrupted pass must recover that outcome
+//! without a second write. Further base moves preserve the merge record.
 
 use std::sync::Arc;
 

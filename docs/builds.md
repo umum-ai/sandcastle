@@ -7,7 +7,9 @@ registry. What happens to them later: [bundles](bundles.md),
 
 ## One incarnation's artifacts
 
-Nothing is shared between stagings. A staging's incarnation is its name from a
+Only the builder's layer cache can be shared across stagings (decision 8).
+The instance is a single trust domain for that cache. Staging artifacts
+are never promoted to production. A staging's incarnation is its name from a
 create to the destroy that ends it, named by the name and the seq of that
 create (the journal keeps seqs through a destroy, so a name created again is a
 new incarnation). Everything a build makes or the staging applies belongs to
@@ -21,9 +23,13 @@ repository.
 
 ## Build keys
 
-Builds are keyed (PRD §9.3): an image's key hashes its build inputs (the
-context's contents, Dockerfile, target, templated args, output kind, builder
-version), never the commit SHA, within its incarnation. Only a `builds/` entry
+The build key hashes paths, contents and executable bits in the context,
+the Dockerfile, target, arguments after `{name}` substitution, output kind
+and builder version. The stack receives the commit SHA in `refs` at runtime.
+Keeping it out of build arguments lets updates with identical inputs reuse
+a build. A floating base tag can change without changing this key.
+
+Only a `builds/<incarnation>/<key>` entry
 of the same incarnation that an execution wrote after a successful build is a
 hit (an update reuses what an earlier seq of it built: `from` names that seq);
 a miss is claimed create-if-absent and built once, others of the incarnation
@@ -40,12 +46,10 @@ events ([gcp](gcp.md#builds-state-and-remnants)).
 ## Build secrets
 
 A service's `build.secrets` names ids of the config's `build_secrets`, each
-mapped to a source (PRD §12); the build gets each as a BuildKit secret, which
+mapped to a source. The build gets each as a BuildKit secret, which
 its Dockerfile mounts (`RUN --mount=type=secret,id=<id>`). The build request
-carries the ids and their sources, never a value, and the key stays PRD
-§9.3's: no id, source or value is hashed, so two builds that differ only in a
-secret's binding or value hit the same key, and a value changed alone reuses
-the build. On the local adapter `Buildx` reads each source from the
+carries the ids and their sources, never a value. The key excludes all
+three. Changing only the binding or rotating a secret reuses the build. On the local adapter `Buildx` reads each source from the
 instance's env file when the build runs (a name it lost fails `build`,
 naming it) and gives `buildx` `--secret id=<id>,env=<var>`, the value in that
 process's environment alone; before the output is kept (a success's log behind
@@ -63,12 +67,11 @@ in a form other than the literal value, and Google's own build log.
 ## Asset bundles
 
 A service whose build has `output: assets` (and a `target`) is built into an
-asset bundle (PRD §9.3): the stage's files exported with `--output type=local`
-and pushed as an OCI artifact to the instance's `Registry` (PRD §8; on the
-local adapter a registry container of the stand, spoken to with `oci-client`
-over plain HTTP at `cloud.local.registry`, by every execution whoever launched
-it), in a repository of its incarnation under the instance's
-(`sandcastle/<instance>-i/…`), addressed by its digest. A builder that
+asset bundle. The stage is exported with `--output type=local` and
+published as an OCI artifact of type `application/vnd.sandcastle.assets.v1`
+with an empty config and one gzipped tar layer. Its repository belongs to
+the incarnation (`sandcastle/<instance>-i/…`). The local adapter uses
+`oci-client` over plain HTTP at `cloud.local.registry`. A builder that
 publishes (`Builder::publishes`: Cloud Build on Google Cloud,
 [gcp](gcp.md#asset-builds)) pushes the bundle itself: the core gives its
 request a destination, the attempt's tag in the incarnation's repository
@@ -102,8 +105,7 @@ asset its pending bundle pins, one gone failing it: "no longer in the
 registry: the replay cannot apply it"), and in a destroy before each bundle's
 destroy ([bundles](bundles.md#running-from-a-bundle)). The bundle records the
 digest, never the path, so destroy and replay pull again and fetch nothing
-from GitHub. The files are the service's, built from its untrusted code (PRD
-§11.1): unpacking (`sandcastle_core::assets::unpack`, every adapter's)
+from GitHub. The files come from untrusted service code. Unpacking (`sandcastle_core::assets::unpack`, every adapter's)
 refuses, before it writes anything, an archive holding a symbolic or hard link
 that resolves outside the directory (an absolute target, or one climbing out
 through `..`, through the archive's other links); a hard link to a symbolic

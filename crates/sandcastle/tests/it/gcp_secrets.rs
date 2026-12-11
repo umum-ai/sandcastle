@@ -1,6 +1,5 @@
-//! The config's `env_secrets` on `gcp` settings (PRD §12): each variable
-//! mapped to a Secret Manager secret the settings grant, read again with the
-//! converge identity for every `IaC` run, and by `import` with the
+//! On Google Cloud, every `IaC` run resolves `env_secrets` again from Secret
+//! Manager. Converge uses the deployer identity and `import` uses the
 //! operator's own credential.
 
 use std::{sync::Arc, time::Duration};

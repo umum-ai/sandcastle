@@ -1,4 +1,4 @@
-//! The config's `read_state` checked offline (PRD §12): each entry's form
+//! Offline validation of `read_state` checks each entry's form
 //! only, `gs://<bucket>/<prefix>` or an absolute path. Whether the instance
 //! reaches it is judged on every pass and at approval
 //! ([`crate::providers::SharedStates`]).

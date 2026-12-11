@@ -1,6 +1,5 @@
-//! The `Jobs` on Cloud Run jobs (PRD §8): a migration is an execution of the
-//! Cloud Run job the stack declares under `migrate`, by its short name, in
-//! the instance's project and region (Admin API v2).
+//! Each migration executes the Cloud Run job the stack names under `migrate`.
+//! Resolve that short name within the instance's project and region (Admin API v2).
 //!
 //! A run of the job `job` for the staging `name`:
 //!

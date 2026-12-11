@@ -1,12 +1,11 @@
 # Google Cloud: long-lived roots
 
-The long-lived roots (PRD §14, [roots](roots.md)) on the `gcp` adapter
-([gcp](gcp.md)). `bootstrap/gcp` makes for them an identity of their own, the
-Cloud Run job of their runs and the grants that part their records and states
-from the stagings' (`bootstrap/gcp/roots.tf`); their runs are executions of
-that job, marked, renewed and fenced as below. The passes that start and
-settle them are `sandcastle reconcile`'s, launched at once by each command and
-each run's end, and by the tick ([passes](gcp-passes.md)).
+On [Google Cloud](gcp.md), [long-lived roots](roots.md) have their own
+identity and Cloud Run job. The grants in `bootstrap/gcp/roots.tf` separate
+their records and states from staging records and states. Each run is an
+execution of that job, marked, renewed and fenced as described below.
+A [reconciler pass](gcp-passes.md) starts or settles runs after each
+command, when a run ends and at the scheduled tick.
 
 ## The identity and its grants
 

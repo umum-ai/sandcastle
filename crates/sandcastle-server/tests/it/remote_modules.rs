@@ -1,9 +1,6 @@
-//! Remote modules (PRD §11.1; milestone 23): a `module` source of GitHub
-//! git form, its repository in the config's `repos` and pinned to a full
-//! commit SHA, is fetched at that commit through Sandcastle's GitHub
-//! client and belongs to the component that calls it: its files and commit
-//! in the component's digest and approval, its copy in the bundle, which an
-//! override file of Sandcastle's own points the call at when materialised.
+//! A GitHub module must name a repository in `repos` and pin a full commit
+//! SHA. The calling component's digest and approval include the fetched
+//! files and commit. An override redirects the call to the bundled copy.
 
 use crate::common;
 

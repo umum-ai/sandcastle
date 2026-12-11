@@ -65,8 +65,8 @@ enum Command {
     /// check every `limits.expiry_interval` (local adapter; on gcp the
     /// scheduled `reconcile` does that, and `serve` runs no pass).
     Serve {
-        /// The instance settings file; the config is the control
-        /// repository's file they name (PRD §12).
+        /// The local instance settings file. Its control.repo and
+        /// control.path locate the project config on GitHub.
         #[arg(long)]
         settings: PathBuf,
         #[arg(long, default_value = "127.0.0.1:8080")]

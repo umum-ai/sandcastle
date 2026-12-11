@@ -1,4 +1,4 @@
-//! The Store on Cloud Storage (PRD §8).
+//! The Store on Cloud Storage's JSON API.
 //!
 //! One object per key in the Store's bucket, every write and delete conditional on the object's generation
 //! (`ifGenerationMatch`, 0: only if absent), through the JSON API.

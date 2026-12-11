@@ -1,8 +1,6 @@
-//! What a dead apply left outside the state (PRD §10): a container the
-//! instance created since the seq's first start is the dead start's, and
-//! the replay of its pending bundle removes it (by its id) and applies; a
-//! labelled container there before that start is not, and still ends the
-//! seq `needs_attention`, left where it is.
+//! On replay, a pending bundle removes a labelled container by id only if
+//! the instance created it since the seq's first start. An older container
+//! outside the state stays in place and requires `needs_attention`.
 
 use super::*;
 

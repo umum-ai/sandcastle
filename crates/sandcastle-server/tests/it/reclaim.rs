@@ -1,5 +1,5 @@
-//! Reclaiming the registry's stored bytes (milestone 13;
-//! `docs/reclaim.md`): once an incarnation is removed, the data of every
+//! Reclaiming the registry's stored bytes (`docs/reclaim.md`).
+//! Once an incarnation is removed, the data of every
 //! blob and manifest it pushed is freed by a reconciler pass, in `serve` and
 //! in `sandcastle reconcile`, unless a repository still links it; one run at
 //! a time, resumed through its end when its holder dies or fails, its lines

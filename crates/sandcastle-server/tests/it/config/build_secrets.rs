@@ -1,8 +1,6 @@
-//! The config's `build_secrets` checked on the local adapter (PRD §12,
-//! criterion 5): an id a service names that `build_secrets` lacks, a
-//! malformed id or source, and a source the env file does not hold are
-//! problems of the pending config, named, judged on every pass and at
-//! approval, which refuses them.
+//! On every pass and at approval the local adapter checks that each service's
+//! secret id is declared, each id and source is valid and the env file
+//! contains the source. Errors appear on the pending config and block approval.
 
 use super::*;
 

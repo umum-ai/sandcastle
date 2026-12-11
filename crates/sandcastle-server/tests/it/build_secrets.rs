@@ -1,9 +1,7 @@
-//! The config's `build_secrets` on the local adapter (PRD §9.3, §12): a
-//! service's build gets each secret its `build.secrets` names as a
-//! `BuildKit` secret of its `buildx` build, read from the instance's env
-//! file when the build runs, in the build process's environment alone; the
-//! output kept has each value replaced; the key holds none; a value changed
-//! alone reuses the build; a name the env file lost fails `build`.
+//! The local adapter reads `build.secrets` from the instance's env file when
+//! the build runs. Only the build process receives the values, as `BuildKit`
+//! secrets. Kept output masks them and the build key excludes them. Changing
+//! only a value reuses the build. A missing value fails the build step.
 
 use crate::common;
 
@@ -76,7 +74,7 @@ async fn kept_nowhere(h: &Harness, value: &str) {
     assert_eq!(holding(h, value), [] as [String; 0]);
 }
 
-/// Criterion 1: the build gets `pkg_token` as `--secret
+/// The build gets `pkg_token` as `--secret
 /// id=pkg_token,env=<var>`, its value in the process's environment alone;
 /// its printed value is replaced in the linked log; no record, event,
 /// reply, bundle or link holds it. A failed build's log and excerpt have it
@@ -156,7 +154,7 @@ async fn build_secrets_local_mount_the_asset_export() {
     kept_nowhere(&h, VALUE).await;
 }
 
-/// Criterion 4: when only a secret's value changes, an update of the same
+/// When only a secret's value changes, an update of the same
 /// staging hits the build index: no new build runs.
 #[tokio::test]
 async fn build_secrets_reuse_when_only_a_value_changes() {
@@ -177,7 +175,7 @@ async fn build_secrets_reuse_when_only_a_value_changes() {
     );
 }
 
-/// Criterion 6: with two build secrets approved and reached, a build whose
+/// With two build secrets approved and reached, a build whose
 /// second source the env file has lost fails `build` naming that source,
 /// with no value; `buildx` never runs.
 #[tokio::test]

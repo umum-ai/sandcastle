@@ -26,8 +26,8 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 url.workspace = true
 
 [features]
-# The in-process doubles of the Google APIs (PRD §13), for the tests of this
-# crate and of the wiring; never in the binary.
+# Tests of the adapter and its wiring use in-process Google API doubles.
+# Keep them out of the product binary.
 double = ["dep:axum", "dep:http-body-util", "dep:sha2"]
 
 [dev-dependencies]

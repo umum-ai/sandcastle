@@ -1,11 +1,9 @@
-//! Asset bundles (milestone 10, part 1; PRD §8 `Registry`, §9.3, §9.4): a
-//! service whose build has `output: assets` is built into the files of its
-//! target stage, pushed to the instance's registry as an artifact by digest,
-//! keyed, claimed and recovered like an image, in a repository of its
-//! staging's incarnation and reused only by it (milestone 12); pulled by
-//! digest into `assets{svc}` before every apply, destroy and replay; removed
-//! with its staging; swept by digest (milestone 11: the cases of its removal
-//! by the sweeper are `asset_sweep.rs`).
+//! For `output: assets`, export the target stage as files and push them as
+//! an OCI artifact by digest. The build index, claims and recovery follow the
+//! same rules as for images. Only this incarnation may reuse its artifacts.
+//! Every apply, replay and destroy pulls the pinned artifact into `assets`
+//! for the service. Destroy removes it. See `asset_sweep.rs` for removal of
+//! obsolete bundles while a staging is live.
 
 use crate::common;
 

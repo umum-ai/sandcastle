@@ -1,6 +1,6 @@
-//! `import` on the `gcp` adapter: the command a seq `needs_attention` for a
-//! Cloud Run service outside the staging's state names (PRD §10), run by a
-//! human once the execution has ended, from a directory of their own.
+//! When `needs_attention` reports a Cloud Run resource outside the
+//! staging's state, the operator supplies its resource address and runs
+//! the given `import` command in a fresh directory after the execution ends.
 //!
 //! It stands alone: it reads the staging's recorded bundle from the Store
 //! (the stack and its modules as applied, the inputs, the `IaC`

@@ -86,9 +86,9 @@ async fn the_tool_descriptions_say_how_request_ids_and_superseded_seqs_behave() 
     assert!(output.to_string().contains("\"superseded\""), "{output}");
 }
 
-/// `create_staging` and its `overrides` input state the composition order
-/// (PRD §6.1): an override, a linked PR, a branch named like a PR basis's
-/// head branch, the default branch.
+/// Both `create_staging` and `overrides` must explain the precedence of an
+/// explicit override, the newest linked open PR, a matching head branch
+/// and the default branch, in that order.
 #[tokio::test]
 async fn create_stagings_description_states_the_composition_order() {
     let harness = Harness::new();

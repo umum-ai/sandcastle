@@ -1,11 +1,7 @@
-//! The `IaC` binary an execution runs (PRD §9.2, `docs/bundles.md`): the
-//! shipped `tofu` with no download, another version downloaded from the
-//! release source, verified against its published checksum and kept, and
-//! exactly the bundle's executable for a replay and a destroy; Terraform the
-//! same way from `HashiCorp`'s releases (`terraform_releases`), never the
-//! shipped `tofu`. Only the release source's fetch and the `IaC` runner are
-//! doubles: verifying, extracting and keeping run on the harness's data
-//! directory.
+//! The default binary is the shipped `tofu`. Other versions and Terraform
+//! come from their publishers. Only the publisher's response and `IaC` runner
+//! are doubles. The harness verifies checksums, extracts and stores the
+//! binaries. Replay and destroy use the executable recorded in the bundle.
 
 use crate::common;
 

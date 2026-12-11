@@ -1,12 +1,12 @@
 # Rules
 
-Binding on every change. The PRD (§13) is the source; this is the part every
-session needs.
+These rules apply to every change. The [owner's decisions](../agents/decisions.md)
+explain the constraints.
 
 ## Tests
 
 - A behaviour is held first by an acceptance test. It runs in the test's own
-  process: the real ways in (the MCP handler, later REST, webhooks, the CLI's
+  process: the real ways in (the MCP handler, REST, webhooks, the CLI's
   commands) and the real core, on an in-memory `Store`, with a clock the test
   moves and a double for everything outside the product (`Executor`,
   `Builder`, `Registry`, `StateBackend`, the IaC runner, GitHub, the targets
@@ -16,7 +16,8 @@ session needs.
   Every TTL, interval, retry and timeout of the product reads the injected
   clock.
 - A double does what the documentation of the real tool says, and nothing it
-  does not.
+  does not. When an upstream change alters a contract, update the adapter
+  and its double together.
 - No test's result depends on what an earlier run, a cache or another commit
   left in `target/` (complete, partial or stale).
 - What only the assembled product shows is an end-to-end test that runs on
@@ -26,6 +27,9 @@ session needs.
   loop of its own writes it once the epic passed, and `stack-e2e` of
   `t3.json` runs the tests it is given by name against the stand that is up
   (decision 23).
+- The Google Cloud [contract tests](../gcp-tests.md#the-contract-tests)
+  incur charges. Write or run them only at the owner's explicit request,
+  outside CI, using `SANDCASTLE_GCP_TEST_PROJECT` for a run (decision 22).
 - A criterion of a milestone is an acceptance criterion: it names the
   acceptance scenario that holds it (decision 22).
 - QA reports what a milestone built, on the stand, and accepts no criterion;
@@ -66,7 +70,8 @@ session needs.
 ## Toolchain
 
 - Rust edition 2024, `rust-version = "1.92"`; tools pinned in `mise.toml`.
-  Docker and those tools are all a machine needs.
+  Local builds target the host alone. Docker and those tools are all a
+  machine needs.
 - `ci` (`./scripts/ci.sh`) is clean: every member takes the workspace's
   lints, no file is over its length, clippy with `-D warnings`, the tests,
   the commit hooks over every file. One run goes through all of them and
@@ -94,7 +99,8 @@ session needs.
   per file, never cut at a line count (decision 14). Code written by hand has
   no exception and no allow list; only a file whose length is not its
   author's to choose (an OpenAPI specification) or a document a reader needs
-  whole (the PRD) may be one.
+  whole may qualify. The only current exception is the generated workspace
+  `Cargo.lock`. The gate checks documentation and skills too.
 - While you work, the tests run as `mise run test:unit -- <filter>` and
   `mise run test:acceptance -- <filter>`, the filter a substring of a test's
   name: they build what the gate builds, under its budgets.
@@ -104,12 +110,11 @@ session needs.
   module per file: a new test file is a module there, never a file of its
   own in `tests/`, which would link every dependency once more.
 
-## No compatibility before a release
+## Release compatibility
 
-- Nothing is released before the first `v*` tag: no data, record format,
-  interface or binary of an earlier state of the build is a contract. Change
-  them freely; write no migration or compatibility code for them.
-- What a version writes into the Store and its bundles is kept as that
-  version's recorded data. Until its release the recording follows the code;
-  once released it is never rewritten, and the next release reads it (PRD
-  §16, scenario 6).
+- Only a tagged release establishes a baseline. Keep no migration or
+  compatibility code for intermediate builds.
+- Keep each release's [recorded data](../upgrades.md#the-recorded-data)
+  immutable. Until release the recording follows the code. The next release
+  must read those records and destroy a live staging after its TTL using
+  the recorded bundle. Upgrade one release at a time.

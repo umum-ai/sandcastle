@@ -1,4 +1,4 @@
-//! The fetcher of clients' metadata documents (PRD §11.2) over HTTP.
+//! Fetch OAuth client metadata documents over HTTP.
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;

@@ -1,11 +1,10 @@
-//! Sandcastle's own access tokens (PRD §11.2).
-//!
-//! The RFC 8693 token exchange
-//! and the authorization code and refresh token grants (of the browser
-//! flow, `authorize/`) at
-//! `POST /oauth/token`, the bearer check in front of `/mcp` with its RFC 9728
-//! challenge, and the discovery documents (RFC 9728 Protected Resource
-//! Metadata, RFC 8414 Authorization Server Metadata).
+//! Sandcastle issues its own access tokens at `POST /oauth/token` through
+//! RFC 8693 exchange or the browser flow's code and refresh grants. Each MCP
+//! request checks its bearer against the current config's `allow` list.
+//! Before the first config is approved, a valid token reaches the staging
+//! operation, which returns `no_config`.
+//! The RFC 9728 challenge points to the protected resource metadata. Clients can
+//! also discover the authorization server's endpoints through RFC 8414.
 //!
 //! A token is a JWT signed with the instance's key (HS256): `iss` = `aud` =
 //! the config's `public_url`, `sub` = the GitHub account, `exp` = one hour

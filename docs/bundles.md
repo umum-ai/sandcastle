@@ -1,13 +1,13 @@
 # Bundles
 
 What an apply stores before it runs, and how destroy, expiry and the replay of
-a dead apply run from it (PRD §9.4).
+a dead apply run from it.
 
 ## What a bundle holds
 
 Every apply first writes its bundle to the Store under its incarnation
 (`bundles/<incarnation>/<digest>`, the incarnation encoded as every Store
-accepts), and replay and destroy look it up there (PRD §9.4): exactly the
+accepts), and replay and destroy look it up there. It holds exactly the
 files of the approved components, as the config's binary selects them
 ([trust](trust.md#the-files-each-binary-reads): under Terraform no `.tofu…`
 file), and nothing else of any repository: the stack's at their paths in its repository (a stack at the repository's root
@@ -65,7 +65,7 @@ bundle's destroy. Before it applies, the
 replay removes what that dead apply created outside the state (a labelled
 container or service the instance created since the seq's first start),
 each at the id found; anything else outside the state stops it
-`needs_attention` (PRD §10, [gcp recovery](gcp-recovery.md#remnants)). The executable is the
+`needs_attention` ([gcp recovery](gcp-recovery.md#remnants)). The executable is the
 shipped `tofu` or a kept one when its bytes hash to the bundle's checksum;
 else it is downloaded again from its release source, the instance settings'
 `iac_releases` or `terraform_releases` (by default OpenTofu's GitHub Releases
@@ -84,7 +84,7 @@ A fresh apply's bundle records the mapping of the config's `env_secrets` (the
 variable to the secret's name), never a value, and omits it from its JSON when
 it is empty. Every run of a bundle (the apply, a replay, a destroy, an expiry,
 and `sandcastle import`) reads each secret of the bundle's mapping
-again from the instance's `Secrets` (PRD §12): a destroy and a replay use the
+again from the instance's `Secrets`: a destroy and a replay use the
 bundle's mapping, not the current config's, so a config that dropped or
 renamed a secret since does not change what the bundle runs with. The value
 goes only to the environment of the IaC process of that run. A secret that
@@ -111,7 +111,7 @@ exists under `./sandcastle-import`.
 
 ### The shared states
 
-A fresh apply's bundle records the config's `read_state` (PRD §12), the
+A fresh apply's bundle records the config's `read_state`, the
 sources' names in the config's order, never a value, and omits it from its
 JSON when it is empty. A create or an update reads the sources of the config
 current when its execution starts; every later run of the bundle (a replay,
@@ -149,7 +149,7 @@ permissions.
 
 An execution holds the staging's state lock around the apply of a bundle and
 around a destroy's whole step (`destroy`, every bundle it visits), and no
-longer (PRD §10): it takes the lock before the apply and releases it after,
+longer. It takes the lock before the apply and releases it after,
 success or failure, and a destroy takes it before its first bundle and
 releases it after its last. The local adapter's lock is a record,
 `<data>/state/<name>.lock`, taken and released under the `flock` of
@@ -167,6 +167,26 @@ destroy runs again from its recorded bundles. Any other lock ends the seq
 `needs_attention`, naming its id and holder, with nothing applied or
 destroyed; `lock_released`, `needs_attention` and `unlocked` are logged
 ([rest](rest.md#calls)).
+
+A local lock record is JSON with `id` and `holder`. A malformed record
+fails the step. Every reader and writer, including an operator, takes the
+guard only for the read or change. File identity, size and timestamps
+determine the generation, so rewriting the same id still invalidates
+an unlock. A competing `tofu` holding its own OS lock causes a tool failure
+instead of `needs_attention`.
+
+For [unlock](rest.md#calls), the approver names the id and Sandcastle
+checks the recorded generation against the backend. One conditional
+journal write records the id, generation and approver and returns that seq
+to `converging`. If the service dies after that write, a pass can restart
+it. Only the execution removes the matching record. A replacement survives
+and stops the seq again. An approver in `allow` can also issue a new update
+or destroy, which checks afresh. See the [operator playbook](guide/operations.md#needs_attention-a-playbook).
+
+**Recovery gap.** The executor should ask the IaC process to stop gracefully
+ten minutes before its own timeout to reduce partially recorded applies.
+The runner currently has no such advance signal. Recovery must handle an
+abrupt stop, including resources missing from the state.
 
 ## The IaC binary
 
