@@ -29,7 +29,9 @@ pub fn documents() -> Vec<(String, String)> {
     let manifest = fs::read_to_string(root.join("book-files.txt")).unwrap();
     manifest
         .lines()
-        .filter(|path| path.ends_with(".md") && !path.starts_with("demo/"))
+        .filter(|path| {
+            !path.starts_with("demo/") && Path::new(path).extension().is_some_and(|e| e == "md")
+        })
         .map(|path| {
             let text =
                 fs::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
