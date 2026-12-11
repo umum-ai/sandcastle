@@ -13,7 +13,7 @@
 //! `contract_stale_etag` in `docs/gcp-tests.md`), and so does the double.
 //! Further as documented:
 //! `jobs.executions.get` (404 for an unknown one), `jobs.executions.list`
-//! (in pages, by `nextPageToken`), `jobs.executions.cancel` (`POST
+//! (in pages, by `nextPageToken`, as its tasks' list), `jobs.executions.cancel` (`POST
 //! …/executions/{e}:cancel`: its running tasks end cancelled, and once
 //! complete its `Completed` condition has `executionReason: CANCELLED`,
 //! whatever its tasks' counts) and
@@ -351,7 +351,7 @@ impl Runs {
         self.state.lock().unwrap().fail = Some((status, 1));
     }
 
-    /// Lists at most `n` executions or jobs per answer.
+    /// Lists at most `n` executions, tasks or jobs per answer.
     ///
     /// # Panics
     ///

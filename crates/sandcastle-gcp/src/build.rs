@@ -153,9 +153,12 @@ struct Metadata {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Listed {
     #[serde(default)]
     builds: Vec<Build>,
+    #[serde(default)]
+    next_page_token: String,
 }
 
 /// The object a context of `attempt` is staged as.
@@ -231,6 +234,27 @@ impl CloudBuild {
         let created: Operation =
             serde_json::from_str(&text).with_context(|| format!("POST {url}: {text}"))?;
         Ok(Ok(created.metadata.build.id))
+    }
+
+    /// The newest build tagged `attempt`: the list is followed, each page a
+    /// read of its own, until one holds a build, as a page may be empty and
+    /// still name a next one.
+    async fn tagged(&self, attempt: &str) -> Result<Option<Build>> {
+        let filter: String = byte_serialize(format!("tags=\"{attempt}\"").as_bytes()).collect();
+        let first = format!("{}?filter={filter}", self.builds());
+        let what = format!("looking for the Cloud Build build of {attempt}");
+        let mut url = first.clone();
+        loop {
+            let page: Listed = self.read(&what, &url).await?;
+            // shortcut: the first is taken as the newest (Cloud Build lists newest first, as `gcloud
+            // builds list` shows; the REST reference does not say), one build per attempt anyway
+            let newest = page.builds.into_iter().next();
+            if newest.is_some() || page.next_page_token.is_empty() {
+                return Ok(newest);
+            }
+            let next: String = byte_serialize(page.next_page_token.as_bytes()).collect();
+            url = format!("{first}&pageToken={next}");
+        }
     }
 
     /// Polls the build `id`, every [`POLL`] on the clock, to its end. An
@@ -357,24 +381,19 @@ impl Builder for CloudBuild {
     }
 
     /// The newest build tagged `attempt`. A build just created may not show
-    /// in a list at once (when is not documented): an empty list is asked
-    /// once more after [`POLL`].
+    /// in a list at once (when is not documented): a list with none is asked
+    /// for once more after [`POLL`].
     async fn find(&self, attempt: &str) -> Result<Attempt> {
-        let filter: String = byte_serialize(format!("tags=\"{attempt}\"").as_bytes()).collect();
-        let url = format!("{}?filter={filter}", self.builds());
-        let what = format!("looking for the Cloud Build build of {attempt}");
-        let mut listed: Listed = self.read(&what, &url).await?;
-        if listed.builds.is_empty() {
+        let mut found = self.tagged(attempt).await?;
+        if found.is_none() {
             self.clock.sleep(POLL).await;
-            listed = self.read(&what, &url).await?;
+            found = self.tagged(attempt).await?;
         }
-        // shortcut: the first is taken as the newest (Cloud Build lists newest first, as `gcloud
-        // builds list` shows; the REST reference does not say), one build per attempt anyway
-        let Some(build) = listed.builds.first() else {
+        let Some(build) = found else {
             return Ok(Attempt::Absent);
         };
         if !RUNNING.contains(&build.status.as_str())
-            && let Some(version) = secrets::token_version(build)
+            && let Some(version) = secrets::token_version(&build)
         {
             // its version, kept by an execution that lost the build's end
             let _ = self.destroy(version).await;
@@ -391,7 +410,7 @@ impl Builder for CloudBuild {
             "SUCCESS" => {
                 // none: its asset bundle is gone from its tag
                 let log = Some(BuildLog::Link(build.log_url.clone()));
-                (self.made(build, attempt).await?)
+                (self.made(&build, attempt).await?)
                     .map_or(Attempt::Absent, |digest| Attempt::Finished { digest, log })
             }
             _ => Attempt::Absent,

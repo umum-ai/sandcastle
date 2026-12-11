@@ -72,7 +72,7 @@ fn job_name(project: &str, location: &str, job: &str) -> String {
 
 /// A page of `all` from the offset `token`, at most `page` long: its items
 /// under `field`, and the offset of the next as its `nextPageToken`.
-fn paged(field: &str, all: Vec<Value>, token: Option<String>, page: Option<usize>) -> Response {
+fn paged(field: &str, all: Vec<Value>, token: Option<String>, page: Option<usize>) -> Value {
     let from: usize = token.and_then(|t| t.parse().ok()).unwrap_or(0);
     let page = page.unwrap_or(usize::MAX);
     let next = (all.len() > from.saturating_add(page)).then(|| (from + page).to_string());
@@ -84,7 +84,7 @@ fn paged(field: &str, all: Vec<Value>, token: Option<String>, page: Option<usize
     if let Some(next) = next {
         body["nextPageToken"] = json!(next);
     }
-    Json(body).into_response()
+    body
 }
 
 /// `jobs.get`.
@@ -250,25 +250,29 @@ async fn cancel(
     })
 }
 
-/// `jobs.executions.tasks.list`, in one page.
+/// `jobs.executions.tasks.list`, in pages.
 async fn tasks(
     State(google): Shared,
     Path((project, location, job, name)): Path<(String, String, String, String)>,
+    Query(q): Query<Listing>,
     headers: HeaderMap,
 ) -> Response {
-    if let Some(met) = google.faults.answer(Asked::Tasks).await {
+    let asked = if q.page_token.is_none() {
+        Asked::Tasks
+    } else {
+        Asked::MoreTasks
+    };
+    if let Some(met) = google.faults.answer(asked).await {
         return met;
     }
     let job = job_name(&project, &location, &job);
     if let Some(refused) = google.run.admit(&headers, &google, &job) {
         return refused;
     }
-    known(
-        &google,
-        &job,
-        &name,
-        |e, _| json!({"tasks": e.task_resources()}),
-    )
+    let page = google.run.state.lock().unwrap().page;
+    known(&google, &job, &name, |e, _| {
+        paged("tasks", e.task_resources(), q.page_token, page)
+    })
 }
 
 /// `jobs.executions.list`: a page ends at the double's page size, its
@@ -300,7 +304,7 @@ async fn list(
         .map(Execution::resource);
     let (all, page) = (all.collect(), state.page);
     drop(state);
-    paged("executions", all, q.page_token, page)
+    Json(paged("executions", all, q.page_token, page)).into_response()
 }
 
 /// `jobs.list`: the jobs of the location, in pages.
@@ -323,7 +327,7 @@ async fn jobs(
         .map(|(n, j)| j.resource(n));
     let (all, page) = (all.collect(), state.page);
     drop(state);
-    paged("jobs", all, q.page_token, page)
+    Json(paged("jobs", all, q.page_token, page)).into_response()
 }
 
 /// `jobs.delete`: the job and its executions, an `Operation` done at once.

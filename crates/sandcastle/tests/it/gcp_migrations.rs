@@ -18,7 +18,10 @@ use sandcastle_core::{
     faults::Faults,
     staging::{ResultBlock, Status},
 };
-use sandcastle_gcp::double::run::{End, Ran, Runs};
+use sandcastle_gcp::double::{
+    faults::Asked,
+    run::{End, Ran, Runs},
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -213,12 +216,14 @@ async fn create_then_update_runs_the_recorded_job_on_both_seqs() {
 }
 
 /// Two tasks: the first ends, the other runs on, and no probe starts; the
-/// other fails with a code, its line arriving after the first's and behind
-/// an empty page: the execution's result, its output both lines.
+/// other, on a page of its own in the list of the tasks, fails with a code,
+/// its line arriving after the first's and behind an empty page: the
+/// execution's result, its output both lines.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_two_task_execution_fails_with_its_failing_tasks_code() {
     let (stand, serve) = stand(2).await;
     stand.google.logging.search();
+    stand.google.run.page(1);
     let ran = held(&stand, &serve).await;
     let job = SHORT;
     let first = "hello migrate: task 0 applied 001_create_greetings";
@@ -246,6 +251,7 @@ async fn a_two_task_execution_fails_with_its_failing_tasks_code() {
     let result = drive(&stand).await.result.unwrap();
     let message = format!("migration job {SHORT} exited with code 3");
     reads_failed(&stand, &serve, &result, &message, &[first, failure]).await;
+    assert!(stand.google.faults.asked().contains(&Asked::MoreTasks));
     assert_eq!(runs_of(&stand, MIGRATE).len(), 1);
 }
 

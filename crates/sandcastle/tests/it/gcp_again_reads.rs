@@ -142,7 +142,25 @@ async fn a_long_build_with_a_fault_now_and_then_is_ready() {
 /// of that search, and one of its bundle's tag, build nothing again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_fault_while_a_dead_executions_build_is_looked_for_builds_nothing_again() {
+    let stand = taken_up(Asked::Builds, |_| {}).await;
+    assert_eq!(times(&stand, Asked::Builds), 2);
+}
+
+/// The same with the build on the second page of that list, its first empty
+/// each time it is asked for: the fault repeats the second page alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dead_executions_build_on_a_later_page_is_taken_up() {
+    let stand = taken_up(Asked::MoreBuilds, |stand| stand.google.build.search()).await;
+    let asked = [Asked::Builds, Asked::MoreBuilds].map(|a| times(&stand, a));
+    assert_eq!(asked, [1, 2]);
+}
+
+/// An execution killed while it polls its build, which then ends: the next
+/// start, its first request `search` met by a fault and one of the bundle's
+/// tag too, is `ready` on that very build. `scripted` first.
+async fn taken_up(search: Asked, scripted: impl FnOnce(&Stand)) -> Arc<Stand> {
     let stand = Stand::new(SITE).await;
+    scripted(&stand);
     stand.export_site();
     let serve = stand.serve(Faults::default());
     let build = building(&stand, &serve).await;
@@ -150,17 +168,18 @@ async fn a_fault_while_a_dead_executions_build_is_looked_for_builds_nothing_agai
     stand.freeze(&dead).await;
     stand.google.build.finish(&build, "SUCCESS");
     stand.cancel(&dead).await;
-    stand.google.faults.meet(Asked::Builds, DOWN, 1);
+    stand.google.faults.meet(search, DOWN, 1);
     stand.google.faults.meet(Asked::Tag, DOWN, 1);
     let lines = pass(&stand).await;
     assert!(restarted(&lines, NAME, 1, &dead, 2), "{lines:#?}");
     let result = repeating(&stand, stand.finished()).await.result.unwrap();
     assert_eq!(result.status, Status::Ready, "{result:?}");
-    let asked = [Asked::Builds, Asked::Tag].map(|a| times(&stand, a));
-    assert_eq!(asked, [2, 2]);
+    assert_eq!(times(&stand, Asked::Tag), 2);
     assert_eq!(converges(&stand), 3, "the dead one's successor alone");
-    assert_eq!(stand.google.build.builds().len(), 1);
+    let [only] = stand.google.build.builds().try_into().unwrap();
+    assert_eq!(only["id"], build);
     applied_once(&stand);
+    stand
 }
 
 /// The registry redirects a bundle's blob to an address that holds a

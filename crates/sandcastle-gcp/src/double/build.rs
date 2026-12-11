@@ -18,7 +18,9 @@
 //! A create answers
 //! `403 PERMISSION_DENIED` while the test denies it ([`Builds::deny`]), as
 //! Google answers a caller without `cloudbuild.builds.create`: no build is
-//! made.
+//! made. A list is one page, or an empty one that names the page the builds
+//! are on ([`Builds::search`]): that page's token answers the same filter
+//! alone.
 //!
 //! Not Google's documented behaviour but the test's: a build holding the
 //! asset publishing step (its `id` is `build::PUBLISH`, its last arg the
@@ -67,6 +69,8 @@ struct Inner {
     failing: BTreeSet<String>,
     /// Whether creates answer 403 ([`Builds::deny`]).
     denied: bool,
+    /// Whether a list's first page is empty ([`Builds::search`]).
+    search: bool,
     /// What a stage exports, by its name: its files and its symbolic links
     /// (path, target).
     exports: BTreeMap<String, Export>,
@@ -233,6 +237,16 @@ impl Builds {
         self.state.lock().unwrap().denied = true;
     }
 
+    /// From now on the first page of every list is empty and names the next,
+    /// the one its builds are on.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn search(&self) {
+        self.state.lock().unwrap().search = true;
+    }
+
     /// Ends the build `id` with `status` (`SUCCESS`, `FAILURE`, …).
     ///
     /// # Panics
@@ -392,8 +406,10 @@ async fn read(
 }
 
 #[derive(Deserialize)]
-struct Filter {
+#[serde(rename_all = "camelCase")]
+struct Listing {
     filter: Option<String>,
+    page_token: Option<String>,
 }
 
 /// The builds of the location, newest first, those tagged `<tag>` when the
@@ -401,10 +417,15 @@ struct Filter {
 async fn list(
     State(google): Shared,
     Path((project, location)): Path<(String, String)>,
-    Query(q): Query<Filter>,
+    Query(q): Query<Listing>,
     headers: HeaderMap,
 ) -> Response {
-    if let Some(met) = google.faults.answer(Asked::Builds).await {
+    let asked = if q.page_token.is_none() {
+        Asked::Builds
+    } else {
+        Asked::MoreBuilds
+    };
+    if let Some(met) = google.faults.answer(asked).await {
         return met;
     }
     if !google.authorized(&headers) {
@@ -418,7 +439,16 @@ async fn list(
         },
     };
     let parent = format!("projects/{project}/locations/{location}/builds/");
+    // the token of the page after an empty one, good for this filter alone
+    let next = format!("after:{}", q.filter.as_deref().unwrap_or_default());
     let state = google.build.state.lock().unwrap();
+    match q.page_token {
+        Some(token) if token != next => {
+            return error(StatusCode::BAD_REQUEST, "Invalid page token");
+        }
+        None if state.search => return Json(json!({"nextPageToken": next})).into_response(),
+        _ => {}
+    }
     let builds: Vec<Value> = state
         .builds
         .iter()

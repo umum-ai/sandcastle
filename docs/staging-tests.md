@@ -51,9 +51,9 @@ Each is a field of the harness, or of `stand.google`
 | GitHub | `github` (`FakeGitHub`): `down`, `fetch_fails`, `branch_fails`; over HTTP the gateway of an `OnFake` | `stand.mint_down`, `stand.fetch_forbidden` |
 | the registry's reads | `registry.checks`, `.finds` (a tag), `.downloads`: `meet(&[Fault::…])` once each, `always`, `times(n)` when each began | `faults.meet(Asked::{Digest, Tag, Manifest, Blob, Challenge, RegistryToken}, fault, times)` |
 | the registry else | `registry.down`, `push_error` (`PushError`), `trap` and `pause` of a `Call`, `pause_collector` | `artifacts` |
-| a build | `builder` (`FakeBuilder`): `fail`, `finish`, `forget_output`; `publishes` makes it one that pushes itself | `build`: `fail_step`, `hold_builds`, `finish`, `deny`; `Asked::{CreateBuild, Build, Builds}` |
+| a build | `builder` (`FakeBuilder`): `fail`, `finish`, `forget_output`; `publishes` makes it one that pushes itself | `build`: `fail_step`, `hold_builds`, `finish`, `deny`, `search` (a list's first page empty); `Asked::{CreateBuild, Build, Builds, MoreBuilds}` |
 | an apply, a destroy, a state's lock | `iac` (`FakeIac`): `fail`, `destroy_fails`, `leave`, `take` | `stand.tofu`; `Asked::{Lock, TakeLock, TookLock, Unlock}` |
-| a migration | `jobs.outputs` (exit code and output) | `run` (Cloud Run): `pause_runs(Pause::…)`, `before_run`, `end`, `cancel`, `relabel`; `Asked::{Job, RunJob, Execution, Executions, Tasks}` |
+| a migration | `jobs.outputs` (exit code and output) | `run` (Cloud Run): `pause_runs(Pause::…)`, `before_run`, `end`, `cancel`, `relabel`, `page`; `Asked::{Job, RunJob, Execution, Executions, Tasks, MoreTasks}` |
 | its output | `jobs.outputs` | `logging`: `line`, `page`; `Asked::{Entries, MoreEntries}` |
 | containers and services outside the state | `docker` (`FakeDocker`) | `services`: `service`, `replace_after_get`; `Asked::{Services, Service, Delete, Operation}` |
 | a probe | `targets`: `answer`, `hang` | the service's URL on the double |

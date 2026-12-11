@@ -41,8 +41,9 @@ pub enum Asked {
     CreateBuild,
     /// Its `builds.get`.
     Build,
-    /// Its `builds.list`.
+    /// Its `builds.list`, its first page or a further one.
     Builds,
+    MoreBuilds,
     /// Secret Manager's `versions.get` of `latest`.
     Secret,
     /// Its `versions.access` of `latest`.
@@ -81,8 +82,9 @@ pub enum Asked {
     MoreExecutions,
     /// `jobs.executions.get`.
     Execution,
-    /// `jobs.executions.tasks.list`.
+    /// `jobs.executions.tasks.list`, its first page or a further one.
     Tasks,
+    MoreTasks,
     /// Cloud Logging's `entries:list`, its first page or a further one.
     Entries,
     MoreEntries,

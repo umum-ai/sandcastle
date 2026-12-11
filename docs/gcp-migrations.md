@@ -43,7 +43,7 @@ For each job, in the declared order:
   (`404`) is awaited no more, and the migration fails at once, saying it is
   gone. Cancelled as a whole (its `Completed` condition's
   `executionReason: CANCELLED`) it "was cancelled", whatever its tasks did;
-  else its counts: a failed task's last attempt's `exitCode` (`tasks.list`)
+  else its counts: a failed task's last attempt's `exitCode` (`tasks.list`, every page)
   where Google reports one ("exited with code N"), else "failed with no
   exit code", cancelled tasks "was cancelled", or succeeded;
 - its output is read from Cloud Logging, `entries:list` naming the
