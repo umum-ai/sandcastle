@@ -78,6 +78,7 @@ mod guides;
 mod handler;
 mod local_import;
 mod local_import_read_state;
+mod local_roots_store_fault;
 mod recorded;
 mod release;
 mod stack_lib;

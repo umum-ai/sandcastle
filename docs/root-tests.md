@@ -83,7 +83,9 @@ the reply shows after edits that overlapped or were lost `last_edit`; holds `loc
 `merge_advance`, `moved_base`, `overlaps`; drift `drift`, `drift_lost`,
 `drift_plan`; the flow with no command `flow`, `flow_*`; tokens `tokens`;
 status `status`; a run replaced while its tool ran `replaced`; what a run of each
-kind asks again, and what is shown of a read that goes on failing `again`. Google Cloud's
+kind asks again, and what is shown of a read that goes on failing `again`. The Store's
+fault at the first read of `sandcastle root-run` and `root-apply` is
+`crates/sandcastle/tests/it/local_roots_store_fault.rs`. Google Cloud's
 are `crates/sandcastle/tests/it/gcp_roots_*.rs`, the module's
 `bootstrap_gcp_roots` beside them; of these the faults a run bears are
 `gcp_roots_alive` (does it live itself), `gcp_roots_lock_owner` and

@@ -10,15 +10,14 @@
 //! the start ([`super::user`]), and the lock a dead start left on a root's
 //! state is released before the root is used ([`RootLocks`]).
 
-use std::{collections::BTreeMap, future::ready, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
-use anyhow::Context as _;
 use sandcastle_core::{
     again,
     basis::Basis,
     config::{GcpCloud, Settings},
     providers::GitHub,
-    roots::{DriftExecution, Holder, RootRun, run_read, user},
+    roots::{DriftExecution, Holder, RootRun, user},
     store::Store,
 };
 use sandcastle_gcp::root_locks::RootLocks;
@@ -119,19 +118,18 @@ async fn root_run(
 ) -> anyhow::Result<RootRun> {
     let gcp = settings.gcp()?.clone();
     let store = world.bucket(&gcp.store_bucket);
-    let record = || ready(run_read(&*store, run));
-    let record = again::stored("reading the root run's record", record).await?;
-    let (_, record) = record.with_context(|| format!("no root run of the plan set {run}"))?;
+    let me = holder(world, &gcp, &store, me);
+    let record = me.planned(&*store, run).await?;
     let repo = Basis::parse(&record.basis)
         .map_err(|e| anyhow::anyhow!(e.message))?
         .repo;
     let github = HttpGitHub::new(&settings.github.url).with_token(Some(token), vec![repo]);
     Ok(RootRun {
         github: Arc::new(github),
-        iac: Arc::new(tofu(world, &gcp, &store, &me.1)?),
+        iac: Arc::new(tofu(world, &gcp, &store, &me.launch)?),
         binaries: Arc::new(binaries(world, &settings, &world.work)),
         work: world.work.join("work"),
-        me: holder(world, &gcp, &store, me),
+        me,
         faults: world.faults.clone(),
         settings: Arc::new(settings),
         store,

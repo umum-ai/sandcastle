@@ -4,7 +4,7 @@
 //! `sandcastle root-apply` applies its saved plans, `sandcastle drift-run`
 //! plans every root for drift. Each opens nothing of the secret area.
 
-use std::{collections::BTreeMap, future::ready, path::Path, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use anyhow::Context as _;
 use sandcastle_core::{
@@ -13,7 +13,7 @@ use sandcastle_core::{
     clock::{Clock, SystemClock},
     process::Launcher,
     providers::GitHub,
-    roots::{DriftExecution, Holder, RootRun, run_read},
+    roots::{DriftExecution, Holder, RootRun},
     store::Store,
 };
 use sandcastle_local::{adapters::LocalExecutor, process::identity};
@@ -126,15 +126,14 @@ async fn root_run(
     launch: String,
     token: &str,
 ) -> anyhow::Result<RootRun> {
-    let record = || ready(run_read(&*own.store, run));
-    let record = again::stored("reading the root run's record", record).await?;
-    let (_, record) = record.with_context(|| format!("no root run of the plan set {run}"))?;
+    let me = holder(own, &own.reading(settings, "", "")?, settings, launch)?;
+    let record = me.planned(&*own.store, run).await?;
     let repo = sandcastle_core::basis::Basis::parse(&record.basis)
         .map_err(|e| anyhow::anyhow!(e.message))?
         .repo;
     let local = own.reading(settings, token, &repo)?;
     Ok(RootRun {
-        me: holder(own, &local, settings, launch)?,
+        me,
         iac: Arc::new(local.tofu(settings)),
         binaries: own.binaries(&local)?,
         work: local.data.join("work"),

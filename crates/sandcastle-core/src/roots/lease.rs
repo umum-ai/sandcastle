@@ -302,7 +302,7 @@ impl Holder {
     /// What this start leaves on the record of the run `id` as it ends on
     /// the fault `e`: no renewal any more, and the fault, where the record
     /// keeps one. Best effort: the next pass finds the execution dead.
-    fn crashed<R: Leased>(&self, store: &dyn Store, id: &str, e: &StoreError) {
+    pub(super) fn crashed<R: Leased>(&self, store: &dyn Store, id: &str, e: &StoreError) {
         let left = || -> Result<(), StoreError> {
             loop {
                 let Some((generation, record)) = R::read(store, id)? else {

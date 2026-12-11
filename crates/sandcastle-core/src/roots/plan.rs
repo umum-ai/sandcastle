@@ -72,9 +72,7 @@ impl RootRun {
 
     async fn running(&self, id: &str) -> Result<Option<String>, StoreError> {
         let store = &*self.store;
-        if run_read(store, id)?.is_none() {
-            return Err(StoreError::Io(format!("no root run of the plan set {id}")));
-        }
+        self.me.planned(store, id).await?;
         let Some(run) = self.me.take::<RunRecord>(store, id).await? else {
             return Ok(None);
         };
@@ -243,6 +241,23 @@ impl RootRun {
     /// The attempt's own directory: a dead attempt's files are never read.
     fn dir(&self, run: &RunRecord) -> PathBuf {
         self.work.join(format!("roots-{}-{}", run.id, run.attempt))
+    }
+}
+
+impl Holder {
+    /// The record of the root run of the plan set `id`, read before its
+    /// lease is taken. The fault of the Store this ends the run's start on
+    /// is noted there as any later one is.
+    ///
+    /// # Errors
+    ///
+    /// When the Store fails or there is none.
+    pub async fn planned(&self, store: &dyn Store, id: &str) -> Result<RunRecord, StoreError> {
+        let record = || ready(run_read(store, id));
+        let record = again::stored("reading the root run's record", record).await;
+        let record = record.inspect_err(|e| self.crashed::<RunRecord>(store, id, e))?;
+        let none = || StoreError::Io(format!("no root run of the plan set {id}"));
+        Ok(record.ok_or_else(none)?.1)
     }
 }
 
