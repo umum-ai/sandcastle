@@ -77,7 +77,7 @@ fn pushed(h: &Harness) -> String {
 /// The create of `aa`, run to its end on a moving clock.
 async fn create(h: &Harness) -> ResultBlock {
     h.create("aa", json!({})).await.unwrap();
-    h.driven(h.run("aa", 1)).await
+    Box::pin(h.driven(h.run("aa", 1))).await
 }
 
 /// Moves the clock until `n` checks came and the run sleeps after the last
@@ -128,7 +128,7 @@ async fn a_fault_at_a_reuse_is_asked_again_and_the_update_is_ready() {
         h.ready("aa", json!({})).await;
         h.registry.checks.meet(&[fault]);
         h.create("aa", json!({})).await.unwrap();
-        let result = h.driven(h.run("aa", 2)).await;
+        let result = Box::pin(h.driven(h.run("aa", 2))).await;
         assert_eq!(
             result.status,
             Status::Ready,
@@ -149,7 +149,7 @@ async fn a_fault_before_a_dead_starts_bundle_is_replayed_is_asked_again_and_the_
         h.crash_at("after-pending", "aa", 1).await;
         sandcastle_server::reconcile(&h.ops).await;
         h.registry.checks.meet(&[fault]);
-        let result = h.driven(h.run("aa", 1)).await;
+        let result = Box::pin(h.driven(h.run("aa", 1))).await;
         assert_eq!(
             result.status,
             Status::Ready,

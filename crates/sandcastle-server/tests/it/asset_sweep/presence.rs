@@ -11,7 +11,7 @@ async fn with_the_registry_down_a_hits_presence_check_fails_its_build_naming_the
     let builds = h.builder.builds.lock().unwrap().len();
     *h.registry.down.lock().unwrap() = true;
     // an update with the same inputs: every build a hit
-    let (result, _) = h.driven(update(&h, json!({}))).await;
+    let (result, _) = Box::pin(h.driven(update(&h, json!({})))).await;
     assert_eq!(result.status, Status::Failed);
     let error = result.error.unwrap();
     assert_eq!(error.step, "build");
@@ -38,7 +38,7 @@ async fn a_presence_check_the_registry_never_answers_fails_its_build_naming_the_
     let digest = ready.builds["site"].digest.clone();
     let builds = h.builder.builds.lock().unwrap().len();
     h.registry.checks.always(Fault::Silent);
-    let (result, _) = h.driven(update(&h, json!({}))).await;
+    let (result, _) = Box::pin(h.driven(update(&h, json!({})))).await;
     assert_eq!(result.status, Status::Failed);
     let error = result.error.unwrap();
     assert_eq!(error.step, "build");

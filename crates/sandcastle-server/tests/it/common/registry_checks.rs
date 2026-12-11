@@ -79,7 +79,7 @@ impl Checks {
     /// What the check that just came meets, `at` naming it and the registry.
     pub async fn fault(&self, at: &str) -> anyhow::Result<()> {
         let next = self.next.lock().unwrap().pop_front();
-        let fault = next.or(*self.always.lock().unwrap());
+        let fault = next.or_else(|| *self.always.lock().unwrap());
         Err(match fault {
             None => return Ok(()),
             Some(Fault::Status(s)) => refused(s, format!("{at}: answered {s}")),

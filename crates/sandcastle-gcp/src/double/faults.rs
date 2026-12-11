@@ -1,6 +1,8 @@
-//! What a test makes the requests of a presence check meet, a number of
-//! times, instead of their answer: an error, no answer at all, or a success
-//! that cannot be read. A request met by none is answered as usual.
+//! The faults a test makes the requests of a presence check meet.
+//!
+//! Each comes a number of times instead of the answer: an error, no answer
+//! at all, or a success that cannot be read. A request met by none is
+//! answered as usual.
 
 use std::collections::BTreeMap;
 

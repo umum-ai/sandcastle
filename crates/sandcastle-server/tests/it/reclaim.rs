@@ -422,7 +422,7 @@ async fn a_single_500_of_the_registry_with_no_reclamation_about_is_asked_again()
     let h = harness(NAMED);
     h.create("cc", json!({})).await.unwrap();
     h.registry.trap(Call::Contains, Trap::Fail);
-    let ready = h.driven(h.run("cc", 1)).await;
+    let ready = Box::pin(h.driven(h.run("cc", 1))).await;
     assert_eq!(ready.status, Status::Ready, "{:?}", ready.error);
     assert_eq!(h.registry.checks.times(0), [(0, 0), (5, 5)]);
 }
