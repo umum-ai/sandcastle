@@ -260,9 +260,9 @@ impl Due {
         let (_, body) = issue(w).await.expect("a drift issue");
         let (day, sha) = (run.split('.').next().unwrap(), &self.commits[1].1);
         let link = format!("{}v1/drift-plans{path}", w.url);
-        let line =
+        let entry =
             format!("- `network`: **plan failed** since {day} on {sha}: its [output]({link}).");
-        assert!(body.lines().any(|l| l == line), "{line}: {body}");
+        assert!(body.lines().any(|l| l == entry), "{entry}: {body}");
         for part in [error.trim(), "asked", "answered", "GET"] {
             assert!(!body.contains(part), "{part}: {body}");
         }

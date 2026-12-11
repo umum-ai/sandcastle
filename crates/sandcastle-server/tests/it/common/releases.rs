@@ -47,7 +47,9 @@ impl FakeReleases {
         let (_, left, fault) =
             (meets.iter_mut()).find(|(end, left, _)| *left > 0 && url.ends_with(end.as_str()))?;
         *left -= 1;
-        Some(*fault)
+        let fault = *fault;
+        drop(meets);
+        Some(fault)
     }
 
     /// Publishes `tofu` `version` for `linux_amd64` under `source`: an

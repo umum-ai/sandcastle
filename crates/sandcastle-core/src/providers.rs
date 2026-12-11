@@ -294,9 +294,10 @@ pub trait Passes: Send + Sync {
     async fn launch(&self) -> Result<()>;
 }
 
-/// Fetches a URL of the `IaC` release source ([`crate::binaries`]): its bytes,
-/// or an error saying why none came (a status, a refused connection), naming
-/// no address it was redirected to; [`Passing`] for a fault that may pass.
+/// Fetches a URL of the `IaC` release source ([`crate::binaries`]): its bytes.
+///
+/// Its error says why none came (a status, a refused connection), naming no
+/// address it was redirected to; [`Passing`] for a fault that may pass.
 #[async_trait]
 pub trait Fetch: Send + Sync {
     async fn get(&self, url: &str) -> Result<Vec<u8>>;

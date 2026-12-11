@@ -70,7 +70,7 @@ fn still() -> Arc<ManualClock> {
 fn is_kept(got: &Resolved, data: &Path) {
     assert!(matches!(got.got, Got::Downloaded { .. }));
     assert_eq!(std::fs::read(&got.path).unwrap(), EXE);
-    assert_eq!(kept(data), [got.path.clone()]);
+    assert_eq!(kept(data), std::slice::from_ref(&got.path));
 }
 
 /// Every file kept under `data`.
@@ -164,9 +164,9 @@ async fn a_download_that_cannot_be_the_release_fails_at_once_and_nothing_is_kept
 
 #[tokio::test]
 async fn the_downloads_error_shows_no_address_it_was_redirected_to_nor_its_token() {
-    let get = async |base: &str| {
+    let get = |base: String| async move {
         let data = tempfile::tempdir().unwrap();
-        download(base, data.path(), still()).await
+        download(&base, data.path(), still()).await
     };
     no_credential_is_shown(Vec::new, get).await;
     no_credential_is_shown(|| vec![sums(&archive(EXE))], get).await;

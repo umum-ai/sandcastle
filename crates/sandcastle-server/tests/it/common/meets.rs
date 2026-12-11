@@ -47,7 +47,9 @@ impl Meets {
             *left > 0 && (begins || request == which.as_str())
         })?;
         *left -= 1;
-        let then = match *instead {
+        let instead = *instead;
+        drop(meets);
+        let then = match instead {
             Instead::Status(status) => {
                 return Some(StatusCode::from_u16(status).unwrap().into_response());
             }

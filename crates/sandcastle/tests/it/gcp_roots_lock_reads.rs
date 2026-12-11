@@ -66,7 +66,7 @@ async fn gcp_roots_lock_that_cannot_be_read_stays() {
         let (before, reads) = (roots.tofu().ran().len(), roots.lock_calls(0).len());
         let faults = &roots.stand.google.faults;
         faults.meet(Asked::ToolLock, Fault::Status(status), usize::MAX);
-        let returned = repeating(&roots.stand, roots.run(&next)).await;
+        let returned = Box::pin(repeating(&roots.stand, roots.run(&next))).await;
         assert_eq!(returned, Ok(true), "{status}");
         assert_eq!(roots.lock_calls(reads), vec!["MEDIA"; times], "{status}");
         assert_eq!(

@@ -68,9 +68,10 @@ fn holder(
 }
 
 /// `root-run`: the root run of the plan set `run` in `world`, as the
-/// execution `me` (its name and launch key), reading the PR's repository
-/// with `token`: the id of the set it saved, `None` when its lease is not
-/// this start's.
+/// execution `me` (its name and launch key).
+///
+/// It reads the PR's repository with `token`, and gives the id of the set it
+/// saved, `None` when its lease is not this start's.
 ///
 /// # Errors
 ///

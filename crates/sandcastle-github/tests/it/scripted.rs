@@ -127,18 +127,21 @@ fn answer(mut stream: TcpStream, says: Says, hung: &Notify) {
     };
 }
 
+/// What the server does with the next requests, made anew for each error.
+type Answers<'a> = &'a (dyn Fn() -> Vec<Says> + Sync);
+
 /// The error of `download`, a read of one file of the server at the base it
 /// is given, which answers it with a redirect to [`SIGNED`] after `before`:
 /// it says what happened there, and neither it nor a cause of it shows that
 /// address. Answers that break off and a 503 are asked again until the
 /// repeats are used up; a whole 403 is asked once, and so are redirects
 /// without end.
-pub async fn no_credential_is_shown<T>(
-    before: impl Fn() -> Vec<Says>,
-    download: impl AsyncFn(&str) -> anyhow::Result<T>,
+pub async fn no_credential_is_shown<T: Send, D: Future<Output = anyhow::Result<T>> + Send>(
+    before: impl Fn() -> Vec<Says> + Send + Sync,
+    download: impl Fn(String) -> D + Send + Sync,
 ) {
     let quoted = || format!("no such object: {SIGNED}").into_bytes();
-    let there: [(&dyn Fn() -> Vec<Says>, usize, &str); 5] = [
+    let there: [(Answers<'_>, usize, &str); 5] = [
         (&|| vec![Says::Closed], 6, "error sending request"),
         (
             &|| vec![Says::Cut(quoted())],
@@ -161,7 +164,7 @@ pub async fn no_credential_is_shown<T>(
             script.extend(answers());
         }
         let (requests, s) = (script.len(), Server::new(script));
-        let Err(e) = s.run(download(&s.base)).await else {
+        let Err(e) = s.run(download(s.base.clone())).await else {
             panic!("{said}: no error")
         };
         let shown = format!("{e:#}");

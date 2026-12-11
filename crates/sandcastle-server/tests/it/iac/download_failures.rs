@@ -2,6 +2,8 @@
 //! refused fetch or one with no answer fails at `iac`, keeping nothing. One
 //! whose fault passes is asked again and changes nothing else of its run.
 
+use std::slice::from_ref;
+
 use super::*;
 
 /// A cold request whose archive does not match its published checksum:
@@ -128,17 +130,17 @@ async fn one_fault_of_a_download_leaves_an_apply_a_destroy_and_a_replay_as_they_
         again();
         let result = Box::pin(h.driven(h.run("one", 1))).await;
         assert_eq!(result.status, Status::Ready, "{:?}", result.error);
-        assert_eq!(iac_events(&h, "one", 1).await, [downloaded.clone()]);
+        assert_eq!(iac_events(&h, "one", 1).await, from_ref(&downloaded));
         let asked = h.releases.asked.lock().unwrap().clone();
-        let met: Vec<_> = asked.iter().filter(|u| u.ends_with(end)).collect();
-        assert_eq!((asked.len(), met.len()), (3, 2), "{asked:?}");
+        let met = asked.iter().filter(|u| u.ends_with(end)).count();
+        assert_eq!((asked.len(), met), (3, 2), "{asked:?}");
         assert_eq!(h.iac.applies.lock().unwrap().len(), 1);
 
         std::fs::remove_file(&path).unwrap();
         again();
         let result = Box::pin(h.driven(h.destroyed("one"))).await;
         assert_eq!(result.status, Status::Destroyed, "{:?}", result.error);
-        assert_eq!(iac_events(&h, "one", 2).await, [downloaded.clone()]);
+        assert_eq!(iac_events(&h, "one", 2).await, from_ref(&downloaded));
         assert_eq!(h.iac.destroys.lock().unwrap().len(), 1);
 
         h.create("two", json!({})).await.unwrap();

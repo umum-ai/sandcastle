@@ -193,9 +193,9 @@ async fn a_slow_archive_comes_whole_and_one_that_stalls_is_asked_anew() {
 
 #[tokio::test]
 async fn the_archives_error_shows_no_address_it_was_redirected_to_nor_its_token() {
-    no_credential_is_shown(Vec::new, async |base| {
+    no_credential_is_shown(Vec::new, |base| async move {
         let dest = tempfile::tempdir().unwrap();
-        HttpGitHub::new(base).fetch(REPO, SHA, dest.path()).await
+        HttpGitHub::new(&base).fetch(REPO, SHA, dest.path()).await
     })
     .await;
 }

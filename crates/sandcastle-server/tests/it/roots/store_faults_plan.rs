@@ -67,7 +67,11 @@ async fn publishes(w: &RootsWorld, p: &Planning, at: &str) {
         p.plans.planned().len(),
     );
     let body = published(w, p.n).await;
-    assert_eq!(offered(&body), [p.start.run.clone()], "{at}: {body}");
+    assert_eq!(
+        offered(&body),
+        std::slice::from_ref(&p.start.run),
+        "{at}: {body}"
+    );
     assert!(!body.contains("plan failed"), "{at}: {body}");
     w.pass().await;
     assert_eq!(saved(w, &p.start.run), Some(set), "{at}");

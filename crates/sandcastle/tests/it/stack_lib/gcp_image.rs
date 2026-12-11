@@ -331,11 +331,11 @@ fn the_image_tag_is_everything_else_of_a_manifest() {
     assert_eq!(tags.len(), texts.len(), "{tags:?}");
 
     let product = changed(MANIFEST, "anyhow = \"1\"", "anyhow = \"2\"");
-    let tests = changed(MANIFEST, "nix = \"0.30\"", "nix = \"0.31\"");
+    let dev = changed(MANIFEST, "nix = \"0.30\"", "nix = \"0.31\"");
     for (file, text) in [
         ("xtask/Cargo.toml", product),
-        ("Cargo.toml", tests.clone()),
-        ("Cargo.lock", tests),
+        ("Cargo.toml", dev.clone()),
+        ("Cargo.lock", dev),
     ] {
         assert_ne!(repo.tag(file, MANIFEST), repo.tag(file, &text), "{file}");
     }
