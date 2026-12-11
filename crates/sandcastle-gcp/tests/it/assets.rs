@@ -6,7 +6,12 @@
 use std::{sync::Arc, time::Duration};
 
 use sandcastle_core::{assets, clock::ManualClock, providers::Registry};
-use sandcastle_gcp::{Endpoints, assets::ArtifactAssets, credentials::Credentials, double::Google};
+use sandcastle_gcp::{
+    Endpoints,
+    assets::{ArtifactAssets, Tokens},
+    credentials::Credentials,
+    double::Google,
+};
 
 const IMAGES: &str = "europe-west1-docker.pkg.dev/p/images";
 
@@ -21,6 +26,7 @@ async fn stand() -> (Arc<Google>, ArtifactAssets) {
         images: IMAGES.into(),
         credentials: Arc::new(Credentials::metadata(&base, clock.clone())),
         clock,
+        tokens: Tokens::default(),
     };
     (google, registry)
 }

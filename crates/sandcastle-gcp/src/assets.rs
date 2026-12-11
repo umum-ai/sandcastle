@@ -13,13 +13,18 @@
 //! incarnation's alone). Deleting a version frees its bytes, so nothing is
 //! ever eligible for a reclamation here.
 
-use std::{path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 use reqwest::{Method, StatusCode, header};
 use sandcastle_core::{
-    again::heard,
+    again::{heard, in_run},
     answer::{Answer, whole},
     assets::{self, MANIFEST},
     clock::Clock,
@@ -40,7 +45,16 @@ pub struct ArtifactAssets {
     pub images: String,
     pub credentials: Arc<Credentials>,
     pub clock: Arc<dyn Clock>,
+    pub tokens: Tokens,
 }
+
+/// The registry tokens a staging's run minted, by package, each with its
+/// end: a read asked again sends the one it has, its mint never repeated.
+#[derive(Default)]
+pub struct Tokens(Mutex<HashMap<String, (String, Duration)>>);
+
+/// A kept token with less left is minted anew.
+const MARGIN: Duration = Duration::from_secs(10);
 
 /// A long-running `Operation`, the fields read here.
 #[derive(Deserialize)]
@@ -55,6 +69,13 @@ struct Operation {
 #[derive(Deserialize)]
 struct Token {
     token: String,
+    /// A minute where the service does not say, as its specification has it.
+    #[serde(default = "minute")]
+    expires_in: u64,
+}
+
+const fn minute() -> u64 {
+    60
 }
 
 impl ArtifactAssets {
@@ -81,9 +102,39 @@ impl ArtifactAssets {
         format!("{base}/v2/{path}/{}/{what}", Self::package(inc))
     }
 
-    /// A registry token reading `inc`'s package: the `/v2/` challenge's
-    /// realm asked with the Google token.
-    async fn token(&self, http: &reqwest::Client, inc: &str) -> Result<String> {
+    /// A registry token reading `inc`'s package, minted anew.
+    async fn token(&self, inc: &str) -> Result<String> {
+        Ok(Self::mint(self.exchange(inc).await?).await?.token)
+    }
+
+    /// The registry token of a read that a staging's run asks again: the one
+    /// kept, else a new one, whose mint is sent once: any fault of it
+    /// settles the read, while one on the way to it ([`Self::exchange`])
+    /// may pass.
+    async fn kept(&self, inc: &str) -> Result<String> {
+        if !in_run() {
+            return self.token(inc).await;
+        }
+        let now = self.clock.now();
+        if let Some((token, end)) = self.tokens.0.lock().unwrap().get(inc)
+            && now + MARGIN < *end
+        {
+            return Ok(token.clone());
+        }
+        let exchange = self.exchange(inc).await?;
+        // no `Passing` in its chain any more
+        let minted = Self::mint(exchange).await;
+        let minted = minted.map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let end = now + Duration::from_secs(minted.expires_in);
+        let kept = (minted.token.clone(), end);
+        self.tokens.0.lock().unwrap().insert(inc.into(), kept);
+        Ok(minted.token)
+    }
+
+    /// What asks for a registry token reading `inc`'s package, and its
+    /// realm: that of the `/v2/` challenge, asked with the Google token.
+    async fn exchange(&self, inc: &str) -> Result<(reqwest::RequestBuilder, String)> {
+        let http = reqwest::Client::new();
         let (host, path) = self.host();
         let base = self.docker.replace("<host>", host);
         let answer = whole(http.get(format!("{base}/v2/"))).await;
@@ -107,7 +158,11 @@ impl ArtifactAssets {
             .append_pair("scope", &scope)
             .finish();
         let request = http.get(format!("{realm}?{query}"));
-        let request = request.basic_auth("oauth2accesstoken", Some(google));
+        Ok((request.basic_auth("oauth2accesstoken", Some(google)), realm))
+    }
+
+    /// The token `request` mints at the token service `realm`.
+    async fn mint((request, realm): (reqwest::RequestBuilder, String)) -> Result<Token> {
         let answer = whole(request).await;
         let answer = answer.with_context(|| format!("the token service {realm}"))?;
         let status = answer.status;
@@ -119,19 +174,16 @@ impl ArtifactAssets {
         }
         // No cause: the parser's error may quote the answer, a credential.
         let token = serde_json::from_slice::<Token>(&answer.body).ok();
-        let token = token.with_context(|| {
+        token.with_context(|| {
             format!("the token service {realm} answered {status} with no token that can be read")
-        })?;
-        Ok(token.token)
+        })
     }
 
-    /// `method` on `what` of `inc`'s package: the answer, its status and
-    /// headers kept.
-    async fn get(&self, method: Method, inc: &str, what: &str) -> Result<Answer> {
+    /// `method` on `what` of `inc`'s package with the registry token `token`:
+    /// the answer, its status and headers kept.
+    async fn get(&self, method: Method, inc: &str, what: &str, token: &str) -> Result<Answer> {
         // A client per call: a pool would hold connections of another runtime.
-        let http = reqwest::Client::new();
-        let token = self.token(&http, inc).await?;
-        let request = http.request(method, self.url(inc, what));
+        let request = reqwest::Client::new().request(method, self.url(inc, what));
         let request = request.header(header::ACCEPT, MANIFEST).bearer_auth(token);
         whole(request).await
     }
@@ -145,14 +197,16 @@ impl ArtifactAssets {
 
     async fn layer(&self, inc: &str, digest: &str) -> Result<Vec<u8>> {
         let what = format!("manifests/{digest}");
-        let manifest = Self::bytes(self.get(Method::GET, inc, &what).await?)?;
+        let token = self.kept(inc).await?;
+        let manifest = Self::bytes(self.get(Method::GET, inc, &what, &token).await?)?;
         anyhow::ensure!(
             assets::sha256(&manifest) == digest,
             "its manifest's digest is not {digest}"
         );
         let layer = assets::layer_of(&manifest)?;
         let what = format!("blobs/{layer}");
-        let bytes = Self::bytes(self.get(Method::GET, inc, &what).await?)?;
+        let token = self.kept(inc).await?;
+        let bytes = Self::bytes(self.get(Method::GET, inc, &what, &token).await?)?;
         anyhow::ensure!(
             assets::sha256(&bytes) == layer,
             "its layer's digest is not {layer}"
@@ -230,9 +284,9 @@ impl Registry for ArtifactAssets {
 
     async fn find(&self, inc: &str, tag: &str) -> Result<Option<String>> {
         let found = async {
-            let answer = self
-                .get(Method::HEAD, inc, &format!("manifests/{tag}"))
-                .await?;
+            let token = self.kept(inc).await?;
+            let what = format!("manifests/{tag}");
+            let answer = self.get(Method::HEAD, inc, &what, &token).await?;
             match answer.status {
                 StatusCode::NOT_FOUND => Ok(None),
                 s if s.is_success() => answer
@@ -286,9 +340,9 @@ impl Registry for ArtifactAssets {
 
     async fn contains(&self, inc: &str, digest: &str) -> Result<bool> {
         let checked = async {
-            let answer = self
-                .get(Method::HEAD, inc, &format!("manifests/{digest}"))
-                .await?;
+            let token = self.token(inc).await?;
+            let what = format!("manifests/{digest}");
+            let answer = self.get(Method::HEAD, inc, &what, &token).await?;
             match answer.status {
                 StatusCode::NOT_FOUND => Ok(false),
                 s if s.is_success() => Ok(true),

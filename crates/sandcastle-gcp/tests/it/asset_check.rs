@@ -18,7 +18,7 @@ use sandcastle_core::{
 };
 use sandcastle_gcp::{
     Endpoints,
-    assets::ArtifactAssets,
+    assets::{ArtifactAssets, Tokens},
     credentials::Credentials,
     double::{
         Google,
@@ -150,6 +150,7 @@ async fn adapter(docker: SocketAddr, google: &Arc<Google>) -> (ArtifactAssets, A
         images: IMAGES.into(),
         credentials: Arc::new(Credentials::metadata(&base, clock.clone())),
         clock: clock.clone(),
+        tokens: Tokens::default(),
     };
     (registry, clock)
 }

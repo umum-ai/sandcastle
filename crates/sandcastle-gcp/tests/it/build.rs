@@ -54,6 +54,7 @@ pub async fn stand_with(token_secret: Option<&str>) -> Stand {
             images: IMAGES.into(),
             credentials: credentials.clone(),
             clock: clock.clone(),
+            tokens: sandcastle_gcp::assets::Tokens::default(),
         }),
         secrets: Arc::new(sandcastle_gcp::secrets::SecretManager {
             base: base.clone(),

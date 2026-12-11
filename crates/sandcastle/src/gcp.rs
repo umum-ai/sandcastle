@@ -34,7 +34,7 @@ use sandcastle_core::{
 };
 use sandcastle_gcp::{
     Endpoints,
-    assets::ArtifactAssets,
+    assets::{ArtifactAssets, Tokens},
     build::CloudBuild,
     credentials::Credentials,
     executor::CloudRun,
@@ -198,6 +198,7 @@ impl World {
         ArtifactAssets {
             base: self.apis.artifacts.clone(),
             docker: self.apis.docker.clone(),
+            tokens: Tokens::default(),
             images: gcp.images_repository.clone(),
             credentials: self.credentials.clone(),
             clock: self.clock.clone(),

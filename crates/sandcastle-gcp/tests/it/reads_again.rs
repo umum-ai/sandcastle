@@ -28,9 +28,10 @@ const EVER: usize = usize::MAX;
 const DOWN: Fault = Fault::Status(503);
 
 /// What makes or removes something, or mints a credential.
-const CHANGES: [Asked; 4] = [
+const CHANGES: [Asked; 5] = [
     Asked::CreateBuild,
     Asked::Mint,
+    Asked::RegistryToken,
     Asked::AddVersion,
     Asked::DestroyVersion,
 ];
@@ -158,7 +159,7 @@ async fn a_read_that_meets_one_passing_fault_is_asked_again_and_nothing_is_sent_
     assert_eq!(got.value, VALUE);
     let sent = CHANGES.map(|c| w.times(c));
     // the dead version, the build's own at its end and again at its find
-    assert_eq!(sent, [1, 1, 1, 3]);
+    assert_eq!(sent, [1, 1, 1, 1, 3]);
 
     let kinds = [DOWN, Fault::Status(429), Fault::Closed, Fault::Silent];
     let services = [Asked::Build, Asked::Blob, Asked::SecretValue, Asked::State];
@@ -170,7 +171,6 @@ async fn a_read_that_meets_one_passing_fault_is_asked_again_and_nothing_is_sent_
         (Asked::Builds, DOWN),
         (Asked::Tag, DOWN),
         (Asked::Challenge, DOWN),
-        (Asked::RegistryToken, DOWN),
         (Asked::Manifest, DOWN),
         (Asked::Blob, Fault::Cut),
         (Asked::Permissions, DOWN),
@@ -301,6 +301,32 @@ async fn a_settled_answer_is_never_asked_again() {
     let e = format!("{:#}", w.ran(None, w.reads()).await.0.unwrap_err());
     assert!(!e.contains(VALUE), "{e}");
     assert_eq!(w.times(Asked::SecretValue), 1);
+}
+
+/// The mint of the registry's token is no read: its fault fails the read it
+/// was for, and it is sent once. A kept one is minted anew past its end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mint_of_a_registry_token_is_sent_once() {
+    for fault in [DOWN, Fault::Status(429), Fault::Closed, Fault::Silent] {
+        let w = World::new().await;
+        w.meet(Asked::RegistryToken, fault, EVER);
+        let silent = matches!(fault, Fault::Silent).then_some((Asked::RegistryToken, SILENCE));
+        let e = w.ran(silent, w.reads()).await.0.unwrap_err();
+        assert!(e.is::<Unread>(), "{fault:?}: {e:#}");
+        let e = format!("{e:#}");
+        assert!(e.contains("the token service"), "{fault:?}: {e}");
+        assert_eq!(w.times(Asked::RegistryToken), 1, "{fault:?}: {e}");
+        assert_eq!(w.times(Asked::Tag), 0, "{fault:?}");
+    }
+    let w = World::new().await;
+    let find = async || w.stand.builder.assets.find("demo-1", "none").await;
+    let twice = async {
+        assert_eq!(find().await.unwrap(), None);
+        w.stand.clock.advance(Duration::from_hours(1));
+        assert_eq!(find().await.unwrap(), None);
+    };
+    w.ran(None, twice).await;
+    assert_eq!(w.times(Asked::RegistryToken), 2);
 }
 
 /// Outside a staging's run (a pass, an admission, a removal) each read is

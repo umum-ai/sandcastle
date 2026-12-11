@@ -73,7 +73,8 @@ pub(super) struct ProbeFailed {
 pub(super) struct Kept {
     pub(super) message: String,
     pub(super) output: String,
-    pub(super) link: String,
+    /// None when it could not be kept.
+    pub(super) link: Option<String>,
 }
 
 /// What one `converge` execution does for a staging: build, apply, migrate,

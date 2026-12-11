@@ -37,6 +37,12 @@ pub async fn reading<F: Future>(clock: Arc<dyn Clock>, run: F) -> F::Output {
     RUN.scope(clock, run).await
 }
 
+/// Whether this is a staging's run ([`reading`]), whose reads are repeated.
+#[must_use]
+pub fn in_run() -> bool {
+    RUN.try_with(|_| ()).is_ok()
+}
+
 /// The next thing a read's request gives: a [`Passing`] fault once
 /// [`SILENCE`] passed without it.
 ///

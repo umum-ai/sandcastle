@@ -23,9 +23,11 @@ impl Run<'_> {
             self.c.jobs.run(self.name(), job)
         );
         let run = run.await?;
-        let link = self.keep(&run.output)?;
         let message = match run.exit {
-            Exit::Code(0) => return Ok(()),
+            Exit::Code(0) => {
+                self.keep(&run.output)?;
+                return Ok(());
+            }
             Exit::Code(code) => format!("migration job {job} exited with code {code}"),
             Exit::Signal => format!("migration job {job} was ended by a signal"),
             Exit::NoCode => format!("migration job {job} failed with no exit code"),
@@ -33,8 +35,8 @@ impl Run<'_> {
         };
         Err(Kept {
             message,
+            link: self.keep_failed("migrate", &run.output),
             output: run.output,
-            link,
         }
         .into())
     }

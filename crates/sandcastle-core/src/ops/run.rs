@@ -101,6 +101,14 @@ impl Run<'_> {
         Ok(link)
     }
 
+    /// [`Run::keep`] of the output of `step`'s failure, which a fault of the
+    /// Store leaves what it is: then there is no link.
+    pub(super) fn keep_failed(&self, step: &str, output: &str) -> Option<String> {
+        self.keep(output)
+            .inspect_err(|e| eprintln!("keeping the output of {step}: {e}"))
+            .ok()
+    }
+
     /// Links a build's log to the current step: its output kept, or the
     /// builder's own link as it is.
     pub(super) fn link(&self, log: BuildLog) -> Result<String, StoreError> {
@@ -125,7 +133,7 @@ impl Run<'_> {
                 step: step.into(),
                 message,
                 excerpt: logs::excerpt(output),
-                links: vec![link.clone()],
+                links: link.iter().cloned().collect(),
             };
         }
         let (output, excerpt) = match (e.downcast_ref::<ToolFailed>(), e.downcast_ref()) {
@@ -140,13 +148,7 @@ impl Run<'_> {
             ) => (attempts.clone(), excerpt.clone()),
             _ => (message.clone(), logs::excerpt(&message)),
         };
-        let links = match self.keep(&output) {
-            Ok(link) => vec![link],
-            Err(e) => {
-                eprintln!("keeping the output of {step}: {e}");
-                Vec::new()
-            }
-        };
+        let links = self.keep_failed(step, &output).into_iter().collect();
         StagingError {
             step: step.into(),
             message,

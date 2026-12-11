@@ -19,7 +19,12 @@ use sandcastle_core::{
     clock::{Clock, ManualClock},
     providers::Registry as _,
 };
-use sandcastle_gcp::{Endpoints, assets::ArtifactAssets, credentials::Credentials, double::Google};
+use sandcastle_gcp::{
+    Endpoints,
+    assets::{ArtifactAssets, Tokens},
+    credentials::Credentials,
+    double::Google,
+};
 use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
@@ -95,6 +100,7 @@ impl World {
             images: "europe-west1-docker.pkg.dev/p/images".into(),
             credentials: Arc::new(Credentials::metadata(&base, clock.clone())),
             clock: clock.clone(),
+            tokens: Tokens::default(),
         };
         // as the core repeats the registry's own calls
         let run = again::reading(clock.clone(), async move {

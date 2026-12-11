@@ -9,7 +9,10 @@ use crate::common;
 use std::sync::Arc;
 
 use common::{Harness, PushError, Watched, assets_config, block, trust_stack};
-use sandcastle_core::{ops::LEASE_RENEW, staging::Status};
+use sandcastle_core::{
+    ops::LEASE_RENEW,
+    staging::{ResultBlock, Status},
+};
 use serde_json::{Value, json};
 
 /// The execution of the latest start of `demo`, run to its end: its error.
@@ -239,6 +242,63 @@ async fn a_failure_whose_output_cannot_be_kept_still_fails_the_seq() {
     let error = block(h.get("demo").await.unwrap()).error.unwrap();
     assert_eq!((error.step.as_str(), error.links.len()), ("build", 0));
     assert!(error.excerpt.contains("no such stage"), "{error:?}");
+}
+
+/// Runs the latest start of `demo`, the Store as the test made it fail: the
+/// start ends the seq, and the next pass starts nothing.
+async fn ends_for_good(h: &Harness, seq: u64) -> ResultBlock {
+    assert_eq!(run(h, seq).await, None);
+    h.store.heal();
+    let starts = h.executor.starts().len();
+    pass(h).await;
+    assert_eq!(h.executor.starts().len(), starts);
+    block(h.get("demo").await.unwrap())
+}
+
+#[tokio::test]
+async fn a_failed_migration_whose_output_cannot_be_kept_fails_with_its_exit_code() {
+    let h = Harness::new();
+    let failing = (
+        "sandcastle_test_demo_hello_migrate".into(),
+        (3, "relation exists".into()),
+    );
+    h.jobs.outputs.lock().unwrap().extend([failing]);
+    h.create("demo", json!({})).await.unwrap();
+    // the builds' and the apply's outputs are kept before it
+    let jobs = h.jobs.clone();
+    let migrated = move || !jobs.runs.lock().unwrap().is_empty();
+    (h.store).fail(move |key| key.starts_with("logs/") && migrated());
+    let result = ends_for_good(&h, 1).await;
+    assert_eq!(result.status, Status::Failed);
+    let error = result.error.unwrap();
+    assert_eq!((error.step.as_str(), error.links.len()), ("migrate", 0));
+    assert!(error.message.contains("exited with code 3"), "{error:?}");
+    assert!(error.excerpt.contains("relation exists"), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_failed_destroy_whose_output_cannot_be_kept_ends_by_what_remains() {
+    for remains in [false, true] {
+        let h = Harness::new();
+        h.ready("demo", json!({})).await;
+        *h.iac.destroy_fails.lock().unwrap() = Some("Error: timeout".into());
+        if remains {
+            h.docker.load("sidecar", "");
+            (h.docker).run("stray", "demo", "test", "sidecar", "x", "sidecar");
+        }
+        h.destroy("demo").await.unwrap();
+        h.store.fail(|key| key.starts_with("logs/"));
+        let result = ends_for_good(&h, 2).await;
+        if !remains {
+            assert_eq!(result.status, Status::Destroyed, "{:?}", result.error);
+            continue;
+        }
+        assert_eq!(result.status, Status::Failed);
+        let error = result.error.unwrap();
+        assert_eq!((error.step.as_str(), error.links.len()), ("destroy", 0));
+        assert!(error.message.contains("stray"), "{error:?}");
+        assert!(error.excerpt.contains("Error: timeout"), "{error:?}");
+    }
 }
 
 /// The lease is free between the wait a run writes and the lease it takes

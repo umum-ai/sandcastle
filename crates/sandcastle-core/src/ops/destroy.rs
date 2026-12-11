@@ -86,11 +86,10 @@ impl Run<'_> {
             };
             // Kept before the checks: a check that errors must not lose the
             // destroy's output, and a failure links the last such record.
-            kept = output
-                .as_deref()
-                .or(attempt.as_deref())
-                .map(|o| self.keep(o))
-                .transpose()?;
+            kept = match &attempt {
+                Some(e) => self.keep_failed("destroy", output.as_ref().unwrap_or(e)),
+                None => output.as_deref().map(|o| self.keep(o)).transpose()?,
+            };
         }
         let mut remains = Vec::new();
         let state = match &binary {
@@ -120,14 +119,14 @@ impl Run<'_> {
                 "{name} is not destroyed; remaining {}{failed}",
                 remains.join("; ")
             );
-            return Err(match (output, kept) {
-                (Some(output), Some(link)) => Kept {
+            return Err(match output {
+                Some(output) => Kept {
                     message,
                     output,
-                    link,
+                    link: kept,
                 }
                 .into(),
-                _ => anyhow::anyhow!(message),
+                None => anyhow::anyhow!(message),
             });
         }
         iac.remove_state(name).await?;
