@@ -50,7 +50,11 @@ async fn both_applied(w: &RootsWorld, n: u64, plans: &FakePlans) {
 /// A pass of this process and one of another, at once: the lines of each
 /// that started an apply run.
 async fn compete(w: &RootsWorld, other: &Arc<sandcastle_core::ops::Ops>) -> usize {
-    let (a, b) = tokio::join!(w.pass(), sandcastle_server::reconcile(other));
+    // boxed: two passes in one future are too large for the scenarios
+    let (a, b) = tokio::join!(
+        Box::pin(w.pass()),
+        Box::pin(sandcastle_server::reconcile(other))
+    );
     (a.iter().chain(&b))
         .filter(|l| l.contains("started the apply run"))
         .count()
