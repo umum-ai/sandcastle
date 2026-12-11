@@ -96,7 +96,7 @@ never approve anything yourself, and never ask for more than is listed.
    you run as (yours to know; the accounts of people who should run stagings
    come with the human's answer to step 3 of section 3). Approvers are not in the
    config: they are set at install. Every key with its default:
-   [configuration](https://github.com/umum-ai/sandcastle/blob/v0.1.1/docs/guide/configuration.md). Fill what depends on the
+   [configuration](https://github.com/umum-ai/sandcastle/blob/v0.1.2/docs/guide/configuration.md). Fill what depends on the
    cloud (the project and the accounts in `env`, `env_secrets`, `build_secrets`,
    `read_state`) from the human's answers to steps 1 and 4; until then write the
    rest and leave it out.
@@ -270,7 +270,7 @@ back. Each step's answer is the input of the next.
    ask which accounts besides yours belong in `allow`.
 4. **Apply the bootstrap**: ask them to apply `bootstrap/gcp` (or the
    adapter's) in its two steps, with the released image copied between them
-   (the [install guide](https://github.com/umum-ai/sandcastle/blob/v0.1.1/docs/guide/install.md) has the commands), giving
+   (the [install guide](https://github.com/umum-ai/sandcastle/blob/v0.1.2/docs/guide/install.md) has the commands), giving
    it the project, region and prefix, the control repository and the config's
    path in it, the approvers, the ids of the secrets the stacks need as
    `env_secrets`, those the builds need as `build_secrets` (each made by them

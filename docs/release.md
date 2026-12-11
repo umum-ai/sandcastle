@@ -65,7 +65,10 @@ default branch, `gh workflow run release.yml --ref <branch>` rehearses too.
    names (`<version>`, then the commit) on the index of the two, and at the
    very end the draft becomes the release. A run takes about 10 minutes, and
    longer while its `macos` job is `queued`: GitHub has few macOS runners, and
-   the first release waited 5 minutes for one. That is no failure.
+   the first release waited 5 minutes for one. That is no failure. After 15
+   minutes without a runner GitHub cancels the job and the run fails, as the
+   first rehearsal of `v0.1.1` did: run its failed jobs again, as below, in a
+   rehearsal too.
 4. Look at the release once as its users do, with no login: its page and its
    five files, their checksums, what a binary answers to `--version`, what the
    archive unpacks to, and the image pulled under both names for both platforms.

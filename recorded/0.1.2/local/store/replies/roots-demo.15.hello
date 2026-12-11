@@ -1,0 +1,2 @@
+5
+{"request_id":"roots-demo.15.hello","actor":"","surface":"roots","basis":"demo/hello#15","command":"","issued_at":"2027-01-15T08:01:10Z","body":"**Sandcastle: long-lived roots**\n\nHead `30a92093fc3b` onto `main` at `fa2dd12e9f7e`.\n\nSelected roots, in `depends_on` order:\n\n1. `app`\n\nWaiting for an approver's approval under the id `e209603a0e95823f`.\n","comment":1800000000020,"staging":null,"ended":false,"shown":true}

@@ -1,0 +1,2 @@
+5
+{"request_id":"1800000000018","actor":"demo-approver","surface":"comment","basis":"demo/hello#13","command":"sandcastle unlock-root demo/hello dns","issued_at":"2027-01-15T08:01:10Z","body":"> sandcastle unlock-root demo/hello dns\n\n```yaml\nrepo: demo/hello\nroot: dns\npr: demo/hello#13\nset: ddbbb85d8b236102\nby: demo-approver\nat: 2027-01-15T08:01:10Z\nreplanned: true\napproval: 68e5b1f509638e4c\n```","comment":1800000000019,"staging":null,"run":{"op":"unlock-root","repo":"demo/hello","root":"dns"},"ended":true,"shown":true}

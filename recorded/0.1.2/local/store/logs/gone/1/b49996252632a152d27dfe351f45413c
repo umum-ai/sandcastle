@@ -1,0 +1,7 @@
+1
+Initializing provider plugins...
+docker_container.hello: Creation complete
+docker_container.site: Creation complete
+docker_container.web: Creation complete
+docker_container.hello_migrate: Creation complete
+Apply complete!

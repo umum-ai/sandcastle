@@ -1,0 +1,1 @@
+{"actor":"demo-agent","surface":"api","command":{"op":"up","name":"kept","overrides":{},"basis":null,"pull":false},"issued_at":"2027-01-15T08:00:00Z","state":"admitted","answer":{"handle":{"name":"kept","seq":1,"status":"converging"}},"admitter":"process.a050953e333ddfd0a4e40cead3d4b51d"}
