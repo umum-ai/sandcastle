@@ -153,11 +153,11 @@ The product's known limits (those an operator meets are in [Operations](guide/op
 
 Forecast of 2026-12-11: two milestones.
 
-61. The outside reads of a staging's run asked again: one lost or put-off answer of Google's, of the instance's registry or of its Store no longer ends a staging `failed` (what made `gcp_killed_apply_recovers` red on 60's second stand: the registry left one check unanswered for 20 s, and the create ended `failed` at `build`). With it the owner's end-to-end set ([the directions](#owners-directions), [the tests](e2e.md)), all twelve, green in one run on a stand. Its own loop repairs the tests first:
+61. The check that the registry holds an asset bundle asked again: one lost or put-off answer of the registry to it no longer ends a staging `failed` (what made `gcp_killed_apply_recovers` red on 60's second stand: 20 s of silence, and the create ended `failed` at `build`). With it the owner's end-to-end set ([the directions](#owners-directions), [the tests](e2e.md)), all twelve, green in one run on a stand. Its own loop repairs the tests first:
     - `local_comment_cli_rest` runs a pass between its reads of the reply;
     - `gcp_killed_apply_recovers` ends at once when its staging ends before the cancel, saying how (it waited 25 minutes and hid the cause);
     - `gcp_release_installs` asks its inventory again at a 429 (the quota is that of `gcloud`'s own project, shared by all who use it);
-    - the wait for a plan in `roots.rs` ends at once when the reply says the pull request cannot be merged;
+    - the wait for a plan in `roots.rs` ends at once when the reply says the pull request cannot be merged, and `gcp_roots_to_merge` shows that a pull request is planned again after its merge and the putting back (what was red on 60's first stand, on the test's second run);
     - `contract_stale_etag` checks what the adapter compares around a job's start: `uid` and `generation`;
     - the last lines of `stack-e2e` name every test that failed, the contract points' among them.
 62. The release `v0.1.1` (decision 26), once 61's set is green: the install guide repaired since `v0.1.0`, the skill's links that open only with it, and what 60 and 61 repaired.
@@ -171,4 +171,4 @@ Open, asked and unanswered; the assumption stands until the owner says otherwise
 - Whether a direct push to a root's base turns the commit red too (asked with 56; assumed not).
 - Whether a root on Google Cloud gets credentials of providers other than Google (asked with 57; assumed not: a root run has its Google identity alone).
 - Whether the roots' status over REST and the CLI names the cause when a pull request cannot be merged onto its base (from 60; assumed not: it reads `waiting_for_plan`, and the pull request's reply alone says why).
-- Whether a run's reads of GitHub (a commit's archive) are asked again as 61 does those of Google and the registry (asked with 61; assumed not: one that fails ends the staging `failed`, as now).
+- Whether the other outside requests of a staging's run are asked again after a passing fault (one 5xx, one 429, one silence) as 61 does the registry's check: the polls of a build, the tag and the pull of an asset bundle, a migration's job, secrets, shared states, GitHub's archives; and whether a fault of the Store inside a step recovers as a crash does instead of ending `failed` (asked with 61, which advises it for Google's reads; assumed not: each ends the staging `failed` at its step, as now).
