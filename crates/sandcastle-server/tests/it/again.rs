@@ -11,11 +11,14 @@ use std::sync::{Arc, Mutex};
 use axum::{
     Router,
     extract::Request,
-    http::{StatusCode, header},
+    http::header,
     middleware::{Next, from_fn},
-    response::{IntoResponse, Response},
+    response::Response,
 };
-use common::{Extra, Harness, OnFake, as_app, call};
+use common::{
+    Extra, Harness, OnFake, as_app, call,
+    meets::{Instead, Meets, elsewhere, shows_no_address},
+};
 use sandcastle_core::{
     ops::Converge,
     staging::{ResultBlock, StagingError, Status},
@@ -24,19 +27,8 @@ use sandcastle_github::HttpGitHub;
 use serde_json::json;
 use tower::ServiceExt;
 
-/// The credential in an address GitHub redirects a download to.
-const CREDENTIAL: &str = "AKTHETEMPORARYONE";
-
-/// What a request meets on its way to the fake, instead of its answer.
-#[derive(Clone, Copy, Debug)]
-enum Fault {
-    Status(u16),
-    /// A redirect to an address with [`CREDENTIAL`], which closes the
-    /// connection, or answers 503 and quotes that address.
-    Elsewhere {
-        closes: bool,
-    },
-}
+/// How a read that went on failing ends.
+const USED_UP: &str = "asked 6 times, the last time: ";
 
 /// The way from the run to the fake.
 #[derive(Default)]
@@ -44,47 +36,23 @@ struct Way {
     /// Each request of the API that came (not the downloads it redirected
     /// to): its method and path.
     asked: Mutex<Vec<String>>,
-    /// The next so many of this request, or of those that begin with it when
-    /// it ends in a `/`, meet the fault.
-    meets: Mutex<Option<(String, usize, Fault)>>,
+    /// What a request meets instead of its answer.
+    meets: Meets,
 }
 
 impl Way {
-    fn met(&self, request: &str) -> Option<Fault> {
-        let mut meets = self.meets.lock().unwrap();
-        let (_, left, fault) = meets.as_mut().filter(|(which, left, _)| {
-            let begins = which.ends_with('/') && request.starts_with(which.as_str());
-            *left > 0 && (begins || request == which.as_str())
-        })?;
-        *left -= 1;
-        let fault = *fault;
-        drop(meets);
-        Some(fault)
-    }
-
     async fn pass(self: Arc<Self>, request: Request, next: Next) -> Response {
-        let uri = request.uri().clone();
-        if uri.path() == "/elsewhere" {
-            if uri.query().unwrap().ends_with("closes") {
-                // ends the connection's task with no answer, printing nothing
-                std::panic::resume_unwind(Box::new("no answer"));
-            }
-            let quoted = format!("no such object: {uri}");
-            return (StatusCode::SERVICE_UNAVAILABLE, quoted).into_response();
+        if let Some(answer) = elsewhere(request.uri()) {
+            return answer;
         }
-        if uri.path().starts_with("/codeload/") {
+        if request.uri().path().starts_with("/codeload/") {
             return next.run(request).await;
         }
-        let line = format!("{} {}", request.method(), uri.path());
+        let line = format!("{} {}", request.method(), request.uri().path());
         self.asked.lock().unwrap().push(line.clone());
-        match self.met(&line) {
+        match self.meets.met(&line) {
             None => next.run(request).await,
-            Some(Fault::Status(status)) => StatusCode::from_u16(status).unwrap().into_response(),
-            Some(Fault::Elsewhere { closes }) => {
-                let then = if closes { "closes" } else { "answers" };
-                let to = format!("/elsewhere?token={CREDENTIAL}&then={then}");
-                (StatusCode::FOUND, [(header::LOCATION, to)]).into_response()
-            }
+            Some(met) => met,
         }
     }
 }
@@ -175,7 +143,7 @@ async fn each_read_met_once(stack: &str, status: Status, named: &[&str]) {
             continue;
         }
         let w = World::new(stack).await;
-        *w.way.meets.lock().unwrap() = Some((read.clone(), 1, Fault::Status(503)));
+        w.way.meets.set(read, 1, Instead::Status(503));
         let met = w.run().await;
         assert_eq!(met.status, status, "{read}: {:?}", met.error);
         assert_eq!(met.composition, plain.composition, "{read}");
@@ -212,29 +180,33 @@ async fn one_fault_of_any_read_of_github_leaves_the_approval_as_it_is() {
 
 #[tokio::test]
 async fn an_archive_that_goes_on_failing_fails_its_step_and_shows_no_address_it_was_sent_to() {
-    for (repo, step, closes) in [
-        ("demo/infra", "trust", true),
-        ("demo/hello", "build", false),
+    for (repo, step, instead, said, times) in [
+        ("demo/infra", "trust", Instead::Breaks, USED_UP, 6),
+        ("demo/hello", "build", Instead::Answers(503), USED_UP, 6),
+        // refused, it is not asked again
+        (
+            "demo/hello",
+            "build",
+            Instead::Answers(403),
+            "403 Forbidden",
+            1,
+        ),
     ] {
         let w = World::new("main").await;
         let archive = format!("GET /repos/{repo}/tarball/");
-        let fault = Fault::Elsewhere { closes };
-        *w.way.meets.lock().unwrap() = Some((archive.clone(), usize::MAX, fault));
+        w.way.meets.set(&archive, usize::MAX, instead);
         assert_eq!(w.run().await.status, Status::Failed, "{repo}");
         let result = w.h.get("aa").await.unwrap();
         let error: StagingError = serde_json::from_value(result["error"].clone()).unwrap();
         assert_eq!(error.step, step);
-        let what = format!("{}{}", w.f.base, archive.trim_start_matches("GET "));
-        for said in [what.as_str(), "asked 6 times, the last time: "] {
-            assert!(error.message.contains(said), "{}", error.message);
-        }
+        assert!(error.message.contains(said), "{}", error.message);
+        assert!(error.message.contains(repo), "{}", error.message);
         let asked = w.asked().iter().filter(|r| r.starts_with(&archive)).count();
-        assert_eq!(asked, 6);
+        assert_eq!(asked, times);
         let (status, _, output) = w.h.open(&error.links[0]).await;
         assert_eq!(status, 200);
         for text in [result.to_string(), output] {
-            assert!(!text.contains(CREDENTIAL), "{text}");
-            assert!(!text.contains("elsewhere"), "{text}");
+            shows_no_address(&text);
         }
     }
 }
@@ -245,7 +217,7 @@ async fn an_archive_that_goes_on_failing_fails_its_step_and_shows_no_address_it_
 async fn an_archive_refused_the_apps_token_is_asked_once_more_with_a_fresh_one() {
     let w = World::new("main").await;
     let archive = "GET /repos/demo/infra/tarball/";
-    *w.way.meets.lock().unwrap() = Some((archive.into(), 1, Fault::Status(401)));
+    w.way.meets.set(archive, 1, Instead::Status(401));
     let result = w.run().await;
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);
     let asked = w.asked();

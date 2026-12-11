@@ -25,6 +25,11 @@ pub mod github;
 pub mod github_pulls;
 pub mod iac;
 pub mod iac_runs;
+#[allow(
+    dead_code,
+    reason = "the CLI's tests, which include this file, use only part of it"
+)]
+pub mod meets;
 pub mod processes;
 pub mod registry;
 pub mod registry_calls;

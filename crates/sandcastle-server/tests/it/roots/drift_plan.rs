@@ -26,7 +26,7 @@ use planning::APPROVER;
 pub const DAY: Duration = Duration::from_hours(24);
 
 /// The demo account outside `allow` and no approver.
-const OUTSIDER: usize = 1;
+pub const OUTSIDER: usize = 1;
 
 /// The starts of drift runs so far.
 pub fn drifts(w: &RootsWorld) -> Vec<DriftStart> {

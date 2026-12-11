@@ -33,7 +33,10 @@ use sandcastle_local::fake_github::{BOT_LOGIN, USERS};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use super::{Extra, Harness, OnFake, SETTINGS};
+use super::{
+    Extra, Harness, OnFake, SETTINGS,
+    meets::{Instead, Meets, elsewhere},
+};
 
 /// The repository of the roots the PRs change.
 pub const PLATFORM: &str = "demo/hello";
@@ -87,8 +90,8 @@ enum Held {
 pub struct Gate {
     armed: Mutex<Option<(String, String, Held)>>,
     kept: Mutex<Option<Request>>,
-    /// The path whose every request is answered 502, while one is.
-    down: Mutex<Option<String>>,
+    /// What the requests of a path meet instead of the fake's answer.
+    pub meets: Meets,
     pub reached: tokio::sync::Notify,
     pub release: tokio::sync::Notify,
 }
@@ -108,9 +111,6 @@ impl Gate {
     /// What to do with `method path`, when it is the request armed,
     /// disarming it.
     fn take(&self, method: &str, path: &str) -> Option<Held> {
-        if self.down.lock().unwrap().as_deref() == Some(path) {
-            return Some(Held::Answered(StatusCode::BAD_GATEWAY));
-        }
         let hit = (self.armed.lock().unwrap()).take_if(|(m, p, _)| m == method && p == path);
         hit.map(|(_, _, held)| held)
     }
@@ -160,7 +160,8 @@ impl RootsWorld {
     }
 
     /// [`RootsWorld::new`], `roots` (entries of the config's `roots`, one
-    /// per line) listed after the world's own.
+    /// per line, or keys of the config after them) listed after the world's
+    /// own.
     pub async fn new_with(branches: &[Branch<'_>], roots: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         for repo in ["demo/infra", "demo/web", "demo/site"] {
@@ -210,6 +211,7 @@ impl RootsWorld {
                 move |fake: Router| {
                     fake.layer(from_fn(move |r: Request, next: Next| {
                         let gate = gate.clone();
+                        let there = elsewhere(r.uri());
                         let token = r.headers().get("authorization");
                         let token = token.and_then(|t| t.to_str().ok()).unwrap_or_default();
                         let token = token.rsplit(' ').next().unwrap_or_default().to_owned();
@@ -219,6 +221,10 @@ impl RootsWorld {
                             token,
                         });
                         async move {
+                            let met = there.or_else(|| gate.meets.met(r.uri().path()));
+                            if let Some(met) = met {
+                                return met;
+                            }
                             match gate.take(r.method().as_str(), r.uri().path()) {
                                 Some(Held::Answered(status)) => {
                                     gate.keep(r).await;
@@ -268,7 +274,10 @@ impl RootsWorld {
 
     /// Answers each request of `path` 502 from now on; none: no more.
     pub fn down(&self, path: Option<&str>) {
-        *self.gate.down.lock().unwrap() = path.map(str::to_owned);
+        match path {
+            Some(path) => (self.gate.meets).set(path, usize::MAX, Instead::Status(502)),
+            None => self.gate.meets.clear(),
+        }
     }
 
     /// The request the gate answered itself ([`Gate::answer`]) reaches the

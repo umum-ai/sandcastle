@@ -61,6 +61,7 @@ apply or a drift run, for a scenario that holds for each of `Kind::ALL`.
 | on Google Cloud: a root with a local state in its repository, or on another kind of backend | the branches `NETWORK_LOCAL`, `NETWORK_S3` (`gcp_world/roots_locks.rs`) |
 | an execution or a command stopped at a named point | `w.h.faults.arm(point)`, `.hold(point)`: the points are listed in `sandcastle-core/src/faults.rs` |
 | a write of the Store held, so that another comes first | `w.h.store.hold(\|key, value\| …)`; the keys: `sandcastle_core::roots::keys` |
+| a read of a run met by a status, or by a redirect to an address with a token that breaks off or refuses, so many times | `w.gate.meets.set(path, times, Instead::…)` (`common/meets.rs`); the publisher's: `w.h.releases.meet(end, times, Fault::…)` |
 | GitHub down, slow, or an answer lost | `w.down(path)`, `w.gate.arm`, `w.gate.answer` then `w.land` |
 | two passes that both make the merge commit | `w.gate.arm` on the create, a pass of `ops_on` beside the one held, and the clock moved a second: a commit's SHA follows the fake's second (`overlaps`) |
 | a mergeability GitHub has not computed, a base moved between a read and a write | `w.hold(n, "pending")`; `merge_advance::arm_move`, `w.forward`, `w.push` |
@@ -74,7 +75,8 @@ In `roots/`, by subject: selection and pushes `pushes`, `stale`, `moves`,
 what counts as applied `admission`, a failed one planned again `failed`; holds `lock`, `unlock`; the base
 `merge_advance`, `moved_base`, `overlaps`; drift `drift`, `drift_lost`,
 `drift_plan`; the flow with no command `flow`, `flow_*`; tokens `tokens`;
-status `status`; a run replaced while its tool ran `replaced`. Google Cloud's
+status `status`; a run replaced while its tool ran `replaced`; what a run of each
+kind asks again, and what is shown of a read that goes on failing `again`. Google Cloud's
 are `crates/sandcastle/tests/it/gcp_roots_*.rs`, the module's
 `bootstrap_gcp_roots` beside them. The CLI's are `crates/sandcastle/tests/it/cli/roots*.rs`,
 the stand's `crates/sandcastle/tests/it/stack_lib/stand_*roots*.rs`.
