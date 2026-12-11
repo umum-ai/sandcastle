@@ -1,6 +1,8 @@
-//! Sandcastle issues its own access tokens at `POST /oauth/token` through
-//! RFC 8693 exchange or the browser flow's code and refresh grants. Each MCP
-//! request checks its bearer against the current config's `allow` list.
+//! Sandcastle issues its own access tokens at `POST /oauth/token`.
+//!
+//! Clients use RFC 8693 token exchange or the browser flow's code and
+//! refresh grants. Each MCP request checks its bearer against the current
+//! config's `allow` list.
 //! Before the first config is approved, a valid token reaches the staging
 //! operation, which returns `no_config`.
 //! The RFC 9728 challenge points to the protected resource metadata. Clients can

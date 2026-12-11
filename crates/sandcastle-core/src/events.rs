@@ -1,6 +1,8 @@
-//! The event log at `events/<name>/<seq>` records step timings, links to
-//! tool output, failure excerpts and the outcome. When the log would
-//! exceed 256 KiB, mark the cut and retain the failure and final status.
+//! The event log for one staging request lives at `events/<name>/<seq>`.
+//!
+//! It records step timings, links to tool output, failure excerpts and the
+//! outcome. Above 256 KiB, mark the cut and retain the failure and final
+//! status even if those events alone exceed the limit.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

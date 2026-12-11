@@ -1,6 +1,6 @@
-//! The core uses the same interfaces on Google Cloud, on the local adapter
-//! and with acceptance test doubles. Scheduling the reconciler and deploying
-//! the service belong to the installation, outside these interfaces.
+//! Provider interfaces shared by Google Cloud, the local adapter and test doubles.
+//!
+//! The installation schedules the reconciler and deploys the service.
 
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
