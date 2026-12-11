@@ -169,3 +169,4 @@ Open, asked and unanswered; the assumption stands until the owner says otherwise
 - Whether a direct push to a root's base turns the commit red too (asked with 56; assumed not).
 - Whether a root on Google Cloud gets credentials of providers other than Google (asked with 57; assumed not: a root run has its Google identity alone).
 - Whether the roots' status over REST and the CLI names the cause when a pull request cannot be merged onto its base (from 60; assumed not: it reads `waiting_for_plan`, and the pull request's reply alone says why).
+- What another allowed account gets that sends a used request id with the same command ([PRD §6.1](PRD.md#61-core-operations) leaves it open; built so that it gets the same answer, and nothing new is admitted).
