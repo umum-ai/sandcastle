@@ -68,11 +68,21 @@ fn read<T: for<'de> Deserialize<'de>>(
     Ok(Some((record.generation, value)))
 }
 
-/// Writes the record of the start `launch`, which alone writes it: a write
-/// that came first is its own, as new.
-pub(super) fn put(store: &dyn Store, launch: &str, start: &Started) -> Result<(), StoreError> {
+/// The generation of the record of the start `launch` (0: none yet).
+pub(super) fn generation(store: &dyn Store, launch: &str) -> Result<u64, StoreError> {
+    let start = read::<Started>(store, &format!("{ROOT_STARTS}{launch}"))?;
+    Ok(start.map_or(0, |(generation, _)| generation))
+}
+
+/// Writes the record of the start `launch`, read at `generation`. The start
+/// alone writes it: a write that came first is its own, as new.
+pub(super) fn put(
+    store: &dyn Store,
+    launch: &str,
+    start: &Started,
+    generation: u64,
+) -> Result<(), StoreError> {
     let key = format!("{ROOT_STARTS}{launch}");
-    let generation = read::<Started>(store, &key)?.map_or(0, |(generation, _)| generation);
     let value = serde_json::to_vec(start).expect("a record serializes");
     match store.put(&key, &value, generation) {
         Ok(_) | Err(StoreError::Conflict(_)) => Ok(()),

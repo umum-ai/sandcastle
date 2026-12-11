@@ -139,7 +139,8 @@ async fn an_apply_run_waits_a_fault_of_the_store_out_at_every_call() {
 #[tokio::test]
 async fn each_call_of_an_apply_run_has_its_own_time_to_be_asked_again() {
     let run = async |w: &RootsWorld, a: &Applying| {
-        let run = w.f.root_run(&w.h, &a.start, PLATFORM, &a.plans);
+        let mut run = w.f.root_run(&w.h, &a.start, PLATFORM, &a.plans);
+        run.me.renews = true;
         let ended = w.h.driven(Box::pin(run.apply(&a.start.run))).await;
         w.h.executor.kill(&a.start.id);
         ended.map_err(|e| e.to_string())

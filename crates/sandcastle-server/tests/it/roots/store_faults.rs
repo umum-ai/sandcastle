@@ -84,8 +84,9 @@ pub async fn at_every_call<T, R>(
 
 /// Runs `run` in a world `prepare` makes anew for each two calls in a row it
 /// makes to the Store: the first fails as often as a call may, then the
-/// second fails once. `holds` judges each, told the
-/// two. Each call has a time of its own, whatever came before it.
+/// second fails once. `holds` judges each, told the two. Each call has a time
+/// of its own, whatever came before it. The renewals of a run that renews its
+/// lease go on meanwhile and meet none of the faults.
 pub async fn at_every_call_after_a_long_fault<T, R>(
     prepare: impl AsyncFn() -> (RootsWorld, T),
     run: impl AsyncFn(&RootsWorld, &T) -> R,
@@ -112,6 +113,7 @@ pub async fn at_every_call_after_a_long_fault<T, R>(
         *w.h.store.watched.lock().unwrap() = Some(Watched {
             calls: Vec::new(),
             from,
+            own: true,
             faults,
         });
         let ran = run(&w, &t).await;

@@ -59,6 +59,9 @@ pub struct GatedStore {
 pub struct Watched {
     pub calls: Vec<String>,
     pub from: usize,
+    /// Whether only the calls the test's own task makes are noted and meet a
+    /// fault, not those of a task a run spawns (its renewals).
+    pub own: bool,
     pub faults: VecDeque<(String, bool)>,
 }
 
@@ -68,6 +71,7 @@ impl Watched {
         Self {
             calls: Vec::new(),
             from: fault.map_or(0, |(at, _)| at),
+            own: false,
             faults: fault
                 .map(|(_, done)| (String::new(), done))
                 .into_iter()
@@ -122,13 +126,18 @@ impl GatedStore {
     ) -> Result<T, StoreError> {
         self.down(key)?;
         let call = format!("{op} {key}");
-        let fault = self.watched.lock().unwrap().as_mut().and_then(|watched| {
+        // the test's own task, the runtime's `block_on`, has no id
+        let of_test = tokio::task::try_id().is_none();
+        let mut watched = self.watched.lock().unwrap();
+        let watching = watched.as_mut().filter(|w| of_test || !w.own);
+        let fault = watching.and_then(|watched| {
             watched.calls.push(call.clone());
             let due = watched.calls.len() > watched.from;
             let next = watched.faults.front();
             let hit = due && next.is_some_and(|(begins, _)| call.starts_with(begins));
             hit.then(|| watched.faults.pop_front()).flatten()
         });
+        drop(watched);
         match fault {
             None => run(),
             Some((_, done)) => {

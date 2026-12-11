@@ -273,8 +273,13 @@ impl Holder {
         let working = async {
             if self.renews {
                 // before the first tool: by it another run judges its lock
-                let own = || ready(self.started(&**store, self.renewal()));
-                again::stored("writing the record of this start", own).await?;
+                let what = "writing the record of this start";
+                let before = || async {
+                    let read = || ready(starts::generation(&**store, &self.launch));
+                    Ok(Continue(again::stored(what, read).await?))
+                };
+                let own = |at| ready(self.started(&**store, self.renewal(), at).map(Some));
+                again::stored_on(what, before, own).await?;
             }
             work.await
         };
@@ -283,7 +288,7 @@ impl Holder {
             renewals.shutdown().await;
             self.crashed::<R>(&**store, id, e);
             if self.renews
-                && let Err(e) = self.started(&**store, None)
+                && let Err(e) = self.started_anew(&**store, None)
             {
                 eprintln!("the run {id} of roots: ending the record of its start: {e}");
             }
@@ -291,10 +296,21 @@ impl Holder {
         done
     }
 
-    /// Writes the record this start keeps of itself.
-    fn started(&self, store: &dyn Store, renewed: Option<u64>) -> Result<(), StoreError> {
+    /// Writes the record this start keeps of itself, read at `generation`.
+    fn started(
+        &self,
+        store: &dyn Store,
+        renewed: Option<u64>,
+        generation: u64,
+    ) -> Result<(), StoreError> {
         let execution = self.execution.clone();
-        starts::put(store, &self.launch, &Started { execution, renewed })
+        let start = Started { execution, renewed };
+        starts::put(store, &self.launch, &start, generation)
+    }
+
+    /// [`Holder::started`] on the record as it is now, in one attempt.
+    fn started_anew(&self, store: &dyn Store, renewed: Option<u64>) -> Result<(), StoreError> {
+        self.started(store, renewed, starts::generation(store, &self.launch)?)
     }
 
     /// One renewal of both records; one that fails is tried again at the
@@ -303,7 +319,7 @@ impl Holder {
         let at = self.renewal();
         // one attempt: the renewals' task is not the run's
         let lease = self.update(store, id, |r: &mut R| *r.lease().2 = at).await;
-        for e in [lease.err(), self.started(store, at).err()]
+        for e in [lease.err(), self.started_anew(store, at).err()]
             .into_iter()
             .flatten()
         {

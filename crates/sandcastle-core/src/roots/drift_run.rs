@@ -2,7 +2,13 @@
 //! record planned on its repository's commit, each repository in a checkout
 //! of its own read with a token of its own, saving no plan.
 
-use std::{collections::BTreeMap, future::ready, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    future::ready,
+    ops::ControlFlow::{Break, Continue},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use crate::{
     again,
@@ -115,9 +121,6 @@ impl DriftExecution {
                 }
                 Err(e) => (DriftState::Failed, e.clone()),
             };
-            if !leads().await? {
-                return Ok(false);
-            }
             let output = DriftOutput {
                 run: run.id.clone(),
                 root: root.name.clone(),
@@ -127,8 +130,15 @@ impl DriftExecution {
                 state,
                 output,
             };
-            let put = || ready(output_put(&*self.store, &output));
-            again::stored("keeping a root's drift plan", put).await?;
+            // asked before each attempt: a pass may end the run in a pause
+            let before = || async {
+                let leads = leads().await?;
+                Ok(if leads { Continue(()) } else { Break(false) })
+            };
+            let put = |()| ready(output_put(&*self.store, &output).map(|()| Some(true)));
+            if !again::stored_on("keeping a root's drift plan", before, put).await? {
+                return Ok(false);
+            }
         }
         Ok(true)
     }

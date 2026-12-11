@@ -8,6 +8,7 @@ use std::sync::Arc;
 use sandcastle_core::roots::{DriftState, drift_read};
 
 use crate::common::{
+    Watched,
     root_plans::{DriftStart, FakePlans},
     roots_world::{PLATFORM, RootsWorld},
 };
@@ -112,7 +113,8 @@ async fn a_drift_run_waits_a_fault_of_the_store_out_at_every_call() {
 #[tokio::test]
 async fn each_call_of_a_drift_run_has_its_own_time_to_be_asked_again() {
     let run = async |w: &RootsWorld, (start, plans): &(DriftStart, Arc<FakePlans>)| {
-        let run = w.f.drift_run(&w.h, start, plans);
+        let mut run = w.f.drift_run(&w.h, start, plans);
+        run.me.renews = true;
         let ran = w.h.driven(Box::pin(run.run(&start.run))).await;
         w.h.executor.kill(&start.id);
         ran.map_err(|e| e.to_string())
@@ -145,6 +147,40 @@ async fn a_drift_run_a_pass_ends_while_it_asks_again_plans_and_writes_nothing_mo
     .await;
 }
 
+/// The Store fails the pass that ends the run too, as it writes why the root
+/// has no output: the place of that output is still free once the run goes on.
+#[tokio::test]
+async fn a_drift_run_a_pass_ended_keeps_no_output_the_store_failed_before() {
+    let (w, (start, plans)) = due().await;
+    let run = w.f.drift_run(&w.h, &start, &plans);
+    let output = ("put roots/run/drift-plans/".to_owned(), false);
+    *w.h.store.watched.lock().unwrap() = Some(Watched {
+        faults: [output.clone(), output].into(),
+        ..Watched::default()
+    });
+    let mut before = None;
+    let end = async || {
+        w.h.executor.kill(&start.id);
+        w.pass().await;
+        before = Some(written(&w));
+    };
+    let ran = paused(&w, Box::pin(run.run(&start.run)), end).await;
+    assert!(!ran.unwrap());
+    let calls = watched(&w).into_iter();
+    let outputs = calls.filter(|c| c.starts_with("put roots/run/drift-plans/"));
+    assert_eq!(outputs.count(), 2, "the run's and the pass's");
+    assert_eq!(Some(written(&w)), before);
+    assert_eq!(plans.drifts.lock().unwrap().len(), 1);
+    w.pass().await;
+    let failed = ["edge", "app", "dns", "network"].map(|root| (root.into(), DriftState::Failed));
+    assert_eq!(found(&w), failed);
+    let (state, output) = read(&w, &start.run, "edge").await;
+    assert!(
+        state == "failed" && output.contains("ended before it planned this root"),
+        "{output}"
+    );
+}
+
 #[tokio::test]
 async fn a_store_down_for_longer_ends_a_drift_run_with_what_it_kept() {
     let drift = async |w: &RootsWorld, (start, plans): &(DriftStart, Arc<FakePlans>)| {
@@ -162,11 +198,10 @@ async fn a_store_down_for_longer_ends_a_drift_run_with_what_it_kept() {
     let (start, plans) = &d;
     down_from(&w, second);
     let said = drift(&w, &d).await.unwrap_err().to_string();
-    let asked = "keeping a root's drift plan: asked 6 times, the last time: ";
-    assert!(
-        said.contains(asked) && said.contains("/app: unreachable"),
-        "{said}"
-    );
+    // the lease is asked for before the output is written again
+    let asked = "reading who holds the lease of the run ";
+    let last = ": asked 6 times, the last time: store: roots/run/drift-run: unreachable";
+    assert!(said.contains(asked) && said.ends_with(last), "{said}");
     w.h.executor.kill(&start.id);
     w.h.store.heal();
     w.pass().await;
