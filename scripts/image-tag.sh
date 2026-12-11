@@ -72,8 +72,8 @@ product() {
 git ls-files -z --stage -- "${inputs[@]}" | while IFS= read -r -d '' entry; do
   # <mode> <object> <stage><tab><path>
   if [[ "$entry" =~ ^(100[0-7]+)\ ([0-9a-f]+)\ (.*$'\t'(crates/[^/]+|xtask)/Cargo\.toml)$ ]]; then
-    kept="$(product "${BASH_REMATCH[2]}" | sha256sum)"
-    entry="${BASH_REMATCH[1]} ${kept%% *} ${BASH_REMATCH[3]}"
+    entry="${BASH_REMATCH[1]} ${BASH_REMATCH[3]}"
+    product "${BASH_REMATCH[2]}" # what counts of it, in place of its object
   fi
   printf '%s\0' "$entry"
 done | sha256sum | cut -c1-16 | sed 's/^/src-/'
