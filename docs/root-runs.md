@@ -232,8 +232,9 @@ What a fault of the Store is: [architecture](architecture.md#faults-of-the-store
   is asked again by the pauses and the 3 minutes of the rule of reads, each
   call with its own, from the first read of the run's record to its end. What
   a call rests on (the lease before a write) is read again before each repeat,
-  in a time of its own (`again::stored_on`). No tool is run again for it, and none begins before the record says so. Used
-  up, the run ends as one whose process died.
+  in a time of its own (`again::stored_on`). No tool is run again for it, and none
+  begins before the record says so. Used up, the run ends as one whose process
+  died.
 
 An error does not prove that nothing was written, so each repeat finds its
 own write. A lease is the run's own when the record names its launch key and
