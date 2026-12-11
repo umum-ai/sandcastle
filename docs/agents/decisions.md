@@ -178,3 +178,12 @@ makes it a decision by saying so.
    up to three starts (the owner, asked «Восстанавливать ли staging после сбоя
    Store посреди шага так же, как после падения процесса (следующий запуск
    продолжает, до трёх запусков)?»: «править»).
+- **31.** 2026-12-11: the download of the OpenTofu or Terraform binary from its
+   publisher is asked again after a short fault, as the reads of decision 29
+   are (the owner, asked «Повторять ли после короткого сбоя и скачивание
+   бинарника OpenTofu/Terraform у издателя? Его не было в вашем списке.»:
+   «повторять»).
+- **32.** 2026-12-11: decisions 29 and 30 hold for the runs of long-lived roots
+   too, their plans and their applies (the owner, asked «Распространить ли
+   повторы чтений и восстановление после сбоя Store на прогоны долгоживущих
+   корней (plan и apply)?»: «да»).

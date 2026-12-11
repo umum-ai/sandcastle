@@ -41,6 +41,8 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - [28: the budgets of time are the local machine's; 15 minutes for a run on GitHub](agents/decisions.md#L163)
 - [29: the outside reads of a staging's run are asked again after a short fault](agents/decisions.md#L168)
 - [30: a fault of the Store inside a step recovers as a dead process does](agents/decisions.md#L176)
+- [31: the download of the IaC binary is asked again too](agents/decisions.md#L181)
+- [32: the runs of long-lived roots get 29 and 30 too](agents/decisions.md#L186)
 
 ## Owner's directions
 
@@ -50,7 +52,8 @@ product. Each is in force until what ends it, and its line goes then.
 - 2026-12-05: every note to the owner gives a forecast of how many milestones remain, rough («в следующих ответах дай прогноз сколько вех осталось до завершения»). Ends with the program.
 - 2026-12-09: an epic's task is sized to about 12,000 changed lines per repository, so that one epic builds the milestone whole in a loop of a few rounds; an epic that builds a part while the stand shows the task not done goes straight to the owner as a plan that did not fit, not built again (the owner, on the workflow: «An epic's task is sized to about 12,000 changed lines per repository. Size a milestone so that one epic builds it whole, in a loop of a few rounds.»). Replaces 2026-12-07's 13,000. Ends with the program.
 - 2026-12-11: every message to the owner is written as numbered lists, one numbering through the whole message, no number twice, so that they answer by number; the note and the `decisions` of a plan come to the owner as one message («в сообщениях владельцу все писать как нумерованные списки, чтобы я мог комментить чисто ссылаясь на номер. в 1 твоем сообщении нумерация сквозная, те пункта `1` два раза быть не может»). Ends with the program.
-- 2026-12-11: `v0.1.1` is not released before the end of the milestone (asked «Выпускать ли v0.1.1 в этой программе?»: «нет до конца вехи»; read as: after 62, the milestone their answers of that day ordered). Ends when 62 has ended.
+- 2026-12-11: the release comes last, right before the program's end, in a milestone of its own if need be, once everything is ready for certain («релизить перед самым финалом, можно даже отдельной вехой, когда все точно готово»): milestone 64. Ends with that release.
+- 2026-12-11: the end-to-end set runs once more on a stand before `v0.1.1` (asked «Прогнать ли набор e2e ещё раз перед релизом v0.1.1?»: «да»): on 63's stand, all of it. Ends when it is green there.
 - 2026-12-09: no check against a real GitHub App («тест на реальной gh app - нет»). Ends with the program.
 
 ## Done
@@ -116,25 +119,25 @@ product. Each is in force until what ends it, and its line goes then.
 59. The release `v0.1.0` published and checked, GitHub's `ci` on its own budget of 900 s, a link password on Google Cloud, the version raised to 0.1.1, the owner's end-to-end set written — the loops passed (1,529 tests); the stand could not start, so no end-to-end test has run, #119.
 60. The gate's test of overlapping passes judged by its outcome, a stand's image kept when only tests change, a migration job changed around its start counted as no migration, linked files on the fake GitHub — the loops passed (1,546 tests); the end-to-end set ran twice on a stand, not green, #120.
 61. The check that the registry holds an asset bundle asked again after a passing fault, no token of the registry in an error; the end-to-end tests repaired — passed (10/10), the owner's whole set green in one run on a stand (12 of 12), #122.
+62. A staging's reads asked again after a short fault, a Store fault recovered by the next start (decisions 29 and 30), the gate naming every kind of finding in one run, the map of a staging's tests — the loops passed (1,634 tests); the stand could not start, so `contract_stale_job_delete` has not run and no real answer has met the new limits, #123.
 
 ## What still holds
 
 The process:
 
-- Only `root`. The gate is `./scripts/ci.sh` (1,571 tests, budget 300 s); GitHub's `ci` runs the same on a budget of 900 s and is no gate ([rules](system/rules.md)).
+- Only `root`. The gate is `./scripts/ci.sh` (1,634 tests, budget 300 s); GitHub's `ci` runs the same on a budget of 900 s and is no gate ([rules](system/rules.md)).
 - Clippy's automatic fixes show only in the gate, as a new commit: a release is rehearsed after a green gate, never before it (59 paid a second cold run on GitHub and a second rehearsal).
-- The gate stops at the first kind of finding: a file over 500 lines hides the lint (60), the lint hides the tests (57, 61), each a round; 62 repairs it.
-- Sessions ran out of context on 54 and 56–58: one item of the plan a round, split by subject. 57's `ci` stopped twice at lint before any test ran. A `stack-up` that fails (not exit 75) goes to a short loop of the root first: a gate test running the script as the stand does, then the fix.
+- Sessions ran out of context on 54 and 56–58: one item of the plan a round, split by subject. A `stack-up` that fails (not exit 75) goes to a short loop of the root first: a gate test running the script as the stand does, then the fix.
 - What an end-to-end run printed whole is on the host, `/tmp/stand-<epic>/<stand>/stack-e2e.out`; its last lines name each test that did not pass.
 - A milestone's epic may stop short of its task (53, 54): a task lists the whole of what it asks, so that what is left out is named.
 - A milestone that changes what every create goes through makes every test and stand walk that creates a staging meet it: plan that churn.
 - `docs/system/overview.md` is in every prompt: keep it short. Stand fixtures differ by a file, not a copied tree.
-- The agents' choices of 20–61 (the "Needs the owner" lists of their issues) are described in the system documents and stand until the owner corrects them; those up to 20 the owner accepted as agents' choices. The owner has said nothing of those of 53–61 yet.
+- The agents' choices of 20–62 (the "Needs the owner" lists of their issues) are described in the system documents and stand until the owner corrects them; those up to 20 the owner accepted as agents' choices. The owner has said nothing of those of 53–62 yet.
 
 The stands:
 
-- `fixmate-r0` (decisions 4 and 18): nothing of the stand left after 61's; spend $4.47 of the $10 after it (2026-12-11), an estimate that may undercount (the billing export is unreadable to the account). The $10 is read as the program's whole spend there. The bucket `fixmate-r0-tfstate` is the owner's, never touched. A stand is never left running between milestones. A stand of 57's image or older goes by `gcp-down` before a new one (the fake GitHub's stored format changed).
-- A stand's image needs a GitHub credential that pushes `stand/**`, or the image published; without it the stand stops for the owner (decision 24), as 59's did. On this host git's login for GitHub is `GITHUB_TOKEN` in the environment of what starts the stand; with it the push is accepted (tried without pushing, 2026-12-10, after the owner's restart of the server). The host is `aarch64`, Cloud Run runs `amd64`.
+- `fixmate-r0` (decisions 4 and 18): nothing of the stand left after 62's; spend $4.47 of the $10 after it (2026-12-11), an estimate that may undercount (the billing export is unreadable to the account). The $10 is read as the program's whole spend there. The bucket `fixmate-r0-tfstate` is the owner's, never touched. A stand is never left running between milestones. A stand of 57's image or older goes by `gcp-down` before a new one (the fake GitHub's stored format changed).
+- The workflow gives its GitHub token to `stack-build` alone, which runs once the epic passed; `stack-up` and `stack-e2e` get none, by its design. So a start finds its image only under the tag `stack-build` asked for: a commit after it that changes the tag (`scripts/image-tag.sh`) leaves `stack-up` to push with no credential, and the stand stops for the owner, as 62's did (the end-to-end loop had changed a crate's dev-dependencies, which 63 takes out of the tag). The host is `aarch64`, Cloud Run runs `amd64`.
 - On a fresh stand the first staging waits for the approval of its stack and module code; QA approves with the approver's login the start prints. Published ports are reached as `host.docker.internal`.
 - What a Google Cloud stand's containers printed stays in the project's Cloud Logging after the stand is gone: the passes' lines (`sc-<key>-reconcile`) name what an end-to-end test only saw time out.
 - The local stand's fake GitHub keeps its PRs, pushes, tokens and delivery log in memory; the Google Cloud one in its bucket. It invents what GitHub does not document: the error types of a refused `updateRefs`, PRs sharing a head branch.
@@ -147,7 +150,7 @@ The product's known limits (those an operator meets are in [Operations](guide/op
 - A root keeps its state where its own code declares it.
 - Removal leaves Store tombstones, sweep records of hand-moved tags and empty registry repositories; a reclamation stops the local registry for seconds. `launches/` records are never removed.
 - `validate` checks nothing that needs the network. Import on the local adapter covers `docker_container` only.
-- Unproven against Google: the Scheduler's retries, and whether a job's delete is refused for a stale `etag` as a service's is (62 asks it). Cloud Run's `jobs.run` ignores the `etag` (2026-12-10): no call of Google's keeps a job changed since it was read from running. The other points have their verdicts ([the points](gcp-tests.md#the-contract-tests)).
+- Unproven against Google: the Scheduler's retries, and whether a job's delete is refused for a stale `etag` as a service's is (63 runs the test 62 wrote). Cloud Run's `jobs.run` ignores the `etag` (2026-12-10): no call of Google's keeps a job changed since it was read from running. The other points have their verdicts ([the points](gcp-tests.md#the-contract-tests)).
 - `v0.1.0`'s recorded data, its assets and its image never change: a fault found after it is repaired in a next version. Its archived install guide has wrong checksum instructions, repaired in 0.1.1, which is not released; the links of 0.1.1's skill open only once it is.
 - The commit tagged `v0.1.0` is in this branch's history: the branch goes into `main` by a merge commit, never a rebase or a squash.
 - Not checked: 0.1.1's macOS build, the checksum command on macOS. A browser's download of the unsigned macOS binary may be blocked.
@@ -156,8 +159,8 @@ The product's known limits (those an operator meets are in [Operations](guide/op
 
 Forecast of 2026-12-11: two milestones.
 
-62. A short fault of an outside service or of the Store no longer ends a staging `failed` (decisions 29 and 30): the reads of a staging's run asked again as 61 does the registry's check, but for a migration job's read right after its start, which stays one so that a job changed meanwhile cannot pass; and a Store fault inside a step recovered by the next start. With it GitHub's `ci` green again (the last lines of `stack-e2e` are cut at 400 bytes by the local `awk` and at 400 characters by the runner's, and their test bounds the bytes), the gate naming every kind of finding in one run, and a map of the doubles and the worlds of a staging's tests. On its stand, as the owner asked («в контексте этой программы - да»): whether Google refuses a job's delete with a stale `etag`.
-63. The release `v0.1.1` (decision 26), not before 62 has ended: the install guide repaired since `v0.1.0`, the skill's links that open only with it, and what 60 to 62 repaired. If Google does not refuse that delete, the adapter's removal of a job is repaired first.
+63. The runs of long-lived roots (plans, applies, drift plans) bear short faults as a staging's do (decision 32), and the download of the IaC binary is asked again (decision 31). With it what 62 left: the search of a build by its tag over every page, a stand's tag that a change to the crates' tests alone keeps, the gate's last lines telling how many findings of each kind, a filtered test run repeated on demand. On its stand the whole end-to-end set and `contract_stale_job_delete`.
+64. The release `v0.1.1` (decision 26), last: the install guide repaired since `v0.1.0`, the skill's links that open only with it, and what 60 to 63 repaired. Not before the end-to-end set was green on the code it releases.
 
 Open, asked and unanswered; the assumption stands until the owner says otherwise:
 
@@ -167,6 +170,3 @@ Open, asked and unanswered; the assumption stands until the owner says otherwise
 - Whether a direct push to a root's base turns the commit red too (asked with 56; assumed not).
 - Whether a root on Google Cloud gets credentials of providers other than Google (asked with 57; assumed not: a root run has its Google identity alone).
 - Whether the roots' status over REST and the CLI names the cause when a pull request cannot be merged onto its base (from 60; assumed not: it reads `waiting_for_plan`, and the pull request's reply alone says why).
-- 63: whether the end-to-end tests run once more on a stand before `v0.1.1`, since 62 changes every request of a run: they show whether real answers of GitHub and Google fit the limits of silence, which the doubles answer at once (asked with 62; assumed not: the owner's set has ended).
-- Whether the download of an IaC binary from its publisher, the one outside read of a staging's run decision 29 does not name, is asked again too (asked with 62; assumed not: one fault fails the step `iac`, as now).
-- Whether the runs of long-lived roots get both as well: their reads asked again, a Store fault recovered by the next start (asked with 62; assumed not: they stay as they are).
