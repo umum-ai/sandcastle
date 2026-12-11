@@ -40,8 +40,9 @@ struct Stale {
     error: Value,
     /// Whether the job is gone then.
     gone: bool,
-    /// The status of the reads after it, and of how many.
-    unread: (u16, usize),
+    /// The status of the reads after it, and of how many of its operation and
+    /// of the job.
+    unread: (u16, [usize; 2]),
 }
 
 const fn stale(status: u16, error: Value) -> Stale {
@@ -50,12 +51,13 @@ const fn stale(status: u16, error: Value) -> Stale {
         status,
         error,
         gone,
-        unread: (0, 0),
+        unread: (0, [0, 0]),
     }
 }
 
-/// `answer`, and the next `reads` answered `status`.
-fn unread(status: u16, reads: usize, answer: Stale) -> Stale {
+/// `answer`, and the next `reads` (of its operation, of the job) answered
+/// `status`.
+fn unread(status: u16, reads: [usize; 2], answer: Stale) -> Stale {
     Stale {
         unread: (status, reads),
         ..answer
@@ -81,7 +83,7 @@ struct Run {
     answers: VecDeque<Stale>,
     /// Those to come to the current one, accepted after them.
     removals: VecDeque<Stale>,
-    unread: (u16, usize),
+    unread: (u16, [usize; 2]),
     operation: Value,
     /// Each delete: whether its `etag` was the current one.
     deletes: Vec<bool>,
@@ -99,6 +101,7 @@ async fn serve(
     Query(asked): Query<Asked>,
 ) -> (StatusCode, Json<Value>) {
     let mut run = run.lock().unwrap();
+    let of_job = usize::from(uri.path() != "/v2/operations/o");
     let done = json!({"name": "operations/o", "done": true});
     let etag = |version| format!("\"v+{version}/=\"");
     let said = |run: &Run| {
@@ -149,12 +152,12 @@ async fn serve(
                 (status, answer.error)
             }
         }
-        _ if run.unread.1 > 0 => {
-            run.unread.1 -= 1;
+        _ if run.unread.1[of_job] > 0 => {
+            run.unread.1[of_job] -= 1;
             let status = StatusCode::from_u16(run.unread.0).unwrap();
             (status, json!({"error": {"code": run.unread.0}}))
         }
-        _ if uri.path() == "/v2/operations/o" => (StatusCode::OK, run.operation.clone()),
+        _ if of_job == 0 => (StatusCode::OK, run.operation.clone()),
         _ => said(&run),
     };
     drop(run);
@@ -295,7 +298,7 @@ async fn the_stale_job_point_asks_again_what_says_nothing_of_the_etag() {
 /// the suite's access is taken away.
 #[tokio::test(start_paused = true)]
 async fn the_stale_job_point_asks_again_where_the_job_cannot_be_read() {
-    let denied = |code: u16| unread(code, 2, stale(code, json!({"error": {"code": code}})));
+    let denied = |code: u16| unread(code, [0, 2], stale(code, json!({"error": {"code": code}})));
     let refused = stale(409, conflict(409));
     for code in [401, 403, 503] {
         let (verdict, run) = point(&[denied(code)]).await;
@@ -311,17 +314,47 @@ async fn the_stale_job_point_asks_again_where_the_job_cannot_be_read() {
         assert_eq!(run.deletes, [false, false, true, true]);
     }
 
-    // accepted, its operation and the job not read: asked of a job made anew
-    let accepted = gone(stale(200, Value::Null));
-    let untold = unread(401, 2, accepted.clone());
-    let (verdict, run) = point(&[untold.clone(), accepted]).await;
-    let Verdict { holds, seen } = verdict.unwrap();
-    assert!(!holds, "{seen}");
-    assert_eq!((run.jobs, run.deletes), (2, vec![false; 3]));
-
     // the last delete took the job, which only a later read tells
+    let untold = unread(503, [0, 1], gone(stale(503, json!({}))));
     let (verdict, run) = removing(&[refused], &[untold]).await;
     let Verdict { holds, seen } = verdict.unwrap();
     assert!(holds && seen.ends_with("read again: gone"), "{seen}");
     assert_eq!((run.job, run.deletes), (None, vec![false, true]));
+}
+
+/// A delete that said something, or was accepted, stands: only the reads of
+/// its operation and of the job are asked again, and no verdict comes where
+/// they never tell.
+#[tokio::test(start_paused = true)]
+async fn the_stale_job_point_sends_no_second_delete_where_only_a_read_failed() {
+    let accepted = gone(stale(200, Value::Null));
+    let refused = stale(409, conflict(409));
+    for code in [401, 403, 503] {
+        for reads in [[0, 1], [1, 0], [3, 3]] {
+            let (verdict, run) = point(&[unread(code, reads, accepted.clone())]).await;
+            let Verdict { holds, seen } = verdict.unwrap();
+            assert!(!holds && seen.contains("it was accepted"), "{seen}");
+            assert_eq!((run.jobs, run.deletes), (1, vec![false]), "{seen}");
+
+            let answer = unread(code, reads, refused.clone());
+            let (verdict, run) =
+                removing(&[answer], &[unread(code, reads, accepted.clone())]).await;
+            let Verdict { holds, seen } = verdict.unwrap();
+            assert!(holds, "{seen}");
+            let made = (run.jobs, run.job, run.deletes);
+            assert_eq!(made, (1, None, vec![false, true]), "{seen}");
+        }
+        for (reads, what) in [
+            ([0, usize::MAX], "the job then: not read"),
+            ([usize::MAX, 0], "the operation not read"),
+        ] {
+            let (verdict, run) = point(&[unread(code, reads, accepted.clone())]).await;
+            let broke = format!("{:#}", verdict.err().expect("no verdict"));
+            assert!(
+                broke.contains(what) && broke.contains(&code.to_string()),
+                "{broke}"
+            );
+            assert_eq!((run.jobs, run.deletes), (1, vec![false]), "{broke}");
+        }
+    }
 }
