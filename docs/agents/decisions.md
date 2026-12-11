@@ -165,3 +165,16 @@ makes it a decision by saying so.
    acceptance tests included (the owner: «бюджеты что есть указываются для
    локального сетапа, на gh же норм выставить таймаут/бюджет выше (15 мин),
    ибо там машина слабее, c учетом акцептанс тестов»).
+- **29.** 2026-12-11: the outside reads of a staging's run are asked again after
+   a short fault (one 5xx, one 429, one silence), as the registry's check is:
+   the polls of a build in Cloud Build, the tag and the download of an asset
+   bundle, the reads of Cloud Run, the secrets, the shared states and GitHub's
+   archives (the owner, asked «Повторять ли после короткого сбоя (один 5xx,
+   429 или тишина) и остальные внешние чтения staging: опрос сборки в Cloud
+   Build, тег и скачивание бандла, чтения Cloud Run, секреты, общие состояния,
+   архивы GitHub?»: «да»).
+- **30.** 2026-12-11: a staging recovers from a fault of the Store in the middle
+   of a step as it does from the death of its process: the next start goes on,
+   up to three starts (the owner, asked «Восстанавливать ли staging после сбоя
+   Store посреди шага так же, как после падения процесса (следующий запуск
+   продолжает, до трёх запусков)?»: «править»).
