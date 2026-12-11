@@ -75,12 +75,12 @@ pub fn keep(store: &dyn Store, name: &str, seq: u64, output: &str) -> Result<Str
 /// # Errors
 ///
 /// As [`keep`].
-pub(crate) async fn keep_again<F: Future<Output = Result<bool, StoreError>>>(
+pub(crate) async fn keep_again<F: Future<Output = Result<bool, StoreError>> + Send>(
     store: &dyn Store,
     name: &str,
     seq: u64,
     output: &str,
-    leads: impl Fn() -> F,
+    leads: impl Fn() -> F + Send + Sync,
 ) -> Result<Option<String>, StoreError> {
     let id = random_id()?;
     let before = || async {

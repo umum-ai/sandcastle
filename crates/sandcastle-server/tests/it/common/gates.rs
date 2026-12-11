@@ -125,8 +125,9 @@ impl GatedStore {
         let fault = self.watched.lock().unwrap().as_mut().and_then(|watched| {
             watched.calls.push(call.clone());
             let due = watched.calls.len() > watched.from;
-            let next = |(begins, _): &mut (String, bool)| due && call.starts_with(&*begins);
-            watched.faults.pop_front_if(next)
+            let next = watched.faults.front();
+            let hit = due && next.is_some_and(|(begins, _)| call.starts_with(begins));
+            hit.then(|| watched.faults.pop_front()).flatten()
         });
         match fault {
             None => run(),

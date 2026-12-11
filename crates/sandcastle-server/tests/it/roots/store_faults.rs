@@ -95,11 +95,11 @@ pub async fn at_every_call_after_a_long_fault<T, R>(
     watch(&w, None);
     run(&w, &t).await;
     // the last part of a key, or the part itself, is the world's own
-    let begins = |call: String| {
-        call.rsplit_once('/')
-            .map_or(call.clone(), |(c, _)| c.into())
+    let begins = |call: &String| {
+        let at = call.rsplit_once('/');
+        at.map_or(&**call, |(begins, _)| begins).to_owned()
     };
-    let calls: Vec<String> = watched(&w).into_iter().map(begins).collect();
+    let calls: Vec<String> = watched(&w).iter().map(begins).collect();
     for (from, pair) in calls.windows(2).enumerate() {
         let [long, next] = [&pair[0], &pair[1]];
         // the faults of one call after another's cannot be told apart

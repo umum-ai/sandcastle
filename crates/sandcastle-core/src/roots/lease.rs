@@ -223,7 +223,8 @@ impl Holder {
             let Some((generation, mut record)) = found::<R>(&what, store, id).await? else {
                 return Ok(Break(false));
             };
-            if let Some(mut wrote) = lost().take() {
+            let unanswered = lost().take();
+            if let Some(mut wrote) = unanswered {
                 // renewed meanwhile, at most
                 *wrote.lease().2 = *record.lease().2;
                 if wrote == record {

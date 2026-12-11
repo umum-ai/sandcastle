@@ -66,9 +66,9 @@ pub async fn bearing<F: Future>(clock: Arc<dyn Clock>, run: F) -> F::Output {
 ///
 /// The attempt's: a conflict at once, a fault once its repeats are used up,
 /// then naming `what` and how often it was asked.
-pub async fn stored<T, F: Future<Output = std::result::Result<T, StoreError>>>(
+pub async fn stored<T: Send, F: Future<Output = std::result::Result<T, StoreError>> + Send>(
     what: &str,
-    attempt: impl Fn() -> F,
+    attempt: impl Fn() -> F + Send + Sync,
 ) -> std::result::Result<T, StoreError> {
     let at_once = || ready(Ok(Continue(())));
     stored_on(what, at_once, |()| async { attempt().await.map(Some) }).await
