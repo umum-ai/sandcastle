@@ -61,17 +61,29 @@ impl Clock for Waits {
 /// The body of one answer, fed by the test.
 type Feed = Sender<Bytes, &'static str>;
 
+/// A request of the bundle's blob: its answer's body, and the waits begun
+/// with the one for that answer, the last before its first piece's.
+type Asked = (Feed, usize);
+
+#[derive(Clone)]
+struct Blob {
+    clock: Arc<Waits>,
+    asked: mpsc::UnboundedSender<Asked>,
+}
+
 struct World {
     clock: Arc<Waits>,
-    /// Each request of the bundle's blob, as it came.
-    asked: mpsc::UnboundedReceiver<Feed>,
+    asked: mpsc::UnboundedReceiver<Asked>,
     layer: Bytes,
     pull: JoinHandle<anyhow::Result<Vec<u8>>>,
 }
 
-async fn blob(State(asked): State<mpsc::UnboundedSender<Feed>>) -> Response {
+/// Answers once the request is waited for: no wait of it begins unseen.
+async fn blob(State(blob): State<Blob>) -> Response {
+    blob.clock.clock.until_limited().await;
+    let begun = *blob.clock.begun.borrow();
     let (feed, body) = Channel::new(1);
-    asked.send(feed).unwrap();
+    blob.asked.send((feed, begun)).unwrap();
     Response::new(Body::new(body))
 }
 
@@ -82,17 +94,21 @@ impl World {
         let made = assets::artifact(b"the files of the bundle, packed".to_vec());
         let blobs = vec![(made.layer_digest, made.layer.clone())];
         let pulled = google.artifacts.publish(BUNDLE, made.manifest, blobs);
-        let (tell, asked) = mpsc::unbounded_channel();
-        let path = "/{host}/v2/{project}/{repository}/{package}/blobs/{digest}";
-        let router = Router::new().route(path, get(blob)).with_state(tell);
-        let router = router.fallback_service(google.router());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, router).await });
         let clock = Arc::new(Waits {
             clock: ManualClock::new(Duration::from_hours(1)),
             begun: watch::Sender::new(0),
         });
+        let (tell, asked) = mpsc::unbounded_channel();
+        let state = Blob {
+            clock: clock.clone(),
+            asked: tell,
+        };
+        let path = "/{host}/v2/{project}/{repository}/{package}/blobs/{digest}";
+        let router = Router::new().route(path, get(blob)).with_state(state);
+        let router = router.fallback_service(google.router());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await });
         let apis = Endpoints::all(&base);
         let registry = ArtifactAssets {
             base: apis.artifacts,
@@ -114,12 +130,28 @@ impl World {
         }
     }
 
-    /// Sends `piece`, and returns once the download waits for the next.
+    /// The body of the blob's next answer, once the download waits for its
+    /// first piece.
+    async fn asked(&mut self) -> Feed {
+        let (feed, begun) = self.asked.recv().await.unwrap();
+        self.waits_past(begun).await;
+        feed
+    }
+
+    /// Sends `piece`, the one the download waits for, and returns once it
+    /// waits for the next.
     async fn send(&self, feed: &mut Feed, piece: Bytes) {
-        let mut begun = self.clock.begun.subscribe();
-        let before = *begun.borrow();
+        let begun = *self.clock.begun.borrow();
         feed.send_data(piece).await.unwrap();
-        begun.wait_for(|n| *n > before).await.unwrap();
+        self.waits_past(begun).await;
+    }
+
+    /// Returns once the download waits after more than `begun` waits. The
+    /// clock moved while a piece is still on its way would count the wait
+    /// for the next from a time the test does not know.
+    async fn waits_past(&self, begun: usize) {
+        let mut waits = self.clock.begun.subscribe();
+        waits.wait_for(|n| *n > begun).await.unwrap();
         self.clock.clock.until_limited().await;
     }
 
@@ -145,7 +177,7 @@ impl World {
 async fn a_download_whose_pieces_keep_coming_is_never_cut() {
     let mut w = World::new().await;
     let began = w.clock.now();
-    let mut feed = w.asked.recv().await.unwrap();
+    let mut feed = w.asked().await;
     let last = w.slowly(&mut feed).await;
     assert!(w.clock.now().checked_sub(began).unwrap() > Duration::from_mins(3));
     feed.send_data(last).await.unwrap();
@@ -160,7 +192,7 @@ async fn a_download_whose_pieces_keep_coming_is_never_cut() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_download_that_stalls_or_breaks_off_is_asked_anew_and_nothing_of_it_is_kept() {
     let mut w = World::new().await;
-    let mut feed = w.asked.recv().await.unwrap();
+    let mut feed = w.asked().await;
     w.slowly(&mut feed).await;
     let last = w.clock.now();
     w.clock.clock.advance(SILENCE);
@@ -169,13 +201,11 @@ async fn a_download_that_stalls_or_breaks_off_is_asked_anew_and_nothing_of_it_is
         .until_sleeping_for(Duration::from_secs(5))
         .await;
     w.clock.clock.advance(Duration::from_secs(5));
-    let mut second = w.asked.recv().await.unwrap();
+    let mut second = w.asked().await;
     assert_eq!(
         w.clock.now().checked_sub(last).unwrap(),
         SILENCE + Duration::from_secs(5)
     );
-    // its connection is closed, which the server sees in its own time
-    while feed.send_data(Bytes::new()).await.is_ok() {}
 
     w.send(&mut second, w.layer.slice(..3)).await;
     second.abort("broken off");
@@ -184,8 +214,10 @@ async fn a_download_that_stalls_or_breaks_off_is_asked_anew_and_nothing_of_it_is
         .until_sleeping_for(Duration::from_secs(10))
         .await;
     w.clock.clock.advance(Duration::from_secs(10));
-    let mut third = w.asked.recv().await.unwrap();
+    let mut third = w.asked().await;
     third.send_data(w.layer.clone()).await.unwrap();
     drop(third);
     assert_eq!(w.pull.await.unwrap().unwrap(), w.layer);
+    // the first answer never ended, it only stalled
+    drop(feed);
 }
