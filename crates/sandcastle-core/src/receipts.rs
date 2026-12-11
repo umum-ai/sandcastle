@@ -1,5 +1,6 @@
-//! All surfaces share the `receipts/<request-id>` namespace. A create or
-//! destroy writes a receipt before resolution and admission. Retries get
+//! All interfaces share the `receipts/<request-id>` namespace.
+//!
+//! Create and destroy write a receipt before resolution and admission. Retries get
 //! the first handle or refusal even if the staging has since changed.
 
 use std::collections::BTreeMap;
