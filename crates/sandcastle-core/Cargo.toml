@@ -1,0 +1,36 @@
+[package]
+name = "sandcastle-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+flate2.workspace = true
+getrandom.workspace = true
+hcl-rs.workspace = true
+hmac.workspace = true
+reqwest.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
+[features]
+# The named fault-injection points (PRD §13): test builds only. The binary
+# stack-up builds (`cargo build -p sandcastle`) never enables it.
+fault-injection = []
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros"] }
+
+[lints]
+workspace = true

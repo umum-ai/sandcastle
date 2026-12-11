@@ -1,0 +1,8 @@
+contract: commit 1a7a833aa87a7697dd6c6282f78da97f3484406b
+contract: project fixmate-r0, region europe-west1, run 6b1adc0a, points contract_job_tag
+verdict contract_job_tag: true
+  the execution carries the job's tag: true; to a grant that excludes the tag its get answers 200 OK before the job is tagged, 403 Forbidden after: "Permission 'run.executions.get' denied on resource 'projects/fixmate-r0/locations/europe-west1/jobs/sc-contract-tag/executions/sc-contract-tag-5glbt' (or resource may not exist)."
+  the deleted key's name is free at once
+contract: removed grants in fixmate-r0
+contract: removed service account projects/fixmate-r0/serviceAccounts/sc-contract-6b1adc0a@fixmate-r0.iam.gserviceaccount.com
+contract: removed tag key tagKeys/281483609666535

@@ -1,0 +1,2 @@
+1
+{"run":"2027-01-15.1","root":"dns","repo":"demo/hello","commit":"fa2dd12e9f7ee96e6984f648fa1be6da333c56f3","at":"2027-01-15T08:00:48Z","state":"drifted","output":"Drift plan of dns: 0 to add, 1 to change, 0 to destroy.\n"}

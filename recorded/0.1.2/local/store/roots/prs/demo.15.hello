@@ -1,0 +1,2 @@
+1
+{"basis":"demo/hello#15","head":"30a92093fc3b98493b11a1b8153fe1bca35c0583","base":"main","base_sha":"fa2dd12e9f7ee96e6984f648fa1be6da333c56f3","selection":1,"roots":["app"],"defined":[{"name":"app","repo":"demo/hello","path":"roots/app","include":[],"depends_on":["network"]}],"cut":false,"fork":false,"approval":"e209603a0e95823f","void":[],"replied":true,"approved":null,"void_sets":[],"unmerged":[],"carry":null,"closed":null}

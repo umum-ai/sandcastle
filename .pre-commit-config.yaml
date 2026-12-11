@@ -1,0 +1,50 @@
+# See https://pre-commit.com for more information
+# See https://pre-commit.com/hooks.html for more hooks
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+      - id: check-yaml
+      - id: check-json
+      - id: check-toml
+      - id: check-xml
+      - id: mixed-line-ending
+        stage_fixed: true
+        # the recorded data is kept as the adapters stored it, byte for byte (docs/upgrades.md)
+        exclude: ^recorded/
+      - id: end-of-file-fixer
+        stage_fixed: true
+        exclude: ^recorded/
+      - id: trailing-whitespace
+        stage_fixed: true
+        exclude: ^recorded/
+      - id: check-merge-conflict
+      - id: check-shebang-scripts-are-executable
+      - id: debug-statements
+      - id: detect-private-key
+      - id: forbid-submodules
+  - repo: https://gitlab.com/bmares/check-json5
+    rev: v1.0.0
+    hooks:
+    - id: check-json5
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+        entry: gitleaks protect -v --redact --staged
+        require_serial: true
+  - repo: https://github.com/hadolint/hadolint
+    rev: v2.15.1
+    hooks:
+      - id: hadolint
+  - repo: local
+    hooks:
+      - id: rustfmt
+        name: rustfmt
+        entry: mise exec -- rustfmt --edition 2024
+        language: system
+        types: [rust]
+        stage_fixed: true
+        # rustfmt formats a file's out-of-line modules too: parallel batches would write one file twice
+        require_serial: true

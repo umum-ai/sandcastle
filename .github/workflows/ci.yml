@@ -1,0 +1,34 @@
+name: ci
+on:
+  push:
+    # these only bring a commit to image.yml and to release.yml
+    branches-ignore: ['stand/**', 'rehearsal/**']
+  pull_request:
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # a cold run stopped at the budget would leave the next one cold too
+          cache-on-failure: true
+          # the commit hooks' tools, built from source (gitleaks: 30 s)
+          cache-directories: ~/.cache/prek
+          key: ${{ hashFiles('.pre-commit-config.yaml') }}
+      - name: ci
+        # scripts/ci.sh and the xtask enforce the budgets: a whole run has GitHub's here, 15 minutes,
+        # its runner being weaker than the local machine, whose 300 seconds are the default
+        # (decision 28); one test has the same 20 seconds in both places. The longer guard is only
+        # against a hung runner: the budget ends a run first, and the run says so.
+        env:
+          CI_BUDGET_SECONDS: 900
+        timeout-minutes: 20
+        run: ./scripts/ci.sh
+      # A run stopped before its tests were built keeps a cache without their dependencies, and no
+      # later run replaces it: the key is the same.
+      - name: the dependencies a failed run leaves the next
+        if: failure()
+        timeout-minutes: 15
+        run: cargo test --workspace --locked --no-run

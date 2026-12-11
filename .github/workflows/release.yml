@@ -1,0 +1,168 @@
+# A release and its rehearsal (docs/release.md). A tag v<version> of the code's
+# version publishes: the binaries, their checksums, the adopter's documents,
+# the image. A push to rehearsal/**, or a run by hand on a branch, makes the
+# same builds and the stand's image on top, and publishes nothing. The jobs
+# build; what is published, under which names, and how a second run completes
+# a first is `xtask release` (xtask/src/release.rs), which the gate tests.
+name: release
+on:
+  push:
+    tags: ['v*']
+    branches: ['rehearsal/**']
+  workflow_dispatch:
+permissions: {}
+# two runs of one tag would publish over each other
+concurrency:
+  group: release-${{ github.ref }}
+# with pipefail, which the default shell goes without
+defaults:
+  run:
+    shell: bash
+jobs:
+  # a tag of another version fails here, and nothing is built
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: rust
+      - id: check
+        run: cargo run --quiet --locked -p xtask -- release check >>"$GITHUB_OUTPUT"
+
+  macos:
+    needs: check
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      ASSET: dist/sandcastle-aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: rust
+      - run: cargo build --release --locked -p sandcastle --target aarch64-apple-darwin
+      - run: mkdir dist && cp target/aarch64-apple-darwin/release/sandcastle "$ASSET"
+      - name: it answers its version
+        run: test "$("$ASSET" --version)" = "sandcastle ${{ needs.check.outputs.version }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist
+          if-no-files-found: error
+
+  # One recipe for the binary and the image, bootstrap/gcp/Dockerfile.
+  linux:
+    name: linux (${{ matrix.platform }})
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, platform: amd64, target: x86_64-unknown-linux-musl, machine: X86-64}
+          - {runner: ubuntu-24.04-arm, platform: arm64, target: aarch64-unknown-linux-musl, machine: AArch64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      ASSET: dist/sandcastle-${{ matrix.target }}
+      ANSWER: sandcastle ${{ needs.check.outputs.version }}
+      # no artifact of the run but what it publishes
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: bootstrap/gcp/Dockerfile
+          target: binary
+          outputs: type=local,dest=binary
+          provenance: false
+          # what the stand's builds left there, read and never written
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache
+      - run: mkdir dist && cp binary/sandcastle "$ASSET"
+      - name: the binary is static, of its architecture, and answers its version
+        run: |
+          readelf --file-header "$ASSET" | grep -E 'Machine: +.*${{ matrix.machine }}$'
+          readelf --wide --program-headers --dynamic "$ASSET" >headers
+          if grep -E 'INTERP|NEEDED' headers; then exit 1; fi
+          test "$("$ASSET" --version)" = "$ANSWER"
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: bootstrap/gcp/Dockerfile
+          target: image
+          tags: sandcastle:built
+          outputs: type=docker,dest=dist/image-${{ matrix.platform }}.tar
+          # one manifest, no attestation index: what Cloud Run is given by digest
+          provenance: false
+          sbom: false
+      - name: the image holds the binary, its tofu and the skills, and nothing of the stand
+        run: |
+          docker load --input dist/image-${{ matrix.platform }}.tar
+          test "$(docker run --rm sandcastle:built --version)" = "$ANSWER"
+          in_image() { docker run --rm --entrypoint sh sandcastle:built -euc "$1"; }
+          in_image 'tofu version' | tee tofu
+          grep -x "OpenTofu v$(sed -n 's/^opentofu = "\(.*\)"$/\1/p' mise.toml)" tofu
+          grep -x 'on linux_${{ matrix.platform }}' tofu
+          in_image 'cd /usr/share/sandcastle && find skills -type f | sort' | tee skills.txt
+          git ls-files skills | sort | diff - skills.txt
+          in_image 'test ! -e /stand'
+      - name: the stand's image on top
+        if: matrix.platform == 'amd64' && github.ref_type != 'tag'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: bootstrap/gcp/Dockerfile
+          target: stand
+          tags: sandcastle:stand
+          load: true
+          provenance: false
+          sbom: false
+      - name: the stand's image is the released one and the stand's parts
+        if: matrix.platform == 'amd64' && github.ref_type != 'tag'
+        run: |
+          layers() { docker image inspect --format '{{json .RootFS.Layers}}' "sandcastle:$1" | jq -r '.[]'; }
+          layers stand | head -n "$(layers built | wc -l)" | diff - <(layers built)
+          docker run --rm --entrypoint ls sandcastle:stand /stand/repos/demo/infra-gcp /stand/control/demo
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.platform }}
+          path: dist
+          if-no-files-found: error
+
+  # Run again alone after a failure, it publishes the same builds.
+  publish:
+    needs: [check, macos, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: rust crane
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: docker/login-action@v4
+        if: github.ref_type == 'tag'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: cargo run --quiet --locked -p xtask -- release publish dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: cat dist/SHA256SUMS && tar -tzf dist/sandcastle-docs.tar.gz

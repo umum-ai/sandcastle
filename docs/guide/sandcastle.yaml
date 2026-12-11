@@ -1,0 +1,33 @@
+# The config of the example stack (demo/repos/demo/infra-gcp/main): copy it
+# to your control repository and put your own names in. Every key:
+# configuration.md beside this file.
+version: 1
+iac: {binary: tofu, version: 1.13.11}
+
+# Who may create, read and destroy stagings. Approvers are set at install.
+allow: [alice, acme-agent]
+limits: {stagings: 6, ttl: 72h}
+
+# Every repository Sandcastle may read.
+repos: [acme/infra, acme/hello, acme/site]
+
+# The stack: its repository and its directory there.
+stack: {repo: acme/infra, path: stack}
+
+# Its variables. The last is the bootstrap's output runtime_account.
+env:
+  TF_VAR_instance: sandcastle
+  TF_VAR_project: acme-staging
+  TF_VAR_region: europe-west1
+  TF_VAR_service_account: sandcastle-runtime@acme-staging.iam.gserviceaccount.com
+
+# A secret by its name in Secret Manager, listed in the bootstrap's env_secrets.
+env_secrets: {TF_VAR_demo_secret: demo-secret}
+
+services:
+  # an image, from the Dockerfile at the repository's root
+  hello: {repo: acme/hello, build: {dockerfile: Dockerfile}}
+  # files: what the Dockerfile's stage "assets" holds
+  site:
+    repo: acme/site
+    build: {target: assets, output: assets, args: {STAGING: "{name}"}}

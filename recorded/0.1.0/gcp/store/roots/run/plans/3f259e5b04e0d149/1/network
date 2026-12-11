@@ -1,0 +1,1 @@
+{"code":"terraform {\n  backend \"gcs\" {\n    bucket = \"platform-states\"\n    prefix = \"network\"\n  }\n}\n# changed\n","plan":13,"serial":0}

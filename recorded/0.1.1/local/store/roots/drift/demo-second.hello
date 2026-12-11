@@ -1,0 +1,2 @@
+1
+{"repo":"demo-second/hello","merges":{},"plans":{"edge":{"state":"clear","day":"2027-01-15","commit":"98a5f2c8a284050143f87bede4d03b9029ebca66","run":"2027-01-15.1","held":null,"digest":"sha256:cc52116f2c6b3776f4a90ab31e236a715b7e4c2a07d75dd84063d46b5ee8caff"}},"issue":null,"pinned":false,"bodies":[],"writing":null,"unlinked":{},"publisher":null}

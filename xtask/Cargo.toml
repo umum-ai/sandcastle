@@ -1,0 +1,23 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# the release's archive (tar, flate2) and checksums (sha2)
+flate2.workspace = true
+libc = "0.2"
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+# The gate reads each member's manifest for its effective `lints.workspace`.
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,48 @@
+contract: commit e456ff134897a16b0e50015dff6362b2bf0ab51d
+contract: project fixmate-r0, region europe-west1, run 6b1723c0, points all
+verdict run-operation-execution: true
+  metadata @type "type.googleapis.com/google.cloud.run.v2.Execution", name "projects/fixmate-r0/locations/europe-west1/jobs/sc-contract-job/executions/sc-contract-job-dsmr8"
+verdict execution-template-args: true
+  the lookup found Execution("sc-contract-job-dsmr8"); Execution.template's args ["converge","--settings","/nowhere","--launch","contract-launch-1"]
+verdict cloud-run-execution-short-name: false
+  execution sc-contract-job-dsmr8 ended succeeded 1 failed 0 cancelled 0; its log line None
+verdict builds-tag-filter: true
+  build 315ffad5-b153-476f-9602-18428900ebac: the filter by its tag listed ["315ffad5-b153-476f-9602-18428900ebac"], by another tag 0 builds
+verdict init-lock-false: true
+  init -lock=false succeeded:
+  Initializing the backend...
+
+  Successfully configured the backend "gcs"! OpenTofu will automatically
+  use this backend unless the backend configuration changes.
+
+  Initializing provider plugins...
+  - terraform.io/builtin/terraform is built in to OpenTofu
+
+  OpenTofu has been successfully initialized!
+verdict override-backend: true
+  apply succeeded; contract/default.tfstate in the bucket: 200 OK; a local terraform.tfstate: false
+  OpenTofu used the selected providers to generate the following execution
+  plan. Resource actions are indicated with the following symbols:
+    + create
+
+  OpenTofu will perform the following actions:
+
+    # terraform_data.contract will be created
+    + resource "terraform_data" "contract" {
+        + id     = (known after apply)
+        + input  = "contract"
+        + output = (known after apply)
+      }
+
+  Plan: 1 to add, 0 to change, 0 to destroy.
+  terraform_data.contract: Creating...
+  terraform_data.contract: Creation complete after 0s [id=1a4eee0c-872e-612a-e7f4-59f0c20867c0]
+
+  Apply complete! Resources: 1 added, 0 changed, 0 destroyed.
+verdict tagged-version-delete: false
+  DELETE of the tagged version: 200 OK {"metadata":{"@type":"type.googleapis.com/google.devtools.artifactregistry.v1.OperationMetadata"},"name":"projects/fixmate-r0/locations/europe-west1/operations/097faf94-a40b-4794-add8-87f1c68cb0fb"}
+verdict version-delete-operation: false
+  3 version deletes, done in their first answer: [false, false, false]
+contract: removed job projects/fixmate-r0/locations/europe-west1/jobs/sc-contract-job
+contract: removed repository projects/fixmate-r0/locations/europe-west1/repositories/sc-contract-images
+contract: removed bucket sc-contract-fixmate-r0

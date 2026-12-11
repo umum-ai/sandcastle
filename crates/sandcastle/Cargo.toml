@@ -1,0 +1,56 @@
+[package]
+name = "sandcastle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sandcastle-core.workspace = true
+sandcastle-server.workspace = true
+sandcastle-local.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+clap.workspace = true
+tokio.workspace = true
+sandcastle-github.workspace = true
+sandcastle-iac.workspace = true
+sandcastle-gcp.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+# The acceptance harness of sandcastle-server (tests/it/common), shared by path:
+# what it uses, and the fault-injection points it arms.
+sandcastle-core = { workspace = true, features = ["fault-injection"] }
+async-trait.workspace = true
+# HTTP Basic, on the links to full output
+base64.workspace = true
+# the archive of the documents, unpacked
+flate2.workspace = true
+tar.workspace = true
+sandcastle-gcp = { workspace = true, features = ["double"] }
+hcl-rs.workspace = true
+http-body-util.workspace = true
+jsonwebtoken.workspace = true
+libc.workspace = true
+tempfile.workspace = true
+# the end-to-end tests run the stand's scripts and wait for events
+tokio = { workspace = true, features = ["process", "time"] }
+tower.workspace = true
+# the archive of the documents a release publishes, and its assets' names
+xtask = { path = "../../xtask" }
+
+# The end-to-end tests of the assembled product on its stands (`mise run e2e`,
+# docs/e2e.md): built and linted by the gate, never run by it.
+[[example]]
+name = "e2e"
+path = "examples/e2e/main.rs"
+
+[lints]
+workspace = true

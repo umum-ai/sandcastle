@@ -1,0 +1,2 @@
+1
+{"artifact":"sha256:1d9062c710a5504e456d738e3314c2248422c4973827e892bb13daf094125688","holds":{"failed":1},"tags":["sandcastle/test-i/build:0315aca160ae385cf8015cb4336d249e"],"last":{"name":"failed","seq":1},"since":null,"removing":null}

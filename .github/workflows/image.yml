@@ -1,0 +1,61 @@
+# The stand's image (bootstrap/gcp/Dockerfile's stage `stand`: the released
+# image with the stand's parts) for linux/amd64, pushed to ghcr by the tag
+# of its inputs alone (scripts/image-tag.sh: the crates' tests and examples
+# are none of them), which gcp-up.sh pulls: the commit's tag is the released
+# image's (release.yml). Only a stand asks for it: a start, or stack-build.sh
+# ahead of it, that finds no image of its inputs on ghcr pushes its commit to
+# the branch stand/<tag>. That push builds the image here, and the branch is
+# deleted once it is pushed. No push of a work branch builds one.
+name: image
+on:
+  push:
+    branches: ['stand/**']
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - id: tag
+        run: echo "tag=$(scripts/image-tag.sh)" >>"$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: bootstrap/gcp/Dockerfile
+          target: stand
+          platforms: linux/amd64
+          push: true
+          # one manifest, no attestation index: what Cloud Run is given by digest
+          provenance: false
+          sbom: false
+          tags: ghcr.io/${{ github.repository }}:${{ steps.tag.outputs.tag }}
+          # In ghcr, not GitHub's cache: a run reads only its own branch's
+          # and the default branch's cache, and each stand/<tag> is new.
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache
+          cache-to: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
+  # stand/<tag> exists only to bring its commit to GitHub
+  drop-stand-branch:
+    needs: build
+    if: startsWith(github.ref, 'refs/heads/stand/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
