@@ -175,9 +175,8 @@ async fn a_superseded_seq_is_never_opened_again() {
         h
     };
     at_every_call(prepare, 1, ["", "get trust/"], Status::Ready, |h, at| {
-        let applies = h.iac.applies.lock().unwrap();
         let web = |a: &common::Applied| a.request.inputs.refs["web"].clone();
-        let webs: Vec<_> = applies.iter().map(web).collect();
+        let webs: Vec<_> = h.iac.applies.lock().unwrap().iter().map(web).collect();
         assert!(
             webs.iter().all(|w| *w == common::sha("web-feature")),
             "{at}"

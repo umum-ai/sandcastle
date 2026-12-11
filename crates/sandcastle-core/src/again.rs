@@ -37,11 +37,13 @@ pub async fn reading<F: Future>(clock: Arc<dyn Clock>, run: F) -> F::Output {
     RUN.scope(clock, run).await
 }
 
-/// The next thing a read's request gives (the beginning of its answer, or a
-/// further piece of its body): a [`Passing`] fault once [`SILENCE`] passed
-/// without it. Each piece is awaited by a call of its own, so a download
-/// that keeps coming is never cut. Never around a request that changes
-/// something outside.
+/// The next thing a read's request gives: a [`Passing`] fault once
+/// [`SILENCE`] passed without it.
+///
+/// That is the beginning of its answer, or a further piece of its body.
+/// Each piece is awaited by a call of its own, so a download that keeps
+/// coming is never cut. Never around a request that changes something
+/// outside.
 ///
 /// # Errors
 ///
@@ -61,9 +63,11 @@ pub async fn heard<T>(next: impl Future<Output = T>) -> std::result::Result<T, P
 }
 
 /// The answer of the read `what` (`reading the build b-1`), asked again
-/// while its fault is [`Passing`], as [`Repeats`] says; any other answer is
-/// acted on at once. `attempt` makes one request, or those that only make
-/// sense together; it never holds one that changes something outside.
+/// while its fault is [`Passing`].
+///
+/// [`Repeats`] says how often; any other answer is acted on at once.
+/// `attempt` makes one request, or those that only make sense together; it
+/// never holds one that changes something outside.
 ///
 /// # Errors
 ///

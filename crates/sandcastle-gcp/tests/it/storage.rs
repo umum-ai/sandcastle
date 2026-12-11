@@ -3,7 +3,10 @@
 
 use std::{sync::Arc, time::Duration};
 
-use sandcastle_core::{clock::ManualClock, store::Store};
+use sandcastle_core::{
+    clock::{Clock, ManualClock},
+    store::{Store, StoreError},
+};
 use sandcastle_gcp::{
     credentials::Credentials,
     double::{
@@ -14,8 +17,9 @@ use sandcastle_gcp::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
-    net::TcpListener,
+    net::TcpSocket,
     sync::mpsc,
+    task::JoinHandle,
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -55,6 +59,25 @@ fn at(base: &str) -> (Arc<GcsStore>, Arc<ManualClock>) {
     (Arc::new(GcsStore::new(base, "store", credentials)), clock)
 }
 
+/// Moves the clock a second at a time until `put`, which nothing answers any
+/// more, is cut, no sooner than [`SILENCE`] from now. Not at once: the call
+/// may hear late that a last part of what it sent was taken.
+async fn is_cut(clock: &ManualClock, mut put: JoinHandle<Result<u64, StoreError>>) {
+    let began = clock.now();
+    let end = loop {
+        tokio::select! {
+            biased;
+            end = &mut put => break end.unwrap(),
+            () = clock.until_limited() => clock.advance(Duration::from_secs(1)),
+        }
+    };
+    let waited = clock.now().checked_sub(began).unwrap();
+    assert!(waited >= SILENCE, "{waited:?}");
+    let failed = end.unwrap_err().to_string();
+    assert!(failed.starts_with("store: "), "{failed}");
+    assert!(failed.ends_with("nothing moved for 60s"), "{failed}");
+}
+
 /// Each request of a call in turn never answered: the call fails once
 /// [`SILENCE`] passed, as a Store that failed does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -68,13 +91,7 @@ async fn a_call_in_which_nothing_moves_for_a_minute_fails() {
             async move { store.put("contexts/a", b"a", 0) }
         });
         google.faults.until(asked, 1).await;
-        clock.until_limited_anew(SILENCE).await;
-        clock.advance(SILENCE.checked_sub(Duration::from_secs(1)).unwrap());
-        assert!(!put.is_finished(), "{asked:?}");
-        clock.advance(Duration::from_secs(1));
-        let failed = put.await.unwrap().unwrap_err().to_string();
-        assert!(failed.starts_with("store: "), "{failed}");
-        assert!(failed.ends_with("nothing moved for 60s"), "{failed}");
+        is_cut(&clock, put).await;
     }
 }
 
@@ -108,10 +125,14 @@ async fn an_answer_whose_pieces_and_pages_keep_coming_is_taken_whole() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn an_upload_is_cut_only_when_no_part_of_it_is_taken_for_a_minute() {
     const READ: usize = 16 << 20;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // a buffer of a fixed size: the kernel's own may grow to hold two reads
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(64 << 10).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(1).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (take, mut takes) = mpsc::channel::<()>(1);
-    let (tell, mut taken) = mpsc::unbounded_channel();
+    let (tell, mut progress) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         loop {
             let (connection, _) = listener.accept().await.unwrap();
@@ -138,20 +159,18 @@ async fn an_upload_is_cut_only_when_no_part_of_it_is_taken_for_a_minute() {
     for reads in [4, 1] {
         let store = store.clone();
         let put = tokio::spawn(async move { store.put("contexts/a", &vec![0; 4 * READ], 0) });
-        let head = taken.recv().await.unwrap();
+        let head = progress.recv().await.unwrap();
         let length = format!("content-length: {}\r\n", 4 * READ);
         assert!(head.contains(&length), "{head}");
         for _ in 0..reads {
             clock.until_limited_anew(SILENCE).await;
             clock.advance(Duration::from_secs(45));
             take.send(()).await.unwrap();
-            taken.recv().await.unwrap();
+            progress.recv().await.unwrap();
         }
         if reads == 1 {
             clock.until_limited_anew(SILENCE).await;
-            clock.advance(SILENCE);
-            let failed = put.await.unwrap().unwrap_err().to_string();
-            assert!(failed.ends_with("nothing moved for 60s"), "{failed}");
+            is_cut(&clock, put).await;
         } else {
             assert_eq!(put.await.unwrap().unwrap(), 7);
         }

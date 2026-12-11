@@ -221,18 +221,8 @@ impl Ops {
             };
             let found = found(ended.as_ref(), seq);
             if start > MAX_STARTS {
-                let fault = ended.as_ref().and_then(|(lease, _)| lease.fault.as_ref());
-                let fault = fault.map_or_else(String::new, |fault| {
-                    format!(", the last on a fault of the Store ({fault})")
-                });
-                let failed = Err(StagingError {
-                    step: "start".into(),
-                    message: format!(
-                        "the execution of seq {seq} crashed again and again: starts 1 to {MAX_STARTS} all died before it ended{fault}; a new command (an update or a destroy) runs it again"
-                    ),
-                    excerpt: String::new(),
-                    links: Vec::new(),
-                });
+                let fault = ended.as_ref().and_then(|(lease, _)| lease.fault.as_deref());
+                let failed = Err(starts_used_up(seq, fault));
                 journal.lease = None;
                 end(&mut journal, &failed);
                 if put(store, name, &journal, generation)? {
@@ -421,5 +411,21 @@ impl Ops {
             supersede(store, &*self.clock, name, seq, newest)?;
             return Ok(None);
         }
+    }
+}
+
+/// The failure of `seq`, whose last start died too, on `fault` of the Store
+/// if it said so.
+fn starts_used_up(seq: u64, fault: Option<&str>) -> StagingError {
+    let fault = fault.map_or_else(String::new, |fault| {
+        format!(", the last on a fault of the Store ({fault})")
+    });
+    StagingError {
+        step: "start".into(),
+        message: format!(
+            "the execution of seq {seq} crashed again and again: starts 1 to {MAX_STARTS} all died before it ended{fault}; a new command (an update or a destroy) runs it again"
+        ),
+        excerpt: String::new(),
+        links: Vec::new(),
     }
 }

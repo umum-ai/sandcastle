@@ -121,8 +121,8 @@ fn answer(mut stream: TcpStream, says: Says, hung: &Notify) {
             stream.read(&mut [0]).map(drop)
         }
         Says::Pieces(length, pieces) => {
-            let began = begin(&stream, 200, length);
-            began.and_then(|()| pieces.iter().try_for_each(|piece| stream.write_all(&piece)))
+            let head = begin(&stream, 200, length);
+            head.and_then(|()| pieces.iter().try_for_each(|piece| stream.write_all(&piece)))
         }
     };
 }

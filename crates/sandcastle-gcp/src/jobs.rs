@@ -175,10 +175,7 @@ impl CloudRunJobs {
         let token = heard(self.credentials.token()).await??;
         // A client per call: a pool would hold connections of another runtime.
         let http = reqwest::Client::new();
-        let request = match body {
-            None => http.get(url),
-            Some(body) => with_json(http.post(url), body),
-        };
+        let request = body.map_or_else(|| http.get(url), |body| with_json(http.post(url), body));
         let answer = whole(request.bearer_auth(token)).await;
         answer.with_context(|| url.to_owned())
     }

@@ -18,7 +18,7 @@ async fn within<T>(double: &Shared, read: impl Future<Output = T>) -> T {
         hung.notified().await;
         clock.until_limited().await;
         clock.advance(SILENCE);
-        std::future::pending().await
+        std::future::pending::<()>().await;
     };
     tokio::select! {
         end = reading(clock.clone(), read) => end,

@@ -236,9 +236,10 @@ impl Converge {
     /// When another execution holds the lease, the runtime settings or the
     /// journal cannot be read, the Store fails, or GitHub refused the token.
     pub async fn run(&self, name: &str, launched: u64) -> anyhow::Result<ResultBlock> {
-        let held = again::reading(self.clock.clone(), self.held(name, launched));
+        // boxed: the steps' futures together are too large for the caller's stack
+        let run = again::reading(self.clock.clone(), self.held(name, launched));
+        let mut held = Box::pin(run);
         let result = if self.renews {
-            let mut held = std::pin::pin!(held);
             loop {
                 let mut renewing = self.renewing(name);
                 tokio::select! {

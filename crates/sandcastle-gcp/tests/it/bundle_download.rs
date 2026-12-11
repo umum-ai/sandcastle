@@ -76,7 +76,7 @@ impl World {
         let google = Arc::new(Google::default());
         let made = assets::artifact(b"the files of the bundle, packed".to_vec());
         let blobs = vec![(made.layer_digest, made.layer.clone())];
-        let digest = google.artifacts.publish(BUNDLE, made.manifest, blobs);
+        let pulled = google.artifacts.publish(BUNDLE, made.manifest, blobs);
         let (tell, asked) = mpsc::unbounded_channel();
         let path = "/{host}/v2/{project}/{repository}/{package}/blobs/{digest}";
         let router = Router::new().route(path, get(blob)).with_state(tell);
@@ -98,7 +98,7 @@ impl World {
         };
         // as the core repeats the registry's own calls
         let run = again::reading(clock.clone(), async move {
-            again::download("pulling it", || registry.pull("demo-1", &digest)).await
+            again::download("pulling it", || registry.pull("demo-1", &pulled)).await
         });
         Self {
             clock,

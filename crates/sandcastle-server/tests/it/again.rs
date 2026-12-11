@@ -52,13 +52,14 @@ struct Way {
 impl Way {
     fn met(&self, request: &str) -> Option<Fault> {
         let mut meets = self.meets.lock().unwrap();
-        let (which, left, fault) = meets.as_mut().filter(|m| m.1 > 0)?;
-        let begins = which.ends_with('/') && request.starts_with(which.as_str());
-        if !begins && request != which.as_str() {
-            return None;
-        }
+        let (_, left, fault) = meets.as_mut().filter(|(which, left, _)| {
+            let begins = which.ends_with('/') && request.starts_with(which.as_str());
+            *left > 0 && (begins || request == which.as_str())
+        })?;
         *left -= 1;
-        Some(*fault)
+        let fault = *fault;
+        drop(meets);
+        Some(fault)
     }
 
     async fn pass(self: Arc<Self>, request: Request, next: Next) -> Response {

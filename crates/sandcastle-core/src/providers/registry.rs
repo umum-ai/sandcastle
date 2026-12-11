@@ -89,8 +89,10 @@ pub trait Registry: Send + Sync {
 }
 
 /// A fault of one request of an outside service that may be over the next
-/// time: the request ended without a whole answer, was answered 408, 429 or
-/// any 5xx, or gave nothing for too long. A staging's run asks a read that
+/// time.
+///
+/// The request ended without a whole answer, was answered 408, 429 or any
+/// 5xx, or gave nothing for too long. A staging's run asks a read that
 /// met it again for a while ([`crate::again`]), and for no other error.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]

@@ -299,10 +299,10 @@ async fn upload(
     };
     let body = json!({"bucket": bucket, "name": name, "generation": generation.to_string()});
     match written {
-        Some(asked) => match google.faults.answer(asked).await {
-            Some(met) => met,
-            None => google.faults.paced(asked, &body),
-        },
+        Some(asked) => {
+            let met = google.faults.answer(asked).await;
+            met.unwrap_or_else(|| google.faults.paced(asked, &body))
+        }
         None => Json(body).into_response(),
     }
 }
