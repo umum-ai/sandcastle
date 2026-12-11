@@ -10,7 +10,12 @@
 //! A run that nothing starts again is in [`bearing`] too: what its Store did
 //! not do is asked again by the same pauses and the same time ([`stored`]).
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    future::ready,
+    ops::ControlFlow::{self, Break, Continue},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::Context;
 
@@ -65,18 +70,50 @@ pub async fn stored<T, F: Future<Output = std::result::Result<T, StoreError>>>(
     what: &str,
     attempt: impl Fn() -> F,
 ) -> std::result::Result<T, StoreError> {
+    let at_once = || ready(Ok(Continue(())));
+    stored_on(what, at_once, |()| async { attempt().await.map(Some) }).await
+}
+
+/// [`stored`] of a call made on what `before` tells, asked anew before each
+/// attempt: an answer from before a pause is worth nothing. `Continue` with
+/// what the call is made on; `Break` where there is nothing more to ask.
+/// `attempt` gives `None` when another write came first: `before` is asked
+/// again at once.
+///
+/// What `before` asks has repeats and a time of its own, which are not the
+/// call's.
+///
+/// # Errors
+///
+/// Those of `before`, else as [`stored`].
+pub(crate) async fn stored_on<P, T, B, W>(
+    what: &str,
+    before: impl Fn() -> B,
+    attempt: impl Fn(P) -> W,
+) -> std::result::Result<T, StoreError>
+where
+    B: Future<Output = std::result::Result<ControlFlow<T, P>, StoreError>>,
+    W: Future<Output = std::result::Result<Option<T>, StoreError>>,
+{
     let bears = BEARS.try_with(|()| ()).is_ok();
-    let Some(clock) = RUN.try_with(Arc::clone).ok().filter(|_| bears) else {
-        return attempt().await;
-    };
+    let clock = RUN.try_with(Arc::clone).ok().filter(|_| bears);
     let mut repeats = Repeats::default();
     loop {
-        let began = clock.now();
-        let fault = match attempt().await {
-            Err(e @ StoreError::Io(_)) => e.into(),
-            settled => return settled,
+        let on = match before().await? {
+            Continue(on) => on,
+            Break(end) => return Ok(end),
         };
-        if !repeats.again(&*clock, began).await {
+        let began = clock.as_ref().map(|clock| clock.now());
+        let e = match attempt(on).await {
+            Ok(Some(done)) => return Ok(done),
+            Ok(None) => continue,
+            Err(e) => e,
+        };
+        let (Some(clock), Some(began), StoreError::Io(_)) = (&clock, began, &e) else {
+            return Err(e);
+        };
+        let fault = e.into();
+        if !repeats.again(&**clock, began).await {
             return Err(StoreError::Io(repeats.over(what, &fault).to_string()));
         }
     }

@@ -49,8 +49,7 @@ fn opened(w: &RootsWorld, tofu: &Arc<Recorder>) -> (PathBuf, Own) {
         .replace("http://127.0.0.1:1", &w.f.base);
     let path = data.join("settings.yaml");
     std::fs::write(&path, settings).unwrap();
-    let (calls, fault) = (Vec::new(), Some((0, false)));
-    *w.h.store.watched.lock().unwrap() = Some(Watched { calls, fault });
+    *w.h.store.watched.lock().unwrap() = Some(Watched::once(Some((0, false))));
     let own = Own {
         store: w.h.store.clone(),
         clock: w.h.clock.clone(),

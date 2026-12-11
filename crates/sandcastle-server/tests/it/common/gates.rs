@@ -1,7 +1,10 @@
 //! The gates a test holds a step at, and the Store that a test can gate,
 //! fail or watch.
 
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Mutex,
+};
 
 use sandcastle_core::store::{MemStore, Store, StoreError, Versioned};
 use tokio::sync::{Notify, oneshot};
@@ -43,18 +46,34 @@ pub struct GatedStore {
     /// While set, every call on a key it accepts fails, as a Store that
     /// cannot be reached (or whose credentials are refused) answers.
     pub failing: Mutex<Option<KeyFilter>>,
-    /// While set, every call is noted, and one of them meets a fault
+    /// While set, every call is noted, and some of them meet a fault
     /// ([`Watched`]).
     pub watched: Mutex<Option<Watched>>,
 }
 
 /// The calls of a Store since a test began to watch them (`put builds/…`),
-/// in order, and the one that fails once: its place among them, and whether
-/// it was done and only its answer lost.
+/// in order, and the faults it meets from the `from`th on, one after the
+/// other: each at the next call that begins as it says, and whether that was
+/// done and only its answer lost.
 #[derive(Default)]
 pub struct Watched {
     pub calls: Vec<String>,
-    pub fault: Option<(usize, bool)>,
+    pub from: usize,
+    pub faults: VecDeque<(String, bool)>,
+}
+
+impl Watched {
+    /// One fault, at the call of that place, if any.
+    pub fn once(fault: Option<(usize, bool)>) -> Self {
+        Self {
+            calls: Vec::new(),
+            from: fault.map_or(0, |(at, _)| at),
+            faults: fault
+                .map(|(_, done)| (String::new(), done))
+                .into_iter()
+                .collect(),
+        }
+    }
 }
 
 pub type KeyFilter = Box<dyn Fn(&str) -> bool + Send + Sync>;
@@ -105,8 +124,9 @@ impl GatedStore {
         let call = format!("{op} {key}");
         let fault = self.watched.lock().unwrap().as_mut().and_then(|watched| {
             watched.calls.push(call.clone());
-            let nth = watched.calls.len() - 1;
-            watched.fault.filter(|(at, _)| *at == nth)
+            let due = watched.calls.len() > watched.from;
+            let next = |(begins, _): &mut (String, bool)| due && call.starts_with(&*begins);
+            watched.faults.pop_front_if(next)
         });
         match fault {
             None => run(),

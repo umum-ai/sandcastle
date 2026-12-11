@@ -153,7 +153,7 @@ impl RootRun {
     /// nothing kept, when this execution no longer holds the run's lease.
     async fn keep_output(&self, set: &str, number: u64, output: &str) -> Option<String> {
         let name = format!("{}apply-{set}", logs::ROOTS);
-        let leads = || self.me.leading::<Outcomes>(&*self.store, set);
+        let leads = || self.me.leads::<Outcomes>(&*self.store, set);
         match logs::keep_again(&*self.store, &name, number, output, leads).await {
             Ok(link) => link.map(|mut link| {
                 logs::under(&self.settings.public_url, &mut link);

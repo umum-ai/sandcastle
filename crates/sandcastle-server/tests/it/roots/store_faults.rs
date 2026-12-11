@@ -4,6 +4,7 @@
 //! the Store down from a call on; and who runs a start beside it.
 
 use std::{
+    collections::VecDeque,
     pin::pin,
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
@@ -18,11 +19,14 @@ pub const RESET: &str = "connection reset by peer";
 /// sleeper of a run that just began ends as soon.
 const PAUSE: Duration = Duration::from_secs(5);
 
+/// How many faults in a row one call bears: the pauses after them take 155 of
+/// its 180 seconds, and a sixth ends it.
+const FAULTS_BORNE: usize = 5;
+
 /// Notes the calls of `w`'s Store from now on, the one of `fault` (its place
 /// among them, and whether it is done) failing.
 pub fn watch(w: &RootsWorld, fault: Option<(usize, bool)>) {
-    let calls = Vec::new();
-    *w.h.store.watched.lock().unwrap() = Some(Watched { calls, fault });
+    *w.h.store.watched.lock().unwrap() = Some(Watched::once(fault));
 }
 
 /// The calls noted since [`watch`]; none is noted or fails any more.
@@ -75,6 +79,46 @@ pub async fn at_every_call<T, R>(
             let failed = watched(&w).swap_remove(n);
             holds(&mut w, &t, ran, &format!("{failed}: {RESET}")).await;
         }
+    }
+}
+
+/// Runs `run` in a world `prepare` makes anew for each two calls in a row it
+/// makes to the Store: the first fails as often as a call may, then the
+/// second fails once. `holds` judges each, told the
+/// two. Each call has a time of its own, whatever came before it.
+pub async fn at_every_call_after_a_long_fault<T, R>(
+    prepare: impl AsyncFn() -> (RootsWorld, T),
+    run: impl AsyncFn(&RootsWorld, &T) -> R,
+    holds: impl AsyncFn(&mut RootsWorld, &T, R, &str),
+) {
+    let (w, t) = prepare().await;
+    watch(&w, None);
+    run(&w, &t).await;
+    // the last part of a key, or the part itself, is the world's own
+    let begins = |call: String| {
+        call.rsplit_once('/')
+            .map_or(call.clone(), |(c, _)| c.into())
+    };
+    let calls: Vec<String> = watched(&w).into_iter().map(begins).collect();
+    for (from, pair) in calls.windows(2).enumerate() {
+        let [long, next] = [&pair[0], &pair[1]];
+        // the faults of one call after another's cannot be told apart
+        if long == next {
+            continue;
+        }
+        let (mut w, t) = prepare().await;
+        let mut faults = VecDeque::from(vec![(long.clone(), false); FAULTS_BORNE]);
+        faults.push_back((next.clone(), false));
+        *w.h.store.watched.lock().unwrap() = Some(Watched {
+            calls: Vec::new(),
+            from,
+            faults,
+        });
+        let ran = run(&w, &t).await;
+        let at = format!("call {from}: {next} after {long}");
+        let left = w.h.store.watched.lock().unwrap().take().unwrap().faults;
+        assert!(left.is_empty(), "{at}: {left:?}");
+        holds(&mut w, &t, ran, &at).await;
     }
 }
 

@@ -66,6 +66,7 @@ launched.
 | on Google Cloud: a lock replaced between its read and its delete; a container whose `tofu` does not see the user name its launcher prepared | `Google::replace_after_read` (`sandcastle-gcp/src/double/storage.rs`); `RootsTofu::unprepare` |
 | on Google Cloud: a root with a local state in its repository, or on another kind of backend | the branches `NETWORK_LOCAL`, `NETWORK_S3` (`gcp_world/roots_locks.rs`) |
 | a fault of the Store in a run of the roots, at every call the run makes, not made and, for a write, made with its answer lost | `store_faults::at_every_call`: the world made anew for each, the run, what it must leave; `paused` runs one that asks again and does something of the test's in the pause |
+| a call of the Store that fails as often as it may, then the next one once | `store_faults::at_every_call_after_a_long_fault` |
 | the Store down from a call on, or for some keys alone | `store_faults::down_from`; `w.h.store.fail`, `.heal` |
 | what the Store holds as the tool of an apply begins | `FakePlans::applying` |
 | another container of a start | the same start run under another id that lives (`store_faults_lease`) |

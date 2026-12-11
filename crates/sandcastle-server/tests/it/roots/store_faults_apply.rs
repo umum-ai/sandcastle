@@ -23,7 +23,9 @@ use applying::{applies, apply_link, apply_start, planned, rest_apply, shows};
 use holding::{holder, locks, passes, pr};
 use planning::{APPROVER, NET_DNS, opened, published};
 use replaced::written;
-use store_faults::{at_every_call, down_from, paused, watch, watched};
+use store_faults::{
+    at_every_call, at_every_call_after_a_long_fault, down_from, paused, watch, watched,
+};
 
 use super::*;
 
@@ -88,6 +90,38 @@ fn applied(plans: &FakePlans) -> Vec<String> {
     plans.applies().iter().map(name).collect()
 }
 
+/// What an apply run the Store failed at `at` leaves: what it leaves without
+/// the fault.
+async fn ends_as_without(w: &mut RootsWorld, a: &Applying, ended: Result<bool, String>, at: &str) {
+    assert_eq!(ended, Ok(true), "{at}");
+    assert_eq!(applied(&a.plans), ["dns", "network"], "{at}");
+    for (i, given) in a.plans.applies().iter().enumerate() {
+        let made = format!("plan {} of ", i + 1);
+        assert!(given.plan.starts_with(made.as_bytes()), "{at}: {made}");
+        assert!(given.lock.is_some(), "{at}");
+    }
+    let state = |dns, network| vec![("dns".into(), dns), ("network".into(), network)];
+    let began = [
+        state(ApplyState::Applying, ApplyState::Pending),
+        state(ApplyState::Applied, ApplyState::Applying),
+    ];
+    assert_eq!(*a.began.lock().unwrap(), began, "{at}");
+    let body = published(w, a.n).await;
+    assert!(shows(&body, "dns", "applied"), "{at}: {body}");
+    let failed = "**apply failed**: held, it keeps this pull request from merging until an \
+                      approver's `sandcastle unlock-root demo/hello network`";
+    assert!(shows(&body, "network", failed), "{at}: {body}");
+    assert!(!body.contains("interrupted"), "{at}: {body}");
+    for root in ["dns", "network"] {
+        let full = opened(w, &apply_link(&body, root)).await;
+        assert!(full.contains("Apply of "), "{at}: {full}");
+    }
+    w.pass().await;
+    assert_eq!(applies(w).len(), 1, "{at}");
+    assert_eq!(holder(w, "network"), Some(pr(a.n)), "{at}");
+    assert!(locks(w).unlocks.is_empty(), "{at}");
+}
+
 #[tokio::test]
 async fn an_apply_run_waits_a_fault_of_the_store_out_at_every_call() {
     // where a lease is renewed the run writes a record of its start too
@@ -99,36 +133,18 @@ async fn an_apply_run_waits_a_fault_of_the_store_out_at_every_call() {
         w.h.executor.kill(&a.start.id);
         ended.map_err(|e| e.to_string())
     };
-    at_every_call((&reaches, None), due, run, async |w, a, ended, at| {
-        assert_eq!(ended, Ok(true), "{at}");
-        assert_eq!(applied(&a.plans), ["dns", "network"], "{at}");
-        for (i, given) in a.plans.applies().iter().enumerate() {
-            let made = format!("plan {} of ", i + 1);
-            assert!(given.plan.starts_with(made.as_bytes()), "{at}: {made}");
-            assert!(given.lock.is_some(), "{at}");
-        }
-        let state = |dns, network| vec![("dns".into(), dns), ("network".into(), network)];
-        let began = [
-            state(ApplyState::Applying, ApplyState::Pending),
-            state(ApplyState::Applied, ApplyState::Applying),
-        ];
-        assert_eq!(*a.began.lock().unwrap(), began, "{at}");
-        let body = published(w, a.n).await;
-        assert!(shows(&body, "dns", "applied"), "{at}: {body}");
-        let failed = "**apply failed**: held, it keeps this pull request from merging until an \
-                      approver's `sandcastle unlock-root demo/hello network`";
-        assert!(shows(&body, "network", failed), "{at}: {body}");
-        assert!(!body.contains("interrupted"), "{at}: {body}");
-        for root in ["dns", "network"] {
-            let full = opened(w, &apply_link(&body, root)).await;
-            assert!(full.contains("Apply of "), "{at}: {full}");
-        }
-        w.pass().await;
-        assert_eq!(applies(w).len(), 1, "{at}");
-        assert_eq!(holder(w, "network"), Some(pr(a.n)), "{at}");
-        assert!(locks(w).unlocks.is_empty(), "{at}");
-    })
-    .await;
+    at_every_call((&reaches, None), due, run, ends_as_without).await;
+}
+
+#[tokio::test]
+async fn each_call_of_an_apply_run_has_its_own_time_to_be_asked_again() {
+    let run = async |w: &RootsWorld, a: &Applying| {
+        let run = w.f.root_run(&w.h, &a.start, PLATFORM, &a.plans);
+        let ended = w.h.driven(Box::pin(run.apply(&a.start.run))).await;
+        w.h.executor.kill(&a.start.id);
+        ended.map_err(|e| e.to_string())
+    };
+    at_every_call_after_a_long_fault(due, run, ends_as_without).await;
 }
 
 #[tokio::test]

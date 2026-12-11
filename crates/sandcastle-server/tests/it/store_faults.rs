@@ -50,8 +50,7 @@ async fn at_every_call(
     holds: impl Fn(&Harness, &str),
 ) {
     let watch = |h: &Harness, fault| {
-        let calls = Vec::new();
-        *h.store.watched.lock().unwrap() = Some(Watched { calls, fault });
+        *h.store.watched.lock().unwrap() = Some(Watched::once(fault));
     };
     let h = prepare().await;
     watch(&h, None);

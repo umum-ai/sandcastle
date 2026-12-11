@@ -15,7 +15,7 @@
 //!
 //! What the Store did not do, or did not say, ends a plan run as a crash,
 //! its successor left to a pass; an apply run and a drift run, which nothing
-//! starts again, ask again ([`crate::again::stored`]), and each write finds
+//! starts again, ask again ([`crate::again::stored_on`]), and each write finds
 //! the one it made when only its answer was lost.
 //!
 //! A start whose launcher got an error has no known end: the launcher notes
@@ -23,6 +23,7 @@
 
 use std::{
     future::ready,
+    ops::ControlFlow::{Break, Continue},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -78,6 +79,10 @@ pub struct Holder {
 pub(super) trait Leased: Clone + PartialEq + Send + 'static {
     /// The record of the run `id` and its generation.
     fn read(store: &dyn Store, id: &str) -> Result<Option<(u64, Self)>, StoreError>;
+    /// Whether the start in it counts, where another record says so.
+    fn admitted(&self, _store: &dyn Store, _id: &str) -> Result<bool, StoreError> {
+        Ok(true)
+    }
     /// Writes it if the record is still at `generation`.
     fn put(&self, store: &dyn Store, id: &str, generation: u64) -> Result<bool, StoreError>;
     /// The launch key of its start, the execution holding its lease and
@@ -88,6 +93,24 @@ pub(super) trait Leased: Clone + PartialEq + Send + 'static {
     /// Notes the fault of the Store its start ended on, where a later start
     /// or its end may tell it.
     fn crashed(&mut self, _fault: &StoreError) {}
+}
+
+/// The record of the run `id` whose start counts, and its generation; `what`
+/// asks for it. It is read again before each repeat of whether it counts.
+async fn found<R: Leased>(
+    what: &str,
+    store: &dyn Store,
+    id: &str,
+) -> Result<Option<(u64, R)>, StoreError> {
+    let before = || async {
+        let found = again::stored(what, || ready(R::read(store, id))).await?;
+        Ok(found.map_or(Break(None), Continue))
+    };
+    let counts = |(generation, record): (u64, R)| {
+        let admitted = record.admitted(store, id);
+        admitted.map(|admitted| Some(admitted.then_some((generation, record))))
+    };
+    again::stored_on(what, before, |found| ready(counts(found))).await
 }
 
 impl Holder {
@@ -133,39 +156,37 @@ impl Holder {
         find: impl Fn() -> Result<Option<(u64, R)>, StoreError> + Send + Sync,
     ) -> Result<Option<R>, StoreError> {
         let wrote = AtomicBool::new(false);
-        let (find, wrote) = (&find, &wrote);
         let what = format!("taking the lease of the run {id}");
-        let taken = again::stored(&what, || async move {
-            loop {
-                let Some((generation, mut record)) = find()? else {
-                    return Ok(Ok(None));
-                };
-                let open = record.open();
-                let (key, execution, _) = record.lease();
-                if !open || key != self.launch {
-                    return Ok(Ok(None));
-                }
-                if let Some(holder) = execution {
-                    let mine = *holder == self.execution && wrote.load(Ordering::Relaxed);
-                    return Ok(Ok(mine.then_some(record)));
-                }
-                // a question to the `Executor`, repeated by its own rule
-                match self.lives().await {
-                    Ok(true) => {}
-                    Ok(false) => return Ok(Ok(None)),
-                    Err(e) => return Ok(Err(e)),
-                }
-                let (_, execution, renewed) = record.lease();
-                (*execution, *renewed) = (Some(self.execution.clone()), self.renewal());
-                wrote.store(true, Ordering::Relaxed);
-                // again when another write came first: its launcher's,
-                // recording this start
-                if record.put(store, id, generation)? {
-                    return Ok(Ok(Some(record)));
-                }
+        let before = || async {
+            let found = || ready(find());
+            let Some((generation, mut record)) = again::stored(&what, found).await? else {
+                return Ok(Break(None));
+            };
+            let open = record.open();
+            let (key, execution, _) = record.lease();
+            if !open || key != self.launch {
+                return Ok(Break(None));
             }
-        });
-        taken.await?
+            if let Some(holder) = execution {
+                let mine = *holder == self.execution && wrote.load(Ordering::Relaxed);
+                return Ok(Break(mine.then_some(record)));
+            }
+            // a question to the `Executor`, repeated by its own rule
+            if !self.lives().await? {
+                return Ok(Break(None));
+            }
+            let (_, execution, renewed) = record.lease();
+            (*execution, *renewed) = (Some(self.execution.clone()), self.renewal());
+            Ok(Continue((generation, record)))
+        };
+        let take = |(generation, record): (u64, R)| {
+            wrote.store(true, Ordering::Relaxed);
+            // again when another write came first: its launcher's, recording
+            // this start
+            let taken = record.put(store, id, generation);
+            taken.map(|taken| taken.then_some(Some(record)))
+        };
+        again::stored_on(&what, before, |on| ready(take(on))).await
     }
 
     fn holds(&self, record: &mut impl Leased) -> bool {
@@ -181,16 +202,7 @@ impl Holder {
         id: &str,
     ) -> Result<bool, StoreError> {
         let what = format!("reading who holds the lease of the run {id}");
-        again::stored(&what, || ready(self.leading::<R>(store, id))).await
-    }
-
-    /// One attempt of [`Holder::leads`].
-    pub(super) fn leading<R: Leased>(
-        &self,
-        store: &dyn Store,
-        id: &str,
-    ) -> Result<bool, StoreError> {
-        let record = R::read(store, id)?;
+        let record = found::<R>(&what, store, id).await?;
         Ok(record.is_some_and(|(_, mut record)| self.holds(&mut record)))
     }
 
@@ -202,49 +214,37 @@ impl Holder {
         id: &str,
         change: impl Fn(&mut R) + Send + Sync,
     ) -> Result<bool, StoreError> {
-        let lost = Mutex::new(None);
+        // what an earlier attempt wrote whose answer was a fault: found on
+        // the record, that write was made
+        let lost = Mutex::new(None::<R>);
+        let lost = || lost.lock().unwrap_or_else(PoisonError::into_inner);
         let what = format!("writing the record of the run {id}");
-        again::stored(&what, || {
-            let mut lost = lost.lock().unwrap_or_else(PoisonError::into_inner);
-            ready(self.write(store, id, &change, &mut lost))
-        })
-        .await
-    }
-
-    /// One attempt of [`Holder::update`], the record read again when another
-    /// write came first. `lost` is what an earlier attempt wrote whose
-    /// answer was a fault: found on the record, that write was made.
-    fn write<R: Leased>(
-        &self,
-        store: &dyn Store,
-        id: &str,
-        change: &impl Fn(&mut R),
-        lost: &mut Option<R>,
-    ) -> Result<bool, StoreError> {
-        loop {
-            let Some((generation, mut record)) = R::read(store, id)? else {
-                return Ok(false);
+        let before = || async {
+            let Some((generation, mut record)) = found::<R>(&what, store, id).await? else {
+                return Ok(Break(false));
             };
-            if let Some(mut wrote) = lost.take() {
+            if let Some(mut wrote) = lost().take() {
                 // renewed meanwhile, at most
                 *wrote.lease().2 = *record.lease().2;
                 if wrote == record {
-                    return Ok(true);
+                    return Ok(Break(true));
                 }
             }
             if !self.holds(&mut record) {
-                return Ok(false);
+                return Ok(Break(false));
             }
             change(&mut record);
-            match record.put(store, id, generation) {
-                Ok(true) => return Ok(true),
-                Ok(false) => {}
-                Err(e) => {
-                    *lost = Some(record);
-                    return Err(e);
-                }
+            Ok(Continue((generation, record)))
+        };
+        let write = |(generation, record): (u64, R)| {
+            let put = record.put(store, id, generation);
+            if put.is_err() {
+                *lost() = Some(record);
             }
-        }
+            // the record read again when another write came first
+            put.map(|put| put.then_some(true))
+        };
+        again::stored_on(&what, before, |on| ready(write(on))).await
     }
 
     /// Runs `work`, the lease of the run `id` and the record of this start
@@ -265,7 +265,7 @@ impl Holder {
             renewals.spawn(async move {
                 loop {
                     me.clock.sleep(LEASE_RENEW).await;
-                    me.renew::<R>(&*store, &id);
+                    me.renew::<R>(&*store, &id).await;
                 }
             });
         }
@@ -298,9 +298,10 @@ impl Holder {
 
     /// One renewal of both records; one that fails is tried again at the
     /// next.
-    fn renew<R: Leased>(&self, store: &dyn Store, id: &str) {
+    async fn renew<R: Leased>(&self, store: &dyn Store, id: &str) {
         let at = self.renewal();
-        let lease = self.write(store, id, &|r: &mut R| *r.lease().2 = at, &mut None);
+        // one attempt: the renewals' task is not the run's
+        let lease = self.update(store, id, |r: &mut R| *r.lease().2 = at).await;
         for e in [lease.err(), self.started(store, at).err()]
             .into_iter()
             .flatten()
@@ -322,7 +323,7 @@ impl Holder {
                 let (open, (key, execution, renewed)) = (record.open(), left.lease());
                 // a lease not taken yet is still this start's
                 let mine = execution.as_ref().is_none_or(|e| *e == self.execution);
-                if !open || key != self.launch || !mine {
+                if !open || key != self.launch || !mine || !record.admitted(store, id)? {
                     return Ok(());
                 }
                 *renewed = None;

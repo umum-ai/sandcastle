@@ -2,10 +2,13 @@
 //! `logs/<name>/<seq>/<id>` (PRD §7.2), and the excerpt a failure shows of it
 //! (PRD §6.6).
 
-use std::future::ready;
+use std::{
+    future::ready,
+    ops::ControlFlow::{Break, Continue},
+};
 
 use crate::{
-    again::stored,
+    again::stored_on,
     store::{Store, StoreError},
 };
 
@@ -65,32 +68,31 @@ pub fn keep(store: &dyn Store, name: &str, seq: u64, output: &str) -> Result<Str
     put(store, name, seq, &id, output)
 }
 
-/// [`keep`] in a run that asks again ([`stored`]): a repeat finds what it
-/// wrote under the same id, and none is made once the run no longer `leads`:
-/// `None` then.
+/// [`keep`] in a run that asks again ([`stored_on`]): a repeat finds what it
+/// wrote under the same id, and none is made once the run no longer `leads`,
+/// asked before each: `None` then.
 ///
 /// # Errors
 ///
 /// As [`keep`].
-pub(crate) async fn keep_again(
+pub(crate) async fn keep_again<F: Future<Output = Result<bool, StoreError>>>(
     store: &dyn Store,
     name: &str,
     seq: u64,
     output: &str,
-    leads: impl Fn() -> Result<bool, StoreError> + Send + Sync,
+    leads: impl Fn() -> F,
 ) -> Result<Option<String>, StoreError> {
     let id = random_id()?;
-    let attempt = || {
-        if !leads()? {
-            return Ok(None);
-        }
-        match put(store, name, seq, &id, output) {
-            // an id no other output has
-            Err(StoreError::Conflict(_)) => Ok(Some(link(name, seq, &id))),
-            kept => kept.map(Some),
-        }
+    let before = || async {
+        let leads = leads().await?;
+        Ok(if leads { Continue(()) } else { Break(None) })
     };
-    stored("keeping an output", || ready(attempt())).await
+    let attempt = || match put(store, name, seq, &id, output) {
+        // an id no other output has
+        Err(StoreError::Conflict(_)) => Ok(Some(Some(link(name, seq, &id)))),
+        kept => kept.map(|link| Some(Some(link))),
+    };
+    stored_on("keeping an output", before, |()| ready(attempt())).await
 }
 
 fn random_id() -> Result<String, StoreError> {

@@ -195,13 +195,15 @@ impl RootApply {
 }
 
 impl Leased for Outcomes {
-    /// None once the set's admission names another start.
     fn read(store: &dyn Store, set: &str) -> Result<Option<(u64, Self)>, StoreError> {
         let (generation, found) = outcomes_read(store, set)?;
-        let admitted = admission_read(store, set)?.and_then(|(_, admission)| admission.key);
-        Ok(found
-            .filter(|o| admitted.as_ref() == Some(&o.key))
-            .map(|o| (generation, o)))
+        Ok(found.map(|o| (generation, o)))
+    }
+
+    /// Not once the set's admission names another start.
+    fn admitted(&self, store: &dyn Store, set: &str) -> Result<bool, StoreError> {
+        let admission = admission_read(store, set)?;
+        Ok(admission.is_some_and(|(_, a)| a.key.as_ref() == Some(&self.key)))
     }
 
     fn put(&self, store: &dyn Store, set: &str, generation: u64) -> Result<bool, StoreError> {

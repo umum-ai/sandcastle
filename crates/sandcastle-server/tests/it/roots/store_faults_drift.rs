@@ -15,7 +15,9 @@ use crate::common::{
 use applying::AGENT;
 use drift_plan::{drifts, plan_now, rest};
 use replaced::written;
-use store_faults::{at_every_call, down_from, paused, watch, watched};
+use store_faults::{
+    at_every_call, at_every_call_after_a_long_fault, down_from, paused, watch, watched,
+};
 
 use super::*;
 
@@ -57,6 +59,42 @@ async fn read(w: &RootsWorld, run: &str, root: &str) -> (String, String) {
     (text("state"), text("output"))
 }
 
+/// What a drift run the Store failed at `at` leaves: what it leaves without
+/// the fault.
+async fn ends_as_without(
+    w: &mut RootsWorld,
+    (start, plans): &(DriftStart, Arc<FakePlans>),
+    ran: Result<bool, String>,
+    at: &str,
+) {
+    assert_eq!(ran, Ok(true), "{at}");
+    w.pass().await;
+    let each = [
+        ("edge", DriftState::Clear, "clear", ": No changes."),
+        ("app", DriftState::Clear, "clear", ": No changes."),
+        ("dns", DriftState::Failed, "failed", "no credentials"),
+        ("network", DriftState::Drifted, "drifted", ", 1 to change,"),
+    ];
+    assert_eq!(
+        found(w),
+        each.map(|(root, state, ..)| (root.into(), state)),
+        "{at}"
+    );
+    for (root, _, state, says) in each {
+        let (read, output) = read(w, &start.run, root).await;
+        assert!(
+            read == state && output.contains(says),
+            "{at}: {root}: {output}"
+        );
+    }
+    let planned = plans.drifts.lock().unwrap().clone();
+    let mut planned: Vec<_> = planned.iter().map(|p| &*p.request.root).collect();
+    planned.sort_unstable();
+    assert_eq!(planned, ["app", "dns", "edge", "network"], "{at}");
+    w.pass().await;
+    assert_eq!(drifts(w).len(), 1, "{at}");
+}
+
 #[tokio::test]
 async fn a_drift_run_waits_a_fault_of_the_store_out_at_every_call() {
     // where a lease is renewed the run writes a record of its start too
@@ -68,40 +106,18 @@ async fn a_drift_run_waits_a_fault_of_the_store_out_at_every_call() {
         w.h.executor.kill(&start.id);
         ran.map_err(|e| e.to_string())
     };
-    at_every_call(
-        (&reaches, None),
-        due,
-        run,
-        async |w, (start, plans), ran, at| {
-            assert_eq!(ran, Ok(true), "{at}");
-            w.pass().await;
-            let each = [
-                ("edge", DriftState::Clear, "clear", ": No changes."),
-                ("app", DriftState::Clear, "clear", ": No changes."),
-                ("dns", DriftState::Failed, "failed", "no credentials"),
-                ("network", DriftState::Drifted, "drifted", ", 1 to change,"),
-            ];
-            assert_eq!(
-                found(w),
-                each.map(|(root, state, ..)| (root.into(), state)),
-                "{at}"
-            );
-            for (root, _, state, says) in each {
-                let (read, output) = read(w, &start.run, root).await;
-                assert!(
-                    read == state && output.contains(says),
-                    "{at}: {root}: {output}"
-                );
-            }
-            let planned = plans.drifts.lock().unwrap().clone();
-            let mut planned: Vec<_> = planned.iter().map(|p| &*p.request.root).collect();
-            planned.sort_unstable();
-            assert_eq!(planned, ["app", "dns", "edge", "network"], "{at}");
-            w.pass().await;
-            assert_eq!(drifts(w).len(), 1, "{at}");
-        },
-    )
-    .await;
+    at_every_call((&reaches, None), due, run, ends_as_without).await;
+}
+
+#[tokio::test]
+async fn each_call_of_a_drift_run_has_its_own_time_to_be_asked_again() {
+    let run = async |w: &RootsWorld, (start, plans): &(DriftStart, Arc<FakePlans>)| {
+        let run = w.f.drift_run(&w.h, start, plans);
+        let ran = w.h.driven(Box::pin(run.run(&start.run))).await;
+        w.h.executor.kill(&start.id);
+        ran.map_err(|e| e.to_string())
+    };
+    at_every_call_after_a_long_fault(due, run, ends_as_without).await;
 }
 
 #[tokio::test]
