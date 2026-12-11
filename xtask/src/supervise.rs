@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering::SeqCst};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub trait Clock {
+pub trait Clock: Sync {
     /// Time since the xtask started.
     fn now(&self) -> Duration;
     fn sleep(&self, d: Duration);

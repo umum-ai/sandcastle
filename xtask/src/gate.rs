@@ -8,7 +8,7 @@ use std::io;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::supervise::{Capture, Outcome, RealClock, run};
+use crate::supervise::{Capture, Clock, Outcome, run};
 use crate::{Verdict, cargo, contract, git, lengths, members, reached, stage, suite};
 
 const CLIPPY: [&str; 5] = [
@@ -20,7 +20,7 @@ const CLIPPY: [&str; 5] = [
 ];
 
 /// Every check of the gate, under the run's deadline.
-pub fn ci(clock: &RealClock, test_b: Duration, deadline: Duration) -> Verdict {
+pub fn ci(clock: &dyn Clock, test_b: Duration, deadline: Duration) -> Verdict {
     let mut contained = false;
     let mut findings = String::new();
     let mut verdicts = vec![
@@ -75,7 +75,7 @@ fn told(verdicts: Vec<(&str, io::Result<Verdict>)>) -> Verdict {
 /// Whether every member takes the workspace's lints, and no test of the workspace is one of a suite
 /// that reaches outside the process: only then is `contained` set.
 fn members_verdict(
-    clock: &RealClock,
+    clock: &dyn Clock,
     deadline: Duration,
     contained: &mut bool,
 ) -> io::Result<Verdict> {
@@ -97,7 +97,7 @@ fn members_verdict(
 }
 
 /// Whether every tracked file holds to the limit of its length.
-fn lengths_verdict(clock: &RealClock, deadline: Duration) -> io::Result<Verdict> {
+fn lengths_verdict(clock: &dyn Clock, deadline: Duration) -> io::Result<Verdict> {
     let tracked = match stage(
         &mut git(&["ls-files", "-z"]),
         Capture::Stdout,
@@ -126,7 +126,7 @@ fn refused(lines: &[String]) -> Verdict {
 }
 
 /// The commit hooks over every file: a fixer that changes one refuses the tree.
-fn hooks(clock: &RealClock, deadline: Duration) -> io::Result<Verdict> {
+fn hooks(clock: &dyn Clock, deadline: Duration) -> io::Result<Verdict> {
     let mut prek = Command::new("prek");
     prek.args(["run", "--all-files"]);
     Ok(match stage(&mut prek, Capture::Both, deadline, clock)? {
@@ -141,7 +141,7 @@ fn hooks(clock: &RealClock, deadline: Duration) -> io::Result<Verdict> {
 
 /// Clippy's check, which writes nothing: quiet, what it found left in `findings` for
 /// [`clippy_fixes`] to print a whole list in its place.
-fn clippy(clock: &RealClock, deadline: Duration, findings: &mut String) -> io::Result<Verdict> {
+fn clippy(clock: &dyn Clock, deadline: Duration, findings: &mut String) -> io::Result<Verdict> {
     let mut check = cargo(&CLIPPY);
     check.args(["--", "-D", "warnings"]);
     let (outcome, said) = run(&mut check, Capture::Both, deadline, clock)?;
@@ -160,7 +160,7 @@ fn clippy(clock: &RealClock, deadline: Duration, findings: &mut String) -> io::R
 /// again, so only then). This run goes through every crate, where `-D warnings` stops at the first
 /// that fails, and what it prints is the whole list for the next round; when it has none to give,
 /// the check's `findings` are told instead.
-fn clippy_fixes(clock: &RealClock, deadline: Duration, findings: &str) -> io::Result<Verdict> {
+fn clippy_fixes(clock: &dyn Clock, deadline: Duration, findings: &str) -> io::Result<Verdict> {
     let diff = || stage(&mut git(&["diff"]), Capture::Stdout, deadline, clock);
     let before = diff()?;
     let mut fix = cargo(&CLIPPY);

@@ -180,7 +180,7 @@ fn commit() -> String {
 }
 
 /// Says how far the run's clock is once `stage` passed, so that a run's log shows where its time went.
-fn reached(clock: &RealClock, stage: &str) {
+fn reached(clock: &dyn Clock, stage: &str) {
     println!("ci: {stage} passed at {:.1}s", clock.now().as_secs_f64());
 }
 
@@ -214,7 +214,7 @@ macro_rules! check {
 /// Builds the tests cargo's `select` names (all of them, the doc tests too, when it names none),
 /// and runs those whose name holds `filter`. When they do not build they are left out: none is run.
 fn suite(
-    clock: &RealClock,
+    clock: &dyn Clock,
     test_b: Duration,
     ci_deadline: Duration,
     select: &[&str],
@@ -302,7 +302,7 @@ fn stage(
     cmd: &mut Command,
     capture: Capture,
     ci_deadline: Duration,
-    clock: &RealClock,
+    clock: &dyn Clock,
 ) -> io::Result<Result<String, Verdict>> {
     let (outcome, out) = run(cmd, capture, ci_deadline, clock)?;
     Ok(match outcome {
@@ -327,7 +327,7 @@ fn stage(
 /// Every test in its own process, on as many workers as cores. Returns (passed, failed, run deadline hit).
 fn run_tests(
     tests: Vec<Test>,
-    clock: &RealClock,
+    clock: &dyn Clock,
     test_b: Duration,
     ci_deadline: Duration,
 ) -> io::Result<(usize, usize, bool)> {

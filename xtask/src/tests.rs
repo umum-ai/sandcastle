@@ -1,20 +1,21 @@
 //! The unit tests of the xtask: the supervision of a check under its budgets, the capture of its
-//! output and the budgets read.
+//! output, the budgets read, and a run of the gate whose budget ends among its tests.
 
 use super::*;
-use std::cell::Cell;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 use crate::supervise::{CAPTURES, Group, Proc, capture_file, supervise};
 
 /// Time is controlled by the test: `sleep` only advances `now`.
-struct FakeClock(Cell<Duration>);
+struct FakeClock(Mutex<Duration>);
 impl Clock for FakeClock {
     fn now(&self) -> Duration {
-        self.0.get()
+        *self.0.lock().unwrap()
     }
     fn sleep(&self, d: Duration) {
-        self.0.set(self.0.get() + d);
+        *self.0.lock().unwrap() += d;
     }
 }
 
@@ -47,7 +48,7 @@ fn go(
     deadline: Duration,
     ends_at: Option<(Duration, bool)>,
 ) -> (Outcome, Option<Duration>) {
-    let clock = FakeClock(Cell::new(start));
+    let clock = FakeClock(Mutex::new(start));
     let mut p = FakeProc {
         clock: &clock,
         ends_at,
@@ -179,4 +180,107 @@ fn budget_parsing() {
     assert_eq!(budget(Some("5"), 20), Ok(s(5)));
     assert!(budget(Some("0"), 20).is_err());
     assert!(budget(Some("x"), 20).is_err());
+}
+
+/// Stands ten seconds before the run's deadline until the file is there, and then at it.
+struct OverOnce(PathBuf);
+impl Clock for OverOnce {
+    fn now(&self) -> Duration {
+        if self.0.exists() { s(300) } else { s(290) }
+    }
+    /// The processes it waits for are real: they get the machine meanwhile.
+    fn sleep(&self, _: Duration) {
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The gate's checks in the workspace `root`, whose `bin` the process has ahead on its `PATH` with
+/// the doubles written here. Of its two tests `hangs` ends the budget once the gate has seen the end
+/// of `fails`, and runs on.
+fn ci_stopped_among_its_tests(root: &Path) -> Verdict {
+    let package = |name, suite| {
+        serde_json::json!({"name": name, "manifest_path": root.join("Cargo.toml"), "targets": [
+            {"kind": ["example"], "name": suite, "test": false, "src_path": ""},
+        ]})
+    };
+    let packages = [
+        package("sandcastle-gcp", "contract"),
+        package("sandcastle", "e2e"),
+    ];
+    let artifact = serde_json::json!({
+        "reason": "compiler-artifact",
+        "profile": {"test": true},
+        "executable": root.join("bin/it"),
+        "manifest_path": root.join("Cargo.toml"),
+        "target": {"name": "it"},
+    });
+    let cargo = "case \"$*\" in metadata*) cat metadata ;; *--no-run*) cat artifact ;; \
+                 clippy*) echo 'error: a finding'; exit 101 ;; esac";
+    let test = "case \"$2\" in
+        --format) printf 'fails: test\\nhangs: test\\n' ;;
+        fails) echo $$ >started && mv started pid; echo 'what it found'; exit 1 ;;
+        hangs) while [ ! -e pid ] || kill -0 \"$(cat pid)\" 2>&-; do sleep 0.01; done
+            : >over; exec sleep 600 ;;
+        esac";
+    fs::create_dir(root.join("bin")).unwrap();
+    for (file, text) in [
+        ("Cargo.toml", "lints.workspace = true\n"),
+        ("long.md", &"line\n".repeat(501)),
+        (
+            "metadata",
+            &serde_json::json!({ "packages": packages }).to_string(),
+        ),
+        ("artifact", &artifact.to_string()),
+        (
+            "bin/git",
+            "#!/bin/sh\n[ \"$1\" != ls-files ] || printf long.md\n",
+        ),
+        ("bin/cargo", &format!("#!/bin/sh\n{cargo}\n")),
+        ("bin/prek", "#!/bin/sh\necho 'the hooks ran'\n"),
+        ("bin/it", &format!("#!/bin/sh\n{test}\n")),
+    ] {
+        let path = root.join(file);
+        fs::write(&path, text).unwrap();
+        if file.starts_with("bin/") {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    gate::ci(&OverOnce(root.join("over")), s(20), s(300))
+}
+
+/// The gate runs in this test again, a process of its own: it prints what it tells, and takes its
+/// tools from its environment.
+#[test]
+fn a_run_stopped_among_its_tests_tells_what_it_found_and_what_it_did_not_judge() {
+    if let Some(root) = std::env::var_os("STOPPED_GATE") {
+        assert!(ci_stopped_among_its_tests(Path::new(&root)) == Verdict::Stopped);
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--nocapture", "--test-threads=1", "--exact"])
+        .arg("tests::a_run_stopped_among_its_tests_tells_what_it_found_and_what_it_did_not_judge")
+        .current_dir(dir.path())
+        .env("STOPPED_GATE", dir.path())
+        .env("CARGO", bin.join("cargo"))
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .output()
+        .unwrap();
+    let told = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{told}");
+    for line in [
+        "ci: long.md has 501 lines, over the limit of 500\n",
+        "\nFAIL it::fails\nwhat it found\n",
+        "\nTIMEOUT it::hangs: reached CI_BUDGET_SECONDS=300\n",
+        "\nerror: a finding\nci: clippy found the warnings above\n\
+         ci: refused by: the file lengths, clippy\n\
+         ci: not judged in full: the tests, the commit hooks, clippy's fixes\n",
+    ] {
+        assert!(told.contains(line), "{line}: {told}");
+    }
+    assert!(!told.contains("the hooks ran"), "{told}");
 }
