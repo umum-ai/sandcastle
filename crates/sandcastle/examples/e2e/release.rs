@@ -279,27 +279,16 @@ impl Install {
     }
 
     /// A line `<kind> <name>` of every resource a stand or an instance makes
-    /// in the project (the listing the stand's teardown reads, the kinds of
-    /// `stack-lib/gcp.sh`), of every member of its IAM policy, and of every
-    /// object version of the owner's bucket.
+    /// in the project, of every member of its IAM policy, and of every object
+    /// version of the owner's bucket (`inventory.sh`, which asks again what
+    /// Google puts off).
     async fn inventory(&self) -> anyhow::Result<String> {
-        let script = r#"
-            set -euo pipefail
-            source scripts/stack-lib.sh
-            source scripts/stack-lib/gcp.sh
-            gcp_apis
-            for kind in "${GCP_KINDS[@]}"; do
-              gcp_list "$kind" | cut -f1 | sed "s|^|$kind |"
-            done
-            gcloud projects get-iam-policy "$GCP_PROJECT" --format=json |
-              jq -r '.bindings[] | .role as $r | .members[] | "member \($r) \(.)"'
-            gcloud storage ls --all-versions --recursive "gs://$1/" | sed 's|^|owner |'
-        "#;
-        let mut bash = command("bash", &["-c", script, "inventory", OWNERS]);
-        bash.current_dir(root())
-            .env("SANDCASTLE_GCP_TEST_PROJECT", &self.project)
+        let script = root().join("crates/sandcastle/examples/e2e/inventory.sh");
+        let script = script.to_str().context("a path that is no text")?;
+        let mut bash = command("bash", &[script, OWNERS]);
+        bash.env("SANDCASTLE_GCP_TEST_PROJECT", &self.project)
             .env("EPIC_ID", env("SANDCASTLE_GCP_EPIC_ID")?);
-        output(Duration::from_mins(4), &mut bash)
+        output(Duration::from_mins(10), &mut bash)
             .await
             .context("the inventory of the project")
     }

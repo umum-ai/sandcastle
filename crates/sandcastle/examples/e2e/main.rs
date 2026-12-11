@@ -5,8 +5,9 @@
 //! (the xtask refuses a gate whose tests would). `mise run e2e -- [name…]`
 //! runs it (`scripts/stack-e2e.sh`), with the variables the stands' start
 //! wrote in its environment; every test when none is named, one at a time,
-//! in the order below. Each prints what it does and its end; the exit is 1
-//! when one failed and 2 for a name that is none. `--list [name…]` prints the
+//! in the order below. Each prints what it does and its end, from which the
+//! script tells at the end of the run what did not pass; the exit is 1 when
+//! one failed and 2 for a name that is none. `--list [name…]` prints the
 //! names chosen and runs nothing.
 
 mod change;
@@ -54,7 +55,7 @@ async fn main() -> ExitCode {
         println!("{}", chosen.join("\n"));
         return ExitCode::SUCCESS;
     }
-    let mut failed = Vec::new();
+    let mut code = ExitCode::SUCCESS;
     for test in chosen {
         println!("e2e: {test}");
         let begun = Instant::now();
@@ -64,15 +65,11 @@ async fn main() -> ExitCode {
             Ok(()) => println!("ok   {test} ({took}s)"),
             Err(e) => {
                 println!("FAIL {test} ({took}s): {e:#}");
-                failed.push(test);
+                code = ExitCode::FAILURE;
             }
         }
     }
-    if failed.is_empty() {
-        return ExitCode::SUCCESS;
-    }
-    println!("e2e: failed: {}", failed.join(", "));
-    ExitCode::FAILURE
+    code
 }
 
 async fn run(test: &str) -> anyhow::Result<()> {

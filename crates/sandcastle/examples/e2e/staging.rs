@@ -80,9 +80,20 @@ pub async fn approve(stand: &Stand, id: &str) -> anyhow::Result<()> {
 pub fn is(block: &Value, status: &str) -> anyhow::Result<()> {
     ensure!(
         block["status"] == status,
-        "expected the status {status}, got {block:#}"
+        "expected the status {status}, got {}",
+        ended(block)
     );
     Ok(())
+}
+
+/// How a block's seq ended: its status and error first, which the one line of
+/// cause at the end of a run has room for, then all of it.
+pub fn ended(block: &Value) -> String {
+    let error = &block["error"];
+    format!(
+        "{}, its error at the step {}: {}; the block: {block:#}",
+        block["status"], error["step"], error["message"]
+    )
 }
 
 /// The events of a seq over MCP.

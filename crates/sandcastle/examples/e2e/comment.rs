@@ -97,7 +97,8 @@ async fn comment(stand: &Stand, body: &str) -> anyhow::Result<u64> {
 }
 
 /// The one reply of Sandcastle's after the comment `asked` once it says
-/// `text`; a second reply fails.
+/// `text`; a second reply fails. A pass, which edits a reply, runs between two
+/// reads.
 async fn reply(stand: &Stand, asked: u64, text: &str) -> anyhow::Result<Value> {
     let bot = stand.var("BOT")?;
     until(
@@ -116,10 +117,15 @@ async fn reply(stand: &Stand, asked: u64, text: &str) -> anyhow::Result<Value> {
                 "expected one reply, got {}: {replies:#?}",
                 replies.len()
             );
-            Ok(match replies.first() {
-                Some(r) if r["body"].as_str().is_some_and(|b| b.contains(text)) => Ok((*r).clone()),
-                other => Err(format!("{other:#?}")),
-            })
+            match replies.first() {
+                Some(r) if r["body"].as_str().is_some_and(|b| b.contains(text)) => {
+                    Ok(Ok((*r).clone()))
+                }
+                other => {
+                    stand.pass().await?;
+                    Ok(Err(format!("{other:#?}")))
+                }
+            }
         },
     )
     .await

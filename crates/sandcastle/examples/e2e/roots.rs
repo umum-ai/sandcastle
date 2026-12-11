@@ -1,6 +1,7 @@
 //! The pull request that changes the roots `network` and `app`, from its
 //! approval to its merge: `local_roots_interrupted_apply`, whose first apply
-//! is interrupted midway, and `gcp_roots_to_merge`.
+//! is interrupted midway, and `gcp_roots_to_merge`, after which another pull
+//! request from the same branch is planned on the base put back.
 
 use std::{
     collections::BTreeMap,
@@ -10,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{Context, bail, ensure};
 use reqwest::Method;
 use sandcastle_core::clock::SystemClock;
 use sandcastle_gcp::{
@@ -21,7 +22,9 @@ use serde_json::{Value, json};
 
 use super::{
     both,
-    restore::{BRANCH, Example, REPO, ROOTS, Sandcastle, States, open, open_pull, push},
+    restore::{
+        BRANCH, Example, REPO, ROOTS, Sandcastle, States, open, open_pull, push, unmergeable,
+    },
     shell::{command, output, run, until},
     stand::{Stand, Who, env},
     step,
@@ -46,12 +49,28 @@ pub async fn interrupted() -> anyhow::Result<()> {
 
 pub async fn merged_on_gcp() -> anyhow::Result<()> {
     let stand = Stand::gcp().await?;
+    let mut merged = 0;
     put_back_after(&stand, async {
         let pull = Pull::renewed(&stand).await?;
-        pull.planned("network", "").await?;
+        merged = pull.number;
         pull.applied_to_merge().await
     })
-    .await
+    .await?;
+
+    // a plan shows that GitHub merges it onto the base as it was put back
+    put_back_after(&stand, async {
+        let pull = Pull::renewed(&stand).await?;
+        ensure!(
+            pull.number != merged,
+            "expected another pull request than {REPO}#{merged}, which is merged"
+        );
+        pull.planned("network", "").await?;
+        Ok(())
+    })
+    .await?;
+    example(&stand).await?.free().await?;
+    step("no pull request holds a root");
+    Ok(())
 }
 
 /// Runs `test` on the example and puts the example back, however the test
@@ -201,7 +220,8 @@ impl<'a> Pull<'a> {
     }
 
     /// Its roots' status once `met` finds in it what is awaited; a pass runs
-    /// between two reads.
+    /// between two reads. Ends at once when the reply says that it cannot be
+    /// merged onto its base: nothing more comes of it then.
     async fn until<T: Send>(
         &self,
         what: &str,
@@ -216,6 +236,14 @@ impl<'a> Pull<'a> {
                 let status = self.status().await?;
                 if let Some(found) = met(&status) {
                     return Ok(Ok(found));
+                }
+                // it has none before its first
+                let reply = self.reply().await.unwrap_or_default();
+                if let Some(said) = unmergeable(&reply, &status) {
+                    bail!(
+                        "expected {what}; the reply on {REPO}#{} says: {said}",
+                        self.number
+                    );
                 }
                 self.stand.pass().await?;
                 Ok(Err(format!("{status:#}")))

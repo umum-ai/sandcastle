@@ -1,6 +1,7 @@
 //! What the recovery and the migrations assume of Cloud Run where a run goes
-//! wrong: how an execution cancelled while it runs reads, and what a
-//! `jobs.run` and a service's delete do with an `etag` no longer current.
+//! wrong: how an execution cancelled while it runs reads, what a `jobs.run`
+//! and a service's delete do with an `etag` no longer current, and what moves
+//! a job's `uid` and `generation`.
 
 use std::{sync::Arc, time::Duration};
 
@@ -10,7 +11,11 @@ use sandcastle_core::{clock::SystemClock, providers::Executor, store::MemStore};
 use sandcastle_gcp::executor::CloudRun;
 use serde_json::{Value, json};
 
-use super::{Checked, Verdict, cleanup::Scope, run::IMAGE};
+use super::{
+    Checked, Verdict,
+    cleanup::{Scope, gone},
+    run::IMAGE,
+};
 
 /// Makes the suite's job `<prefix>-<kind>`, whose container runs `script`:
 /// its resource name.
@@ -114,18 +119,40 @@ async fn cancel(scope: &Scope<'_>) -> anyhow::Result<Verdict> {
 /// A `jobs.run` and a service's delete with an `etag` read before a change:
 /// the run ignores it, which is why the adapter sends none and compares the
 /// job around its start (`jobs.rs`); the delete is refused, which keeps a
-/// service changed since it was read (`remnants.rs`).
+/// service changed since it was read (`remnants.rs`). What that comparison
+/// reads of the job: its own run moves neither the `uid` nor the `generation`,
+/// a change of its template moves the `generation`, and a job made anew under
+/// its name has another `uid`.
 pub async fn stale_etag(scope: &Scope<'_>) -> Checked {
     vec![("contract_stale_etag", stale(scope).await)]
 }
 
 async fn stale(scope: &Scope<'_>) -> anyhow::Result<Verdict> {
     let job = job(scope, "etag", "true").await?;
-    let old = changed(scope, &job).await?;
+    let old = changed(scope, &job, label("changed")).await?;
+    let before = Identity::read(scope, &job).await?;
     let run = format!("{}/v2/{job}:run", scope.bases.run);
     let ran = answer(scope, Method::POST, &run, Some(&json!({"etag": old}))).await?;
     let url = format!("{}/v2/{job}/executions", scope.bases.run);
-    let executions = scope.api.list(&url, "executions").await?.len();
+    let executions = scope.api.list(&url, "executions").await?;
+    for execution in &executions {
+        let name = execution["name"].as_str().context("no name")?;
+        let url = format!("{}/v2/{name}", scope.bases.run);
+        until(scope, &url, "its end", |e| e["completionTime"].is_string()).await?;
+    }
+    let run_once = Identity::read(scope, &job).await?;
+    changed(scope, &job, label("again")).await?;
+    let labelled = Identity::read(scope, &job).await?;
+    changed(scope, &job, label("changed")).await?;
+    let back = Identity::read(scope, &job).await?;
+    changed(scope, &job, |read| {
+        read["template"]["template"]["timeout"] = json!("300s");
+    })
+    .await?;
+    let updated = Identity::read(scope, &job).await?;
+    gone(scope, &scope.bases.run, "v2", &job).await?;
+    self::job(scope, "etag", "true").await?;
+    let anew = Identity::read(scope, &job).await?;
 
     let parent = format!("projects/{}/locations/{}", scope.project, scope.region);
     let id = format!("{}-service", scope.prefix);
@@ -141,7 +168,7 @@ async fn stale(scope: &Scope<'_>) -> anyhow::Result<Verdict> {
     let made = scope.api.ok(Method::POST, &url, Some(&body)).await?;
     scope.api.done(&scope.bases.run, "v2", made).await?;
     let service = format!("{parent}/services/{id}");
-    let old = changed(scope, &service).await?;
+    let old = changed(scope, &service, label("changed")).await?;
     let url = format!("{}/v2/{service}", scope.bases.run);
     let delete = format!("{url}?etag={}", super::api::escape(&old));
     let deleted = answer(scope, Method::DELETE, &delete, None).await?;
@@ -149,21 +176,59 @@ async fn stale(scope: &Scope<'_>) -> anyhow::Result<Verdict> {
 
     Ok(Verdict {
         holds: ran == "200 and the operation succeeded"
-            && executions == 1
+            && executions.len() == 1
             && deleted.starts_with("409")
-            && kept == StatusCode::OK,
+            && kept == StatusCode::OK
+            && run_once == before
+            && updated.generation != back.generation
+            && anew.uid != updated.uid,
         seen: format!(
-            "jobs.run: {ran}; executions made: {executions}\nthe service's delete: {deleted}; its get then: {kept}"
+            "jobs.run: {ran}; executions made: {}\nthe service's delete: {deleted}; its get then: {kept}\n\
+             the job before its run: {before:?}, after it: {run_once:?}\n\
+             its template updated: {updated:?}; deleted and made anew: {anew:?}\n\
+             outside the verdict: a label changed: {labelled:?}, then put back: {back:?}",
+            executions.len()
         ),
     })
 }
 
-/// Changes a label of the job or service `name`: the `etag` it had before.
-async fn changed(scope: &Scope<'_>, name: &str) -> anyhow::Result<String> {
+/// What the migrations compare of a job around its start, beside its labels.
+#[derive(Debug, PartialEq, Eq)]
+struct Identity {
+    uid: String,
+    generation: String,
+}
+
+impl Identity {
+    async fn read(scope: &Scope<'_>, job: &str) -> anyhow::Result<Self> {
+        let url = format!("{}/v2/{job}", scope.bases.run);
+        let read = scope.api.ok(Method::GET, &url, None).await?;
+        let text = |field: &str| read[field].as_str().map(String::from);
+        Ok(Self {
+            uid: text("uid").context("no uid")?,
+            generation: text("generation").context("no generation")?,
+        })
+    }
+}
+
+/// A change of the suite's label to `value`.
+fn label(value: &str) -> impl FnOnce(&mut Value) + Send {
+    let value = json!(value);
+    |read| read["labels"]["sandcastle-contract"] = value
+}
+
+/// Makes `change` in the job or service `name`: the `etag` it had before.
+async fn changed(
+    scope: &Scope<'_>,
+    name: &str,
+    change: impl FnOnce(&mut Value) + Send,
+) -> anyhow::Result<String> {
     let url = format!("{}/v2/{name}", scope.bases.run);
     let mut read = scope.api.ok(Method::GET, &url, None).await?;
     let old = read["etag"].as_str().context("no etag")?.to_owned();
-    read["labels"]["sandcastle-contract"] = json!("changed");
+    change(&mut read);
+    // an update with no etag is not refused for what a run's end moved meanwhile
+    read.as_object_mut().context("no object")?.remove("etag");
     let changing = scope.api.ok(Method::PATCH, &url, Some(&read)).await?;
     scope.api.done(&scope.bases.run, "v2", changing).await?;
     let now = scope.api.ok(Method::GET, &url, None).await?;

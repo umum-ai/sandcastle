@@ -8,10 +8,12 @@
 # The names run those tests, no name runs all, one at a time; --list prints
 # the names chosen and runs nothing. A contract_… name is a point of the gcp
 # adapter's contract tests (docs/gcp-tests.md), which needs no stand: its log
-# is kept in EPIC_EVIDENCE when that is set. Exits 1 when a test failed or the
-# stand is not up, 2 for a name that is no test, and 75 (BLOCKED of
-# stack-lib.sh) when it runs none for lack of what no code of the repository
-# gives: a tool of the host, gcloud's login, the project's budget.
+# is kept in EPIC_EVIDENCE when that is set. The last lines of a run name every
+# test and point that did not pass, each with one line of cause, or say that
+# all passed. Exits 1 when a test failed or the stand is not up, 2 for a name
+# that is no test, and 75 (BLOCKED of stack-lib.sh) when it runs none for lack
+# of what no code of the repository gives: a tool of the host, gcloud's login,
+# the project's budget.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
 cd "$ROOT"
@@ -62,8 +64,46 @@ if [[ "$all" == *" gcp_"* || "$all" == *" contract_"* ]]; then
   unset GOOGLE_OAUTH_ACCESS_TOKEN # a test mints its own, when it needs one
 fi
 
-failed=0
+out="$(mktemp -d)"
+trap 'rm -rf "$out"' EXIT
+
+# A line `  <name>: <cause>` for each name that did not pass by the output $1
+# of its program (the ends e2e's main.rs and the contract tests' print: `ok`,
+# `FAIL`, `verdict`, `broke`, each with the lines after it), the cause on one
+# line and cut. Where every name passed and the program $3 still failed ($2 is
+# not 0), a line of its own; what the contract tests left behind has one too.
+unpassed() { # output status program name...
+  awk -v status="$2" -v program="$3" -v names="${*:4}" '
+    function told(text) {
+      gsub(/[ \t]+/, " ", text)
+      # cut back to a space, never within a character
+      if (length(text) > 400) { text = substr(text, 1, 400); sub(/ [^ ]*$/, " …", text) }
+      return text
+    }
+    /^contract: log kept at / { next }
+    /^contract: left behind: / { left = $0 }
+    /^(e2e|contract|stack-e2e): / { at = "" }
+    /^(ok  |FAIL|verdict|broke) / {
+      at = $2; sub(/:$/, "", at)
+      if ($1 == "ok" || ($1 == "verdict" && $3 == "true")) { passed[at] = 1; at = "" }
+      else { cause[at] = $0; sub(/^[^ ]+ +[^ ]+ /, "", cause[at]); last = $0; next }
+    }
+    at != "" { cause[at] = cause[at] " " $0 }
+    NF { last = $0 }
+    END {
+      n = split(names, all, " ")
+      for (i = 1; i <= n; i++) if (!(all[i] in passed)) {
+        print "  " all[i] ": " told(all[i] in cause ? cause[all[i]] : "it gave no result; the last line is: " last)
+        any = 1
+      }
+      if (left != "") print "  " told(left)
+      else if (status != 0 && !any) print "  " program " failed: " told(last)
+    }' "$1"
+}
+
+red=""
 if ((${#chosen[@]})); then
+  status=0
   (
     # what the stands' starts wrote is what the tests know of them
     set -a
@@ -78,9 +118,18 @@ if ((${#chosen[@]})); then
     set +a
     umask 077 # the release test keeps a key and a login in its directory
     "$e2e" "${chosen[@]}"
-  ) || failed=1
+  ) 2>&1 | tee "$out/e2e" || status=$?
+  red+="$(unpassed "$out/e2e" "$status" e2e "${chosen[@]}")"
 fi
 if ((${#points[@]})); then
-  CONTRACT_LOGS="${EPIC_EVIDENCE:-docs/contract}" scripts/contract.sh "${points[@]}" || failed=1
+  status=0
+  CONTRACT_LOGS="${EPIC_EVIDENCE:-docs/contract}" scripts/contract.sh "${points[@]}" 2>&1 | tee "$out/contract" || status=$?
+  red+="${red:+$'\n'}$(unpassed "$out/contract" "$status" contract "${points[@]}")"
 fi
-exit "$failed"
+ran=$((${#chosen[@]} + ${#points[@]}))
+if [[ -z "${red//$'\n'/}" ]]; then
+  echo "stack-e2e: all passed, $ran of $ran"
+  exit 0
+fi
+printf 'stack-e2e: not all passed, of %s:\n%s\n' "$ran" "${red%$'\n'}"
+exit 1

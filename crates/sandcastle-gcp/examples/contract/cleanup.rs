@@ -93,7 +93,7 @@ pub async fn untag(scope: &Scope<'_>, key: &str) -> anyhow::Result<()> {
 
 /// Deletes `name` and waits for its end; a refusal is tried again for two
 /// minutes, since a value stays in use until its job's binding is gone.
-async fn gone(scope: &Scope<'_>, base: &str, version: &str, name: &str) -> anyhow::Result<()> {
+pub async fn gone(scope: &Scope<'_>, base: &str, version: &str, name: &str) -> anyhow::Result<()> {
     let url = format!("{base}/{version}/{name}");
     let mut refused = String::new();
     for _ in 0..24 {

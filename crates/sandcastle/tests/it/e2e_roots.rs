@@ -27,7 +27,7 @@ use crate::gcp_world::{
     roots::{NETWORK as NETWORK_ONLY, Roots},
 };
 use github::GitHub;
-use restore::{BRANCH, Example, REPO, Sandcastle, States, open, open_pull, push};
+use restore::{BRANCH, Example, REPO, Sandcastle, States, open, open_pull, push, unmergeable};
 
 const NETWORK: &str = "roots/network/main.tf";
 const APP: &str = "roots/app/main.tf";
@@ -307,4 +307,34 @@ async fn e2e_roots_leave_alone_what_someone_else_holds() {
         assert_eq!(roots.status(n).await["roots"][0]["holder"], holder);
         assert_eq!(branches(&github).await, before);
     }
+}
+
+/// The reply that ends a wait for a plan: of a pull request whose approval
+/// Sandcastle found unmergeable, not of one that waits for its approval or
+/// whose reply an earlier approval left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_roots_read_from_the_reply_that_a_pull_request_cannot_be_merged() {
+    let roots = Roots::quiet().await;
+    let github = GitHub {
+        http: reqwest::Client::new(),
+        url: roots.stand.settings.github.url.clone(),
+        token: AGENT.into(),
+        credential: None,
+    };
+    let other = BTreeMap::from([(NETWORK.into(), Some("otherwise\n".into()))]);
+    push(&github, "main", &other).await.unwrap();
+    let n = roots.open(NETWORK_ONLY).await;
+    let waiting = roots.status(n).await;
+    assert_eq!(unmergeable(&roots.reply(n).await, &waiting), None);
+
+    roots.approve(n).await;
+    roots.pass().await;
+    let (reply, status) = (roots.reply(n).await, roots.status(n).await);
+    assert_eq!(status["roots"][0]["state"], "waiting_for_plan", "{reply}");
+    let said = unmergeable(&reply, &status).expect(&reply);
+    assert!(said.contains("GitHub reports a conflict"), "{said}");
+    assert_eq!(
+        unmergeable(&reply, &json!({"approval": "0123456789abcdef"})),
+        None
+    );
 }

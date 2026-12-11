@@ -3,14 +3,14 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, ensure};
+use anyhow::{Context, bail, ensure};
 use reqwest::Method;
 use serde_json::{Value, json};
 
 use super::{
     both,
     shell::{command, root, until},
-    staging::{approve, clear, create, destroy, events, is, settled},
+    staging::{approve, clear, create, destroy, ended, events, is, settled},
     stand::Stand,
     step,
 };
@@ -44,24 +44,11 @@ async fn scenario(stand: &Stand) -> anyhow::Result<()> {
     let mut cancel = command(script, &["cancel", NAME, &seq_text, "lock", applying]);
     cancel.env("SANDCASTLE_GCP_TOKEN", stand.agent());
     let cancel = cancel.spawn().context("gcp-cancel.sh")?;
-    until(
-        "the staging to build, approved",
-        Duration::from_mins(15),
-        Duration::from_secs(2),
-        || async {
-            let block = stand.tool("get_staging", json!({"name": NAME})).await?;
-            if let Some(id) = block["approval"]["id"].as_str() {
-                approve(stand, id).await?;
-            }
-            let events = events(stand, NAME, seq).await?;
-            let builds = events.iter().any(|e| e["step"] == "build");
-            Ok(if builds { Ok(()) } else { Err(last(&events)) })
-        },
-    )
-    .await?;
-    let said = tokio::time::timeout(Duration::from_mins(25), cancel.wait_with_output())
-        .await
-        .context("no execution was cancelled in 25 minutes")??;
+    let said = tokio::select! {
+        said = cancel.wait_with_output() => said?,
+        // the script, dropped, is killed
+        early = ended_first(stand, seq) => return early,
+    };
     let stdout = String::from_utf8_lossy(&said.stdout);
     let execution = (stdout.lines())
         .find_map(|l| l.strip_prefix("cancelled "))
@@ -102,6 +89,23 @@ async fn scenario(stand: &Stand) -> anyhow::Result<()> {
     );
     step("ready, with no person's action after the cancel");
     destroy(stand, NAME).await
+}
+
+/// Follows the seq while nothing of it is cancelled: the approver approves
+/// what it waits for, as it does on a fresh stand, and it goes on. Any other
+/// end of it comes too early and is the error, at once.
+async fn ended_first(stand: &Stand, seq: u64) -> anyhow::Result<()> {
+    loop {
+        let block = settled(stand, NAME, seq).await?;
+        match (block["status"].as_str(), block["approval"]["id"].as_str()) {
+            (Some("awaiting_approval"), Some(id)) => approve(stand, id).await?,
+            _ => bail!(
+                "expected an execution cancelled while its apply holds the lock; {NAME} seq {seq} \
+                 came before that to {}",
+                ended(&block)
+            ),
+        }
+    }
 }
 
 /// The last event of a run, for what was seen instead of one expected.

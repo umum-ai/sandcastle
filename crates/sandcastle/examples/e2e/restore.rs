@@ -117,9 +117,7 @@ impl<S: Sandcastle> Example<'_, S> {
     pub async fn begin(&self) -> anyhow::Result<()> {
         let left = self.put_back().await;
         left.context("what an earlier run left")?;
-        if let Some((root, (holder, _))) = self.holds().await?.pop_first() {
-            return Err(busy(&root, &holder));
-        }
+        self.free().await?;
         if let Some(armed) = self.armed.as_ref().filter(|file| file.exists()) {
             bail!(
                 "someone armed the slow apply: apply a set and let it end, or remove {}, and run \
@@ -128,6 +126,12 @@ impl<S: Sandcastle> Example<'_, S> {
             );
         }
         self.keep().await
+    }
+
+    /// Fails while any pull request holds a root.
+    pub async fn free(&self) -> anyhow::Result<()> {
+        let first = self.holds().await?.pop_first();
+        first.map_or(Ok(()), |(root, (holder, _))| Err(busy(&root, &holder)))
     }
 
     /// The roots held, each with the pull request that holds it
@@ -254,6 +258,14 @@ fn busy(root: &str, holder: &str) -> anyhow::Error {
         "{holder} holds {root}, and no test put that hold there: let its applies end in its \
          merge, or unlock it (sandcastle unlock-root {REPO} {root}), and run the test again"
     )
+}
+
+/// What `reply` says of a pull request approved under the id of its `status`
+/// that GitHub cannot merge onto its base: nothing of it is planned until a
+/// push. A reply not edited since the last push names another id.
+pub fn unmergeable<'a>(reply: &'a str, status: &Value) -> Option<&'a str> {
+    let id = status["approval"].as_str()?;
+    (reply.lines()).find(|l| l.contains(id) && l.contains("cannot be merged onto"))
 }
 
 /// Pushes `texts` to `branch` as someone else's commit, which nothing
