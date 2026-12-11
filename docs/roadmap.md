@@ -122,6 +122,7 @@ The process:
 - Clippy's automatic fixes show only in the gate, as a new commit: a release is rehearsed after a green gate, never before it (59 paid a second cold run on GitHub and a second rehearsal).
 - The gate stops at the length check before lint and tests: a file over 500 lines hides their findings for a round (60).
 - Sessions ran out of context on 54 and 56–58: one item of the plan a round, split by subject. 57's `ci` stopped twice at lint before any test ran. A `stack-up` that fails (not exit 75) goes to a short loop of the root first: a gate test running the script as the stand does, then the fix.
+- An end-to-end run's issue shows only the end of its output, and the loop that repairs the tests is given the same: in 60 both missed two red tests. The whole is on the host, `/tmp/stand-<epic>/stack-e2e.out`.
 - A milestone's epic may stop short of its task (53, 54): a task lists the whole of what it asks, so that what is left out is named.
 - A milestone that changes what every create goes through makes every test and stand walk that creates a staging meet it: plan that churn.
 - `docs/system/overview.md` is in every prompt: keep it short. Stand fixtures differ by a file, not a copied tree.
@@ -150,13 +151,15 @@ The product's known limits (those an operator meets are in [Operations](guide/op
 
 ## Ahead
 
-The owner stopped the program on 2026-12-10, after 60 («stop»); nothing is built until they start it again. Forecast then: two milestones.
+Forecast of 2026-12-11: two milestones.
 
-61. The owner's end-to-end set ([the directions](#owners-directions), [the tests](e2e.md)), all twelve, green in one run on a stand. On 60's second stand nine passed, `gcp_roots_to_merge` and the three contract points among them; red were:
-    - `local_comment_cli_rest`: the test waits for an edit of the reply that only a pass makes, and runs none; `reply()` in `examples/e2e/comment.rs` has to run `stand.pass()` between its reads, as `Pull::until` in `roots.rs` does.
-    - `gcp_killed_apply_recovers`: no execution was cancelled in 25 minutes, and the staging was left `failed`; it passed on 60's first stand. The cause is not known: the passes' lines in Cloud Logging (`sc-47ca9072-reconcile`, 2026-12-10, 19:53 to 20:19 UTC) are where to look first.
-    - `gcp_release_installs`: the install, the link password and the removal passed; the test's inventory afterwards met Google's quota of reads a minute (429) and did not ask again, as the contract suite does.
-    - Smaller, in the same tests: the wait for a plan in `roots.rs` ends at once when the reply says the pull request cannot be merged; `contract_stale_etag` does not yet check that a job's run keeps its `uid` and `generation`, that a changed template moves `generation`, that a job made anew has another `uid`, nor note whether labels changed and put back move it.
+61. The outside reads of a staging's run asked again: one lost or put-off answer of Google's, of the instance's registry or of its Store no longer ends a staging `failed` (what made `gcp_killed_apply_recovers` red on 60's second stand: the registry left one check unanswered for 20 s, and the create ended `failed` at `build`). With it the owner's end-to-end set ([the directions](#owners-directions), [the tests](e2e.md)), all twelve, green in one run on a stand. Its own loop repairs the tests first:
+    - `local_comment_cli_rest` runs a pass between its reads of the reply;
+    - `gcp_killed_apply_recovers` ends at once when its staging ends before the cancel, saying how (it waited 25 minutes and hid the cause);
+    - `gcp_release_installs` asks its inventory again at a 429 (the quota is that of `gcloud`'s own project, shared by all who use it);
+    - the wait for a plan in `roots.rs` ends at once when the reply says the pull request cannot be merged;
+    - `contract_stale_etag` checks what the adapter compares around a job's start: `uid` and `generation`;
+    - the last lines of `stack-e2e` name every test that failed, the contract points' among them.
 62. The release `v0.1.1` (decision 26), once 61's set is green: the install guide repaired since `v0.1.0`, the skill's links that open only with it, and what 60 and 61 repaired.
 
 Open, asked and unanswered; the assumption stands until the owner says otherwise:
@@ -168,3 +171,4 @@ Open, asked and unanswered; the assumption stands until the owner says otherwise
 - Whether a direct push to a root's base turns the commit red too (asked with 56; assumed not).
 - Whether a root on Google Cloud gets credentials of providers other than Google (asked with 57; assumed not: a root run has its Google identity alone).
 - Whether the roots' status over REST and the CLI names the cause when a pull request cannot be merged onto its base (from 60; assumed not: it reads `waiting_for_plan`, and the pull request's reply alone says why).
+- Whether a run's reads of GitHub (a commit's archive) are asked again as 61 does those of Google and the registry (asked with 61; assumed not: one that fails ends the staging `failed`, as now).
