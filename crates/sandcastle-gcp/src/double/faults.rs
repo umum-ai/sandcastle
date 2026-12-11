@@ -164,6 +164,7 @@ impl Faults {
     /// The answer to the next request `asked` (one already slowed: to the
     /// one after it) comes slowly: a blank before its JSON for each `()`
     /// sent, the JSON once the sender is dropped.
+    #[must_use]
     pub fn slowly(&self, asked: Asked) -> UnboundedSender<()> {
         let (go, wait) = unbounded_channel();
         self.0

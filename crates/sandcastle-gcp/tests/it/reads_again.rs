@@ -125,7 +125,7 @@ impl World {
         let began = clock.now();
         tokio::select! {
             biased;
-            ended = again::reading(clock.clone(), run) => (ended, clock.now() - began),
+            ended = again::reading(clock.clone(), run) => (ended, clock.now().checked_sub(began).unwrap()),
             () = self.drive(silent) => unreachable!("it has no end"),
         }
     }
@@ -184,7 +184,9 @@ async fn a_read_that_meets_one_passing_fault_is_asked_again_and_nothing_is_sent_
         assert_eq!(again.unwrap(), got, "{asked:?} {fault:?}");
         assert_eq!(w.times(asked), usual + 1, "{asked:?} {fault:?}");
         assert_eq!(CHANGES.map(|c| w.times(c)), sent, "{asked:?} {fault:?}");
-        let pause = took - if silent { SILENCE } else { Duration::ZERO };
+        let pause = took
+            .checked_sub(if silent { SILENCE } else { Duration::ZERO })
+            .unwrap();
         assert!(pause <= Duration::from_secs(5), "{asked:?}: {took:?}");
     }
 }

@@ -125,7 +125,9 @@ impl World {
         for n in 0..PIECES {
             let piece = if n + 1 == PIECES { rest.len() } else { 1 };
             if n > 0 {
-                self.clock.clock.advance(SILENCE - Duration::from_secs(1));
+                self.clock
+                    .clock
+                    .advance(SILENCE.checked_sub(Duration::from_secs(1)).unwrap());
             }
             self.send(feed, rest.split_to(piece)).await;
         }
@@ -139,7 +141,7 @@ async fn a_download_whose_pieces_keep_coming_is_never_cut() {
     let began = w.clock.now();
     let mut feed = w.asked.recv().await.unwrap();
     let last = w.slowly(&mut feed).await;
-    assert!(w.clock.now() - began > Duration::from_mins(3));
+    assert!(w.clock.now().checked_sub(began).unwrap() > Duration::from_mins(3));
     feed.send_data(last).await.unwrap();
     drop(feed);
     assert_eq!(w.pull.await.unwrap().unwrap(), w.layer);
@@ -162,7 +164,10 @@ async fn a_download_that_stalls_or_breaks_off_is_asked_anew_and_nothing_of_it_is
         .await;
     w.clock.clock.advance(Duration::from_secs(5));
     let mut second = w.asked.recv().await.unwrap();
-    assert_eq!(w.clock.now() - last, SILENCE + Duration::from_secs(5));
+    assert_eq!(
+        w.clock.now().checked_sub(last).unwrap(),
+        SILENCE + Duration::from_secs(5)
+    );
     // its connection is closed, which the server sees in its own time
     while feed.send_data(Bytes::new()).await.is_ok() {}
 

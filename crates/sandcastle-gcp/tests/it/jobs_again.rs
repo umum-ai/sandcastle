@@ -143,7 +143,11 @@ async fn cloud_run_and_cloud_logging_are_asked_again_5s_after_each_kind_of_fault
             assert_eq!(ran.exit, Exit::Code(0), "{asked:?} {fault:?}");
             assert!(ran.output.starts_with("one\ntwo\n"), "{}", ran.output);
             let waited = Duration::from_secs(waited);
-            assert_eq!(world.clock.now() - began, waited, "{asked:?} {fault:?}");
+            assert_eq!(
+                world.clock.now().checked_sub(began).unwrap(),
+                waited,
+                "{asked:?} {fault:?}"
+            );
             assert_eq!(world.times(Asked::RunJob), 1);
         }
     }
