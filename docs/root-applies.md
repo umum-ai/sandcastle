@@ -114,7 +114,11 @@ puts the lock file in place as `.terraform.lock.hcl` in the root's directory
 of the copy, runs `init -input=false -no-color -lockfile=readonly`, then
 `apply -input=false -no-color <plan file>`: no plan of its own, no override
 file, no `-backend-config`, `-state=`, `-lock=false` or `force-unlock`, and no
-`-auto-approve`, which a saved plan needs not; the tool's data directory and
+`-auto-approve`, which a saved plan needs not. Right before that `apply`,
+after the reads of the saved files, `init` and the wait for a backend lock,
+the run asks whether it still holds its lease (`StillLeads`): once a pass
+ended it the roots read `apply interrupted`, and nothing may change after.
+The tool's data directory and
 plugin cache go under the work directory.
 
 Each root's state is written on the run's record before its apply begins
@@ -125,7 +129,9 @@ on, published by a pass or not (`roots/outcomes.rs`): a selection taken again
 `applied_unmerged` with its set and merge commit, and a hand merge reports
 only the roots not applied. A root such an apply applies after its approval
 went void is shown so by the next pass. A failure does
-not stop the set's other roots. A root whose apply failed (the
+not stop the set's other roots. An output the Store does not keep costs no
+root its outcome, which is recorded with the end of the output and no link. A
+root whose apply failed (the
 tool's error, or a saved plan gone stale) shows its failure, its link and
 the command that goes on: an approver's `unlock-root` plans it again, with
 no push, as it does after an interrupted apply ([root
@@ -141,6 +147,8 @@ start ends nothing. One found dead is ended on the run's record, at the
 generation it was judged on: every root without an outcome (`pending` or
 `applying`) reads `apply interrupted` and waits for an approver; roots already
 applied stay applied and are not applied again; no pass starts the run again.
+A short fault of the Store or of an outside read interrupts nothing: the run
+waits it out itself ([root runs](root-runs.md#a-fault-of-the-store-in-a-run)).
 An admission whose approval went void before a pass claimed its run is
 withdrawn instead, its roots reading so too. An approver's `unlock` of a root
 plans it again ([root locks](root-locks.md#unlock)). On Google Cloud the lock

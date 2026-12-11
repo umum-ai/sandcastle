@@ -3,8 +3,8 @@
 The runs that plan a pull request's long-lived roots ([roots](roots.md)):
 the write token, the merge commit Sandcastle makes of an approved PR, the
 root runs that plan its roots on that commit and save their plans as plan
-sets, the lease of a run of the roots and how its start is found dead, the
-sets of dependent roots, and the advance of the PR's base branch to the
+sets, the lease of a run of the roots, how it bears a fault of the Store and
+how its start is found dead, the sets of dependent roots, and the advance of the PR's base branch to the
 merge commit once every root is applied. Their apply: [root
 applies](root-applies.md).
 
@@ -192,7 +192,8 @@ the root's state behind.
 
 Where the end the `Executor` reports is no proof that the container stopped
 (Google Cloud alone), the holder renews its lease every 30 s (`LEASE_RENEW`)
-while it runs; a run that fails ends its renewals as it exits. Each start
+while it runs, in a task of its own that no blocked or repeated call to the
+Store holds up; a run that fails ends its renewals as it exits. Each start
 renews a record of its own beside it, `roots/run/starts/<launch key>`, also
 after it lost the lease: it tells whether the backend lock that start took
 may go ([the backend lock of a dead run](gcp-root-locks.md)).
@@ -204,11 +205,40 @@ key tells (`Executor::launched`): an execution found counts by its own
 liveness, whatever became of the launcher; with none found the start is
 waited for while its launcher lives, and is dead once that is dead.
 
+Whether the execution lives is an outside read: each kind of run asks it
+again by the rule of [the reads of a run](builds.md#the-reads-of-a-run), as
+it does its checkout and the download of its binary. A run that did not learn
+it takes no lease and runs no tool: a dead start.
+
 A start answered by an error ends nothing, since its execution may run all
 the same: the launcher notes on the run's claim since when it waits for no
 answer (`unanswered`), and the passes settle the start by its launch key as
 above, but with no execution found it is dead once the note is 90 s old,
 though that launcher lives.
+
+## A fault of the Store in a run
+
+What a fault of the Store is: [architecture](architecture.md#faults-of-the-store).
+
+- **A root run ends on it as a crash**: no root reads failed for it, and the
+  next pass finds the start dead ([below](#a-dead-root-run)). Its commit
+  point is the plan set, written once: before it stands the next start plans
+  anew; once it stands a pass publishes it, whether the run learnt of it or
+  not. The fault is noted on the run's record where that can be written.
+- **An apply run and a drift run wait it out** (`again::bearing`,
+  `again::stored`), since no pass starts them again: what the Store did not do
+  is asked again by the pauses and the 3 minutes of the rule of reads, each
+  call with its own, from the first read of the run's record to its end. No
+  tool is run again for it, and none begins before the record says so. Used
+  up, the run ends as one whose process died.
+
+An error does not prove that nothing was written, so each repeat finds its
+own write. A lease is the run's own when the record names its launch key and
+this very execution and no end, after an attempt of this process met a fault;
+with another execution under the same key it is not. Before each further
+attempt at the lease the run asks anew whether it lives. A run stops as soon
+as its record, or an apply's admission, names another start, another
+execution or an end.
 
 ## A dead root run
 
@@ -221,7 +251,8 @@ and work directory under its own number. A run dead after it saved its set is
 published as any ([the plan set](#the-plan-set)), with no other start.
 
 A run gets three starts in all. Dead before its set on the third, its
-record reads `failed` with that cause, no pass starts it again, and its
+record reads `failed` with that cause, and with the fault of the Store the
+third ended on where that was noted, no pass starts it again, and its
 roots read `failed` with the cause in the reply and in the roots' status
 (`cause`, [roots](roots.md#the-roots-status)). An approver's approval of the
 PR's current id again then starts it afresh (its starts counted from

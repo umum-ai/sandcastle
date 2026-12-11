@@ -47,8 +47,9 @@ record of the drift run names only the latest.
 
 A start is dead once its last renewal is 90 s old and its execution ended or
 is not known to Cloud Run, as for any run
-([gcp roots](gcp-roots.md#liveness-and-late-containers)). An error of either
-question shows nothing dead.
+([gcp roots](gcp-roots.md#liveness-and-late-containers)). These questions may
+take minutes, so its renewal is read once more after the others, and counts as
+it stands then.
 
 | The lock is of | It |
 |---|---|
@@ -56,7 +57,13 @@ question shows nothing dead.
 | a dead apply start, its root released from that very plan set by an approver's `unlock-root` ([root locks](root-locks.md#unlock)) | is released |
 | a dead apply start, no such unlock | stays, and the tool fails on it |
 | a start not shown dead | is waited for, at most 3 minutes on the clock, looked at every 5 s, until it is given back or its start is dead; then the tool fails on it |
+| a start of which Cloud Run does not tell: a refusal, or the repeats used up | stays, not looked at again, and the tool fails on it |
 | anyone else, or it names no owner | stays, and the tool fails on it |
+
+Whether the execution lives is asked by the rule of [the reads of a
+run](builds.md#the-reads-of-a-run). A fault of the Store in the other reads is
+the run's own: a plan run ends as a crash, an apply or a drift run waits it
+out ([root runs](root-runs.md#a-fault-of-the-store-in-a-run)).
 
 It is deleted only at the generation read: a lock taken meanwhile by another
 stays, and is judged by itself. That read is asked again after a fault that

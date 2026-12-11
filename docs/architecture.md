@@ -182,8 +182,13 @@ failure of a tool, and a read of another service whose repeats are used up,
 end the seq `failed`.
 
 The record of a state's lock, the staged contexts and the state objects in
-Cloud Storage go through the same port, and their faults are the Store's. On
+Cloud Storage go through the same port, and their faults are the Store's (the
+lock of a long-lived root's own state aside, an outside read). On
 the local adapter a lock file that cannot be read fails the apply.
+
+The runs of long-lived roots: a plan run ends as a crash, as here; an apply
+run and a drift run, which nothing starts again, wait the fault out ([root
+runs](root-runs.md#a-fault-of-the-store-in-a-run)).
 
 ## The skills of the MCP server
 

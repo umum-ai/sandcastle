@@ -65,8 +65,9 @@ to connect again.
 | `serve` restarts | nothing is lost: commands, executions and replies are in the Store | reconnect MCP clients; repeat a command that got no answer with the same request id |
 | An execution dies | the next pass starts another, which goes on from the start of the command; a lock it left is released, an unfinished apply is repeated | nothing |
 | It dies three times | the command ends `failed` at step `start` | read `sandcastle logs <name>`, then create or destroy again |
-| A service a staging's run reads from (GitHub, the registry, a Google API) does not answer for a moment, or answers 408, 429 or 5xx | the read is asked again for up to three minutes, the staging `converging` meanwhile; nothing that changes something is sent twice. A service that stays down fails the staging at the step that needed it, naming what was read, how often and the last answer | nothing; once it `failed`, see that the service answers, then `sandcastle create <name>` again |
+| A service a staging's run reads from (GitHub, the registry, a Google API, the publisher of the IaC binary) does not answer for a moment, or answers 408, 429 or 5xx | the read is asked again for up to three minutes, the staging `converging` meanwhile; nothing that changes something is sent twice. A service that stays down fails the staging at the step that needed it, naming what was read, how often and the last answer | nothing; once it `failed`, see that the service answers, then `sandcastle create <name>` again |
 | The Store (its bucket, its directory) fails in the middle of a run | the execution ends and the staging stays `converging`: the next pass starts another, which goes on, up to three starts of one command | nothing; after the third the failure at `start` names the Store's error: mend that first |
+| The same in a plan, an apply or a drift plan of long-lived roots | the read is asked again alike; the Store too, by an apply and a drift plan, while a plan the Store fails is started again, up to three starts. What stays down: a read fails the roots that needed it, the Store leaves an apply's roots without an outcome `apply interrupted` | nothing; see that the service answers, then approve the pull request's id again for a plan that failed to start, or go on [as below](#a-root-whose-apply-failed-or-was-interrupted) |
 | A build, apply, migration or probe fails | the staging is `failed`, with the step, the end of the output and links to all of it | fix the cause, then `sandcastle create <name>` again |
 | GitHub is down | failed deliveries are asked for again, owed replies are posted by a later pass | nothing |
 | A destroy fails | it ends `failed`, naming what remains | remove the cause, `sandcastle destroy <name>` again |
@@ -140,7 +141,8 @@ Cloud](../gcp-recovery.md#remnants), [the CLI](../cli.md#needs_attention-and-unl
 Long-lived roots are never applied again by themselves: what a broken apply
 already changed is unknown. The pull request's reply marks the root `apply
 failed` (the tool's error, or a plan gone stale because someone changed the
-root elsewhere) or `apply interrupted` (the run was killed), and shows the
+root elsewhere) or `apply interrupted` (the run was killed, or the Store stayed
+down for minutes), and shows the
 command that goes on.
 
 1. Read the error and the linked output. Repair what it names.
