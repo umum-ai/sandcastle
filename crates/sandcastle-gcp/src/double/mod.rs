@@ -1,4 +1,4 @@
-//! The in-process double of the Google APIs this crate calls (PRD §13).
+//! An in-process double of the Google APIs used by the adapter.
 //!
 //! Scripted from their documentation, it does nothing they do not: the
 //! metadata server's token of the default identity, Google's OAuth token

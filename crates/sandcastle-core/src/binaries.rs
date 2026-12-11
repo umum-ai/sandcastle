@@ -1,4 +1,4 @@
-//! The `IaC` binary an execution runs (PRD §9.2, `docs/bundles.md`): the
+//! The `IaC` binary an execution runs (`docs/bundles.md`): the
 //! shipped `tofu`, a binary kept in the instance's data, or one downloaded
 //! from the release source, verified, then kept.
 //!

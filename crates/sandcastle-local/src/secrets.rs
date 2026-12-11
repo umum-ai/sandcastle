@@ -1,6 +1,6 @@
-//! The local adapter's secret area (PRD §8 `Secrets`, §11.2): files of the
-//! instance's data directory, outside the Store, readable only by their
-//! owner.
+//! The local adapter keeps the instance's own secrets in its data directory,
+//! outside the Store and separate from the adopter's env file. Only the
+//! owner may read these files.
 
 use std::{fs, path::Path};
 

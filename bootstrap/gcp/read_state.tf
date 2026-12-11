@@ -1,4 +1,4 @@
-# The shared states var.read_state lists (PRD §12): read on each state's
+# For each shared state in var.read_state, grant read access to its
 # object alone, `<prefix>/default.tfstate` of the gcs backend, to the
 # identities that judge and run, serve (the reconcile job runs as it too)
 # and the deployer. No write, nothing on the bucket's other objects: the

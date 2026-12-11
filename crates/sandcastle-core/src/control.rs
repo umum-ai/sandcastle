@@ -1,6 +1,5 @@
-//! The config from the control repository, in effect once approved (PRD
-//! §12): its record in the Store, each reconciler pass's read of the file,
-//! and the config's approval.
+//! Each reconciler pass reads the config from the control repository.
+//! Only approval replaces the current config in the Store.
 //!
 //! `config/current` is one record: the approved config ([`Current`]: its
 //! id, the control repository's commit it came from and its content as
@@ -107,7 +106,7 @@ pub struct Reached<'a> {
 /// the instance does not reach in `secrets`, named with its variable or id
 /// and why,
 /// judged from what `secrets` tells without a value; and each problem of a
-/// source of its `read_state` in `states`, naming it (PRD §12).
+/// source of its `read_state` in `states`, naming it.
 pub async fn reach(reached: Reached<'_>, config: &Config) -> Vec<String> {
     let Reached { secrets, states } = reached;
     let mut problems = Vec::new();

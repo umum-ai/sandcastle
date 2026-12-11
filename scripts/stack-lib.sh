@@ -28,7 +28,7 @@ started() {
 # The step of every polling loop; a test replaces it so that it never sleeps.
 pause() { sleep 0.2; }
 
-# The stand's limits (PRD §12): durations such as 72h, 2m, 30s, and the number
+# The stand's config limits: durations such as 72h, 2m, 30s, and the number
 # of live stagings. The defaults apply only when unset: an empty value reaches
 # check_limits and is refused.
 TTL="${SANDCASTLE_TTL-72h}"
@@ -152,9 +152,9 @@ app_secret() {
   [[ -s "$APP_ID_FILE" ]] || (umask 077 && echo "$APP_ID" >"$APP_ID_FILE")
 }
 
-# The stand's env secret (config `env_secrets`, PRD §12): the secret
-# DEMO_SECRET, a line `NAME=value` of the instance's env file ENV_SECRETS_FILE, in
-# its data directory, which settings.yaml names as cloud.local.env_file. The
+# The stand's env_secrets maps TF_VAR_demo_secret to DEMO_SECRET, a
+# NAME=value entry in ENV_SECRETS_FILE. The instance settings name this
+# file in the data directory as cloud.local.env_file. The
 # demo stack's variable demo_secret takes it; only a digest of it reaches a
 # page. demo_secret makes the file once per stand (random, readable only by
 # its owner); a later call keeps it. Nothing prints it. env_secret <name>

@@ -1,8 +1,7 @@
-//! Destroy, list and TTL expiry over MCP (PRD §6.1, §6.6, §7.3, §7.5): a
-//! `down` at the next seq runs from what the staging was applied from,
-//! verifies that nothing of it remains and, with the next reconciler pass,
-//! leaves only its journal and run history; the expiry check `serve` runs
-//! queues one automatic `down` per create.
+//! An MCP destroy uses the recorded deployment and verifies that state and
+//! labelled resources are gone. The next pass removes build artifacts while
+//! the journal and run history remain readable. Expiry queues one automatic
+//! `down` per create. Only live stagings appear in the list.
 
 use crate::common;
 

@@ -1,8 +1,6 @@
-//! Receipts (PRD §7.2): `receipts/<request-id>`.
-//!
-//! There is one per create or destroy, written before the command is resolved
-//! and admitted, holding the answer that a retry with the same request id gets
-//! again (PRD §6.1).
+//! All surfaces share the `receipts/<request-id>` namespace. A create or
+//! destroy writes a receipt before resolution and admission. Retries get
+//! the first handle or refusal even if the staging has since changed.
 
 use std::collections::BTreeMap;
 
@@ -39,7 +37,7 @@ pub struct Command {
 }
 
 impl Command {
-    /// The same command (PRD §6.1): the operation, the name, the overrides
+    /// The same command: the operation, the name, the overrides
     /// and the basis. `pull` is how a delivery described the basis, not what
     /// the command asks: a comment on a PR and a REST command naming that
     /// PR under one request id are one command.
@@ -56,8 +54,9 @@ pub enum State {
     Received,
     Admitted,
     Rejected,
-    /// Stale (PRD §7.4): issued before the journal's watermark
-    /// ([`crate::watermark`]), answered [`SUPERSEDED`]; nothing admitted.
+    /// A stale command was refused with [`SUPERSEDED`] at admission, or
+    /// a newer seq superseded an admitted one. The original answer
+    /// distinguishes the two cases.
     Superseded,
     /// Not written yet.
     Done,
@@ -97,8 +96,8 @@ pub struct Receipt {
     pub admitter: String,
 }
 
-/// PRD §6.1: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`, so it never leaves the
-/// key space of `receipts/`.
+/// A request id must match `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` so the
+/// receipt key stays a single path component under `receipts/`.
 #[must_use]
 pub fn valid_request_id(id: &str) -> bool {
     let b = id.as_bytes();
@@ -157,8 +156,8 @@ pub fn put(
     }
 }
 
-/// Marks the admitted receipt `id` superseded (PRD §7.4: its seq ended so
-/// by a newer one), its answer kept for retries.
+/// Marks an admitted receipt superseded when a newer seq replaces its seq.
+/// Retries still get the original handle.
 ///
 /// A receipt not settled yet is written again unchanged: its admitter's conditional write of the answer
 /// then fails, and it reads the supersession from the journal before it
@@ -186,7 +185,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn request_ids_follow_prd_6_1() {
+    fn request_ids_are_safe_path_components_of_at_most_128_bytes() {
         let longest = "a".repeat(128);
         for ok in ["a", "0", "A.b_c-d", "r-1", longest.as_str()] {
             assert!(valid_request_id(ok), "{ok}");

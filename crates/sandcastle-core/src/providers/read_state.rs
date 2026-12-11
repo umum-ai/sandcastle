@@ -1,5 +1,4 @@
-//! The `SharedStates` of PRD §12: the long-lived states a config's
-//! `read_state` lists, which a run reads the outputs of and never writes.
+//! Read-only access to the long-lived states listed in `read_state`.
 //!
 //! The `IaC` process never gets a listed state's address. Before the step
 //! `iac` of every run the adapter reads each listed state, and the core

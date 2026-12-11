@@ -1,9 +1,8 @@
-//! Ambiguous outcomes (PRD §6.6 `attention`, §10): a lock on a staging's `IaC`
-//! state that no dead execution of this staging left ends a create, update
-//! or destroy in `needs_attention`, naming the lock, with nothing applied;
-//! a dead execution's record is released by the next start, which goes on;
-//! an approver clears the staging by `unlock` (REST only) or by a new
-//! update or destroy; the reconciler and expiry leave it alone.
+//! A foreign state lock stops a create, update or destroy before it can
+//! change resources. The result reports the lock in `attention`. Neither a
+//! pass nor expiry resumes a staging in `needs_attention`. An approver can
+//! unlock it (tested here over REST) or issue a new update or destroy.
+//! The next start releases a dead execution's own lock automatically.
 
 use crate::common;
 

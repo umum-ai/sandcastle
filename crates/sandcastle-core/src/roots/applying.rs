@@ -1,5 +1,5 @@
-//! An apply run: the execution that applies one plan set's saved plans
-//! (PRD §14), never a new plan.
+//! Apply a plan set exactly as approved. Replanning here could change
+//! what the approver reviewed.
 //!
 //! It takes its lease in its own record ([`super::apply::Outcomes`]) only
 //! when the set's admission names its launch key and no execution took it

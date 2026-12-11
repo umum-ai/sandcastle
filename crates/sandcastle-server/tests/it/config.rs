@@ -1,8 +1,7 @@
-//! The config from the control repository (PRD §12): only the approved
-//! config (`config/current`) is in effect, read at each use by every call,
-//! execution and pass; each reconciler pass makes the head's file pending
-//! (or withdraws it); approvers approve it over REST, outside `allow` and
-//! before anything is approved; never over MCP.
+//! Calls, executions and passes read only the approved `config/current`.
+//! Each pass refreshes or withdraws the control repository's pending config.
+//! Approvers can approve it over REST even outside `allow` or before the first
+//! config takes effect. MCP exposes no approval tool.
 
 use crate::common;
 use std::fmt::Write as _;

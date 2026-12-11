@@ -1,8 +1,6 @@
-//! REST under `/v1` on the real router and core (PRD §6.2): each call
-//! answers what its MCP tool answers for the same staging, links absolute;
-//! stagings move between the surfaces; `Idempotency-Key` is MCP's request id;
-//! every refusal is a JSON code under its documented status; the bearer
-//! check comes first.
+//! REST and MCP agree on staging results, absolute links and request ids.
+//! A staging can move between them. The router authenticates first and
+//! returns each refusal as JSON with its documented HTTP status.
 
 use crate::common;
 
@@ -171,6 +169,7 @@ async fn each_rest_call_answers_what_its_mcp_tool_answers() {
     let waited = wait(&h, "demo", 1, 900).await;
     assert_eq!(block(waited.clone()).status, Status::Ready);
     assert_eq!(Ok(waited.clone()), h.wait("demo", 1, 900).await);
+    h.assert_services_live("demo", &waited).await;
     opens(&h, &waited).await;
     let read = get(&h, "demo").await;
     assert_eq!(read, waited);
@@ -194,6 +193,8 @@ async fn each_rest_call_answers_what_its_mcp_tool_answers() {
     assert_eq!(block(gone.clone()).status, Status::Destroyed);
     assert_eq!(Ok(gone), h.wait("demo", 2, 900).await);
     assert_eq!(list(&h).await, json!({"stagings": []}));
+    h.assert_staging_removed("demo");
+    assert_eq!(logs(&h, "demo", 1).await, events);
     assert_eq!(Ok(logs(&h, "demo", 2).await), h.logs("demo", 2).await);
 }
 

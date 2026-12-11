@@ -2,7 +2,8 @@
 
 Connect a Streamable HTTP client to your instance's public URL followed by
 `/mcp`, for example `https://sandcastle.example.com/mcp`. Use the host
-from the public URL when connecting through a proxy.
+from the public URL when connecting through a proxy. The server uses MCP
+2026-07-28. The SDK also handles initialization for 2025-11-25 clients.
 
 Sign in with the [OAuth browser flow](rest.md#authorize-a-browser-client)
 or use a Sandcastle bearer token from the
@@ -15,9 +16,10 @@ renewing the token.
 
 ## Skills
 
-The server advertises `io.modelcontextprotocol/skills` in its capabilities.
-Its `instructions` summarize the two skills for clients that lack extension
-support. Choose the skill that matches the task.
+Look for `io.modelcontextprotocol/skills` in the capabilities returned by
+`server/discover` (SEP-2640).
+The server instructions summarize the two skills for clients that lack
+extension support. Choose the skill that matches the task.
 
 | Resource URI | Use it to |
 |---|---|

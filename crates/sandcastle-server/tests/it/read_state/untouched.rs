@@ -1,4 +1,4 @@
-//! Criterion 8: throughout create, update, the replay of a dead apply,
+//! Throughout create, update, the replay of a dead apply,
 //! destroy and expiry, nothing reaches a listed state or its lock: the
 //! runner's inputs and the backend it composes name only the staging's own
 //! state, and afterwards every listed state and lock is byte for byte as it

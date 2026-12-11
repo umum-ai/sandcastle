@@ -1,4 +1,4 @@
-//! The watermark of a staging's journal (PRD §7.2, §7.4): when the newest
+//! The watermark of a staging's journal: when the newest
 //! command admitted for it was issued, so that an older one, redelivered
 //! late, never replaces it.
 //!

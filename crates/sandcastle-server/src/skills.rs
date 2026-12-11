@@ -1,7 +1,7 @@
-//! The skills extension of the MCP server (`io.modelcontextprotocol/skills`,
-//! PRD §6.3): the skills of the repository's `skills/` served through `rmcp`'s
-//! [`SkillCatalog`], and the server's instructions, which condense the same
-//! guidance for clients that do not read skills yet.
+//! The MCP skills extension (`io.modelcontextprotocol/skills`, SEP-2640).
+//! Use `rmcp`'s [`SkillCatalog`] for both skill discovery and resource reads
+//! so each client sees the same files. The server instructions summarize the
+//! guidance for clients without the extension.
 
 use std::{env, path::PathBuf, sync::Arc};
 

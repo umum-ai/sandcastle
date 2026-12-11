@@ -313,6 +313,52 @@ async fn no_request_of_serve_converge_or_reconcile_reaches_the_fake_without_a_to
     }
 }
 
+/// A staging without a basis needs only repository reads. Observe the
+/// outbound requests before the fake routes them, so even an attempted
+/// workflow or repository dispatch to an unsupported endpoint is visible.
+#[tokio::test]
+async fn a_staging_builds_and_tears_down_without_dispatching_github_actions() {
+    use common::{Extra, OnFake, call};
+    use sandcastle_core::staging::Status;
+
+    let h = Harness::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let recorded = requests.clone();
+    let extra = Extra {
+        gateway: Some(Box::new(move |fake| {
+            axum::Router::new().fallback(move |request: Request| {
+                let path = request.uri().path();
+                if path.starts_with("/repos/") {
+                    recorded
+                        .lock()
+                        .unwrap()
+                        .push((request.method().clone(), path.to_owned()));
+                }
+                fake.clone().oneshot(request)
+            })
+        })),
+        ..Extra::default()
+    };
+    let app = OnFake::serve_with(&h, h.settings.clone(), listener, extra).await;
+    for (tool, expected) in [
+        ("create_staging", Status::Ready),
+        ("destroy_staging", Status::Destroyed),
+    ] {
+        let answer = call(app.router.clone(), tool, json!({"name": "demo"}))
+            .await
+            .unwrap();
+        let seq = answer["seq"].as_u64().unwrap();
+        assert_eq!(app.run(&h, "demo", seq).await.status, expected);
+    }
+    assert_eq!(h.builder.builds.lock().unwrap().len(), 2);
+    let requests = requests.lock().unwrap();
+    assert!(requests.iter().any(|(_, path)| path.contains("/tarball/")));
+    for (method, path) in requests.iter() {
+        assert_eq!(method, axum::http::Method::GET, "{method} {path}");
+    }
+}
+
 /// A repository the App is not installed on: the create that needs it
 /// fails, its error naming the installation lookup.
 #[tokio::test]

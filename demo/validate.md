@@ -66,7 +66,7 @@ done
 # and for missing-repo.yaml: repos does not list demo/site (the service site's): …
 ```
 
-Copies of `main`'s checkout breaking the stack contract (PRD §9.1) or calling
+Copies of `main`'s checkout breaking the [stack contract](../docs/cli.md#validate) or calling
 `../svc/<name>` of a service that is not configured and of one without a
 module:
 
@@ -77,9 +77,9 @@ copy demo/infra/main no-refs; sed -i 's/^variable "refs" {/variable "other" {/' 
 copy demo/infra/main svc-calls
 printf 'module "a" {\n  source = "../svc/nope"\n}\nmodule "b" {\n  source = "../svc/hello"\n}\n' > "$co/svc-calls/stack/svc.tf"
 for d in no-output no-refs svc-calls; do v "$co/$d" "$co/demo/web/main"; done
-#   - stack: the stack's directory declares no output "sandcastle", which the stack contract needs (PRD §9.1)
+#   - stack: the stack's directory declares no output "sandcastle", which the stack contract needs
 #   exit 1
-#   - stack: the stack's directory declares no variable "refs", which the stack contract needs (PRD §9.1)
+#   - stack: the stack's directory declares no variable "refs", which the stack contract needs
 #   exit 1   (name, images and assets the same way)
 #   - stack/svc.tf: module "a" has the source "../svc/nope", and no service nope exists
 #   - stack/svc.tf: module "b" has the source "../svc/hello", and the service hello has no module
@@ -111,7 +111,7 @@ v "$co/mixed" "$co/mixed-web" "$co/no-hello.yaml"
 #   - stack/two.tf: module "far" has the source "github.com/demo/unlisted//x?ref=e8efb9872c480e38a336180aa1ca138f06f706f9": the repository demo/unlisted is not in repos, so no module is fetched from it
 #   - modules/notice/extra.tf (reached by module "notice" in stack/main.tf, source "../modules/notice"): module "esc" has the source "../../../away", which leaves the repository
 #   - the service web (demo/web): deploy/x.tf: module "x" has the source "../../outside", which leaves the repository
-#   - stack: the stack's directory declares no variable "refs", which the stack contract needs (PRD §9.1)
+#   - stack: the stack's directory declares no variable "refs", which the stack contract needs
 #   7 problems in <co>/no-hello.yaml and its checkouts
 #   exit 1
 ```
@@ -172,8 +172,10 @@ answers 404 for each of its blobs in that repository
 Its events and logs stay readable (`get_staging_logs`, the links to full
 output). A destroy that fails (remnants named) and a failed staging that is
 not destroyed remove nothing: a retried destroy still needs the bundle.
-Until milestone 12b the registry keeps the removed blobs' bytes in its
-storage; nothing can fetch them.
+
+A 404 proves that this repository no longer links the blob. To check the
+stored bytes, use `SANDCASTLE_REGISTRY_BLOB`. [Collection](../docs/reclaim.md#collection-on-the-local-adapter)
+frees a blob only once no repository links it.
 
 ## The sweeper
 

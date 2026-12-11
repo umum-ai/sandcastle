@@ -1,7 +1,6 @@
-//! The config's `env_secrets` on the local adapter (PRD §12): each variable
-//! mapped to a secret of the instance's env file, read again for every
-//! `IaC` run, checked offline and for its reach on every pass and at
-//! approval.
+//! Check local `env_secrets` mappings offline and verify access on every pass
+//! and at approval. Each `IaC` run reads the values from the instance's env
+//! file again.
 
 use super::*;
 
@@ -29,7 +28,7 @@ fn pair(secret: &str, value: &str) -> (String, String) {
     (secret.into(), value.into())
 }
 
-/// Criterion 1: create, update, the replay of a dead apply, destroy and the
+/// Create, update, the replay of a dead apply, destroy and the
 /// TTL's expiry each read the env file again: a value changed after the
 /// create is the one each later run sees.
 #[tokio::test]
@@ -72,7 +71,7 @@ async fn env_secret_reaches_every_run_local() {
     assert_eq!(last(&h.iac.destroys), pair("demo-key", "five"));
 }
 
-/// Criterion 3: a replay and a destroy run with their bundle's mapping:
+/// A replay and a destroy run with their bundle's mapping:
 /// after a config mapping the variable to another secret is approved and
 /// the original secret's value changes, the dead apply's replay and the
 /// destroy give the stack the original secret's new value.
@@ -111,7 +110,7 @@ pub(super) async fn problems(h: &Harness) -> Vec<String> {
     problems.map(|p| p.as_str().unwrap().to_owned()).collect()
 }
 
-/// Criterion 6: a pending config naming a secret absent from the env file
+/// A pending config naming a secret absent from the env file
 /// has a problem naming it, never a value, and is refused; the reach is
 /// judged again on every pass (the problem goes and comes back while the
 /// config's bytes stay) and at approval (a secret restored since the last
@@ -148,7 +147,7 @@ async fn unreachable_secret_is_a_config_problem() {
     assert_eq!(current(&h).id, id);
 }
 
-/// Criterion 6, at the promotion: an approval held after it judged the
+/// An approval held after it judged the
 /// config's reach, while the secret leaves the env file and a pass records
 /// it for the same id, judges it again on the newer record once released:
 /// refused `config_problems`, the current config unchanged.
@@ -175,7 +174,7 @@ async fn a_secret_gone_while_an_approval_waits_refuses_it() {
     assert_eq!(current(&h), before);
 }
 
-/// Criterion 7: a mapping whose variable may not reach the `IaC` run
+/// A mapping whose variable may not reach the `IaC` run
 /// (`PATH`, or a `TF_VAR_` key that names no variable of a stack), or whose
 /// secret is no secret's name, is a problem of the pending config and
 /// refused; one of a `TF_VAR_*` (a hyphenated one too) and of
@@ -228,7 +227,7 @@ async fn env_secrets_mapping_is_checked() {
     approve(&h.router, &config_id(good.as_bytes())).await.ok();
 }
 
-/// Criterion 8: a run whose env secret was removed from the env file after
+/// A run whose env secret was removed from the env file after
 /// the approval fails at its step, the apply's then the destroy's, naming
 /// the secret and its variable, and no `IaC` command of it runs.
 #[tokio::test]

@@ -1,8 +1,6 @@
-//! Bundles (PRD §9.4, milestone 8a): each apply first writes its bundle to
-//! the Store as `bundles/<incarnation>/<digest>`, and the journal references its bundles
-//! by digest. Destroy, expiry and the replay of a dead apply run from the
-//! stored bundle, with its files, inputs, `IaC` environment and executable,
-//! and call GitHub not at all.
+//! Before applying, store the bundle under `bundles/<incarnation>/<digest>`
+//! and reference it by digest in the journal. Destroy, expiry and recovery
+//! use its exact files, inputs, `IaC` environment and executable offline.
 
 use crate::common;
 

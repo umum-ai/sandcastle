@@ -225,11 +225,9 @@ async fn a_local_build_that_died_with_its_execution_is_built_again_once() {
     answers(&h, "aa", "feature").await;
 }
 
-/// Criterion 17 of milestone 7, in process: X is created with a fresh slow
-/// ref, killed during its build and recovered; updated to `slow-probe`,
-/// killed during its probe and recovered; updated to `main`. Y lives on
-/// beside it, updated to the next of `slow-build`, `slow-probe`, `main`
-/// before each step of X. After every `ready` both answer their own ref.
+/// X recovers first from a kill during build, then from one during probe.
+/// Y updates to each of `slow-build`, `slow-probe` and `main` before the
+/// corresponding step of X. After every `ready` both answer their own ref.
 #[tokio::test]
 async fn every_staging_answers_its_own_ref_through_kills_and_recoveries() {
     async fn y(h: &Harness, reference: &str) {

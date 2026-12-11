@@ -1,5 +1,4 @@
-//! The stack contract (PRD §9.1): what the stack's entry directory must
-//! declare.
+//! Offline checks for the stack's required declarations.
 
 use std::{collections::BTreeSet, path::Path};
 
@@ -11,20 +10,17 @@ use super::{
     is_override,
 };
 
-/// The variables the stack contract (PRD §9.1) needs its entry directory
-/// to declare, and its output.
+/// Every stack must declare these inputs, even with no assets or images.
 pub const CONTRACT_VARIABLES: [&str; 4] = ["name", "images", "assets", "refs"];
+/// The output that supplies URLs, migration jobs and probes.
 pub const CONTRACT_OUTPUT: &str = "sandcastle";
 
-/// The stack contract of the stack's directory `entry` of the checkout at
-/// `root`.
+/// Reports each required input or output missing from the stack's entry
+/// directory in this checkout.
 ///
-/// It is what of [`CONTRACT_VARIABLES`] and [`CONTRACT_OUTPUT`] no file of
-/// the directory declares, each naming the directory. The files are those
-/// the closure reads there under `reader` (no test file), an override file
-/// declaring nothing, as in `OpenTofu` and Terraform. Nothing is read when
-/// the directory is not one of the repository, and a file that does not
-/// parse declares nothing: the closure refuses both.
+/// Use the selected binary's file rules. Test files cannot supply the
+/// stack's declarations and overrides can only modify existing blocks.
+/// The closure check reports paths outside the checkout and parse errors.
 #[must_use]
 pub fn contract(root: &Path, entry: &str, reader: Reader) -> Vec<String> {
     let Ok(entry) = entry_dir(root, entry) else {
@@ -46,7 +42,7 @@ pub fn contract(root: &Path, entry: &str, reader: Reader) -> Vec<String> {
         .chain([("output", CONTRACT_OUTPUT)])
         .filter(|(kind, name)| !declared.contains(&(kind.to_string(), name.to_string())))
         .map(|(kind, name)| {
-            format!("{dir}: the stack's directory declares no {kind} \"{name}\", which the stack contract needs (PRD §9.1)")
+            format!("{dir}: the stack's directory declares no {kind} \"{name}\", which the stack contract needs")
         })
         .collect()
 }

@@ -16,9 +16,8 @@ pub struct Settings {
     #[serde(deserialize_with = "url")]
     pub public_url: String,
     pub github: GitHub,
-    /// The OAuth clients pre-registered for the authorization code flow
-    /// (PRD §11.2), looked up by any client id that is not an `http://` or
-    /// `https://` URL (those are the URLs of metadata documents).
+    /// Pre-registered OAuth clients for the authorization code flow.
+    /// HTTP and HTTPS client ids identify metadata documents instead.
     #[serde(default)]
     pub clients: Vec<Client>,
     /// Whether a client id may be a plain `http://` URL of its metadata
@@ -90,9 +89,8 @@ impl Settings {
             .context("the instance settings have no cloud.gcp")
     }
 }
-/// `cloud.gcp`, the `gcp` adapter's settings (PRD §12): the project, the
-/// region and the names of what `bootstrap/gcp` created, written from its
-/// outputs.
+/// The project, region and resources in `cloud.gcp`, populated from
+/// the outputs of `bootstrap/gcp`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GcpCloud {
@@ -122,12 +120,16 @@ pub struct GcpCloud {
     /// The Cloud Run job whose executions run `sandcastle reconcile`: on
     /// the tick, and when a pass is due at once.
     pub reconcile_job: String,
-    /// The identities of PRD §11.3, by email: `serve`'s, the converge
-    /// job's, Cloud Build's, the stagings' services' and the roots job's.
+    /// The service account email for requests and reconciliation. Of the
+    /// instance's identities, only this one can write approvals.
     pub service_account: String,
+    /// The account that runs staging deployments.
     pub deployer_account: String,
+    /// The account that runs Cloud Build.
     pub builder_account: String,
+    /// The account for staging services and migrations.
     pub runtime_account: String,
+    /// The account for planning and applying long-lived roots.
     pub roots_account: String,
     /// The adopter's Secret Manager secrets of the project that
     /// `bootstrap/gcp` granted the deployer (and `serve` their metadata):

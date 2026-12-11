@@ -1,9 +1,7 @@
-//! Builds by key (PRD §6.6 `builds`, §7.2 `builds/<key>`, §9.3, §10 "…during
-//! a build"): an image is built once per key within its staging's
-//! incarnation, claimed in the build index, waited for by every other
-//! execution of it that needs it, recovered by tag when its execution dies,
-//! and run by its digest; another staging, or the name created again,
-//! builds its own.
+//! Each staging incarnation builds an image once per key and runs it by
+//! digest. Other executions of that incarnation wait for the claim in
+//! `builds/<incarnation>/<key>` or recover the attempt by tag if its owner
+//! dies. Another staging or a new incarnation builds its own image.
 
 use crate::common;
 

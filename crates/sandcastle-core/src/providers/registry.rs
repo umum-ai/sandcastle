@@ -1,5 +1,4 @@
-//! The instance's OCI registry (PRD §8 `Registry`) and what its pushes and
-//! collections report.
+//! The instance's OCI registry and the results of pushes and collection.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,8 +9,7 @@ use async_trait::async_trait;
 
 use super::Result;
 
-/// The instance's OCI registry (PRD §8 `Registry`), which holds the asset
-/// bundles.
+/// Stores asset bundles in the instance's OCI registry.
 ///
 /// Each is an artifact addressed by its manifest's digest, in the repository
 /// of its staging incarnation (`inc`, `staging::incarnation`), under the

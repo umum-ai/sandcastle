@@ -1,8 +1,7 @@
-//! Execution recovery (PRD §7.2 `lease`, §7.3 steps 1 and 8, §7.4, §7.5, §10,
-//! §13 "Fault injection"): an execution stopped at a fault-injection point is
-//! found dead by the next reconciler pass (or admission) and started again,
-//! three starts per seq; a dead execution's state lock is released; stuck
-//! leases and lost slots are cleared.
+//! Stop an execution at a named fault point. The next pass or admission
+//! detects its death, clears stale leases and slots and starts it again,
+//! up to three starts per seq. Release a dead execution's state lock only
+//! when its generation still matches.
 
 use crate::common;
 

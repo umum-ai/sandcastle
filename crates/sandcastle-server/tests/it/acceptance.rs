@@ -1,6 +1,6 @@
-//! Create over MCP: create resolves and pins the refs of both services, one
-//! execution builds, applies and probes from the pinned SHAs, and get/wait
-//! return the result block (PRD §6.1, §6.6, §7.3, §9).
+//! An MCP create pins both services at admission. The execution builds, applies
+//! and probes those commits even if the branches move. Both `get_staging` and
+//! `wait_staging` return the result block.
 
 use crate::common;
 

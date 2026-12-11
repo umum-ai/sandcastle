@@ -37,6 +37,7 @@ async fn the_commands_print_what_rest_answers_as_yaml() {
         wait,
         s.get("/stagings/demo/wait?seq=1&timeout_seconds=0").await
     );
+    s.h.assert_services_live("demo", &wait).await;
     let logs = s.cli(&["logs", "demo"]).await.yaml();
     assert_eq!(logs, s.get("/stagings/demo/logs?seq=1").await);
     assert!(
@@ -68,6 +69,7 @@ async fn the_commands_print_what_rest_answers_as_yaml() {
     // without --seq the latest (2), with it the seq named (1)
     let destroyed = s.cli(&["wait", "demo"]).await.yaml();
     assert_eq!(destroyed["status"], "destroyed");
+    s.h.assert_staging_removed("demo");
     assert_eq!(
         destroyed,
         s.get("/stagings/demo/wait?seq=2&timeout_seconds=0").await

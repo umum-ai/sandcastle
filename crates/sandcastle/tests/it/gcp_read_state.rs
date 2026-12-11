@@ -1,7 +1,7 @@
-//! The problems of a config's `read_state` on `gcp` settings (PRD §12,
-//! criteria 1–4): a source the settings do not list, one in the stagings'
-//! state bucket, one in a bucket the instance writes and one whose state
-//! does not exist, each named, judged on every pass and at the approval.
+//! On Google Cloud, check every `read_state` entry on each pass and again
+//! at approval. Report unlisted sources, the staging state bucket, buckets
+//! the instance writes to and missing states. Checking reach reads metadata
+//! only.
 
 use sandcastle_core::{config::config_id, faults::Faults};
 use serde_json::Value;

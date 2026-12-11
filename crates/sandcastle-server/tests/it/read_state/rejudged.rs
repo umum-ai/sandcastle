@@ -1,4 +1,4 @@
-//! Criterion 7: on the local adapter each read judges the resolved source,
+//! On the local adapter each read judges the resolved source,
 //! its directory and an existing lock again: one made writable, or aliasing
 //! the stagings' state, after the approval is refused with a named error
 //! before any change.

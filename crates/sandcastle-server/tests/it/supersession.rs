@@ -1,9 +1,6 @@
-//! Update and supersession over MCP (PRD §6.1, §7.3): a create on a live name
-//! or a destroy of a converging staging is admitted at the next seq; the
-//! latest admitted command wins; a staging has one execution at a time, which
-//! reads the journal between steps and ends an older seq as superseded.
-//! Executions are driven step by step through the seq the Executor double
-//! was given.
+//! An update or destroy on a live staging gets the next seq. One execution
+//! at a time reads the journal between steps. The latest admitted command
+//! wins and a wait on the older seq reports its successor.
 
 use crate::common;
 

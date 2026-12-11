@@ -1,12 +1,8 @@
-//! The two examples' shared state (PRD §12 `read_state`): each example
-//! stack (the local `demo/infra`, Google Cloud's `demo/infra-gcp`) takes
-//! the variable `read_state`, reads the output `greeting` of its first file
-//! with `terraform_remote_state` (backend `local`) and shows it on one of
-//! its pages (the site's `shared.html`). The stacks are read as blocks (no
-//! tofu); each example runs on its doubles over the stand's shared fixture,
-//! and its page is rendered from the stack's template with the greeting of
-//! the outputs-only file its `IaC` run was given: another greeting in the
-//! fixture, another page.
+//! Both example stacks read `greeting` from the first `read_state` file
+//! through `terraform_remote_state` with a local backend. Read the HCL, run
+//! the adapters on doubles and render `shared.html` using the actual
+//! outputs-only file passed to the `IaC` runner. Changing the greeting must
+//! change the page.
 
 use std::path::Path;
 

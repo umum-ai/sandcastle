@@ -1,4 +1,4 @@
-//! The rotating refresh tokens of the browser flow (PRD §11.2), kept in the
+//! The rotating refresh tokens of the browser flow, kept in the
 //! Store so that they outlive a restart of `serve`.
 //!
 //! A token is stored only as the key of its record, `refresh/<SHA-256 of the

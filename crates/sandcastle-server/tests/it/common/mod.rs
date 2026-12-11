@@ -82,7 +82,7 @@ use sandcastle_core::{
     config::{Config, Settings},
     faults::Faults,
     ops::{Ops, Providers},
-    providers::Builder,
+    providers::{Builder, Prober},
 };
 use serde_json::{Value, json};
 
@@ -135,6 +135,39 @@ pub struct Harness {
 }
 
 impl Harness {
+    /// Check the same deployed services through REST, CLI and comment results.
+    pub async fn assert_services_live(&self, name: &str, result: &Value) {
+        assert_eq!(result["name"], name);
+        assert!(
+            self.data
+                .path()
+                .join(format!("state/{name}.tfstate"))
+                .exists()
+        );
+        assert!(!self.docker.labelled(name, &self.instance).is_empty());
+        for service in ["hello", "web"] {
+            let url = result["urls"][service].as_str().unwrap();
+            let sha = result["composition"][service]["sha"].as_str().unwrap();
+            let page = self.targets.get(url).await.unwrap();
+            assert_eq!(page.status, 200);
+            assert!(
+                page.body.contains(sha),
+                "{service} at {url} did not serve {sha}"
+            );
+        }
+    }
+
+    pub fn assert_staging_removed(&self, name: &str) {
+        assert!(
+            !self
+                .data
+                .path()
+                .join(format!("state/{name}.tfstate"))
+                .exists()
+        );
+        assert!(self.docker.labelled(name, &self.instance).is_empty());
+    }
+
     /// Instance `test` on a Docker double of its own.
     pub fn new() -> Self {
         Self::with("test", Arc::default())

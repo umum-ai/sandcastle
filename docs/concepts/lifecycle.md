@@ -19,10 +19,11 @@ if you lose the response.
 | Destroy `checkout` at sequence 3 | Sandcastle removes the deployment using the saved inputs. After a successful teardown, the name is free. |
 | Create `checkout` again at sequence 4 | The new environment starts with fresh resources and build artifacts. The sequence numbers keep increasing. |
 
-When two requests overlap, the newest accepted change wins. One execution
-at a time can work on the staging. A superseded request might already have
-changed resources. Its replacement has to deal with those changes, even
-when the replacement asks for destruction.
+Different stagings run in parallel. For one name, the newest accepted
+change wins. Only one execution can work on that staging at a time. It
+finishes an apply or migration in progress before switching requests.
+A superseded request might already have changed resources. Its replacement
+has to deal with those changes, even when it asks for destruction.
 
 ## What the deployment uses
 
@@ -36,6 +37,11 @@ The builder produces a container image or a bundle of files for each
 service. An update can reuse a previous build of the **same live staging**
 when the build inputs match. Other stagings get their own artifacts and
 state. BuildKit can share its layer cache across builds.
+
+Builds run on your Docker host or in Cloud Build. Sandcastle requires no
+GitHub Actions workflow or minutes in your repositories. Your own workflows
+can still respond to repository events. Use staging artifacts for testing
+only. Sandcastle has no production promotion step.
 
 Before applying the stack, Sandcastle saves the code and inputs for that
 apply. The saved bundle lets it retry an interrupted apply or destroy the

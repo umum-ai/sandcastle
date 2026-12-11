@@ -60,7 +60,7 @@ impl Run<'_> {
         }
     }
 
-    /// The bundle of a new apply (PRD §9.4): the files of the closures as
+    /// The bundle of a new apply: the files of the closures as
     /// the trust check read them, laid out by [`bundles::layout`], the
     /// inputs, the config's `IaC` environment and the binary resolved for it.
     fn bundle(&self, built: Built, closures: Closures, resolved: &Resolved) -> Bundle {
@@ -100,11 +100,9 @@ impl Run<'_> {
         }
     }
 
-    /// Each asset bundle of `assets` (service, digest) pulled by digest
-    /// into a directory of this run (`assets/<svc>`) and unpacked, which
-    /// refuses one holding a link out of it (PRD §11.1): the directories,
-    /// by service. Run before the binary is resolved, so that a refused one
-    /// stops the run before any `IaC` command.
+    /// Pull assets by digest and return each service's directory under
+    /// `assets/<svc>`. Service builds are untrusted. Reject links escaping
+    /// that directory before any `IaC` command can use those assets.
     pub(super) async fn pull_assets(
         &self,
         assets: &BTreeMap<String, String>,
@@ -198,7 +196,7 @@ impl Run<'_> {
     /// fails: the bundle of what was `built` (written to the Store first), or
     /// with none the pending bundle a dead execution of this seq left, which
     /// needs nothing from GitHub. Before it applies, the containers labelled
-    /// with the staging are checked against its state (PRD §10): a replay
+    /// with the staging are checked against its state: a replay
     /// first removes those its dead start created ([`Run::recover`]); with
     /// any other outside it, nothing is applied and they are returned, each
     /// with the command that imports it as this apply would run.
@@ -302,7 +300,7 @@ impl Run<'_> {
     }
 
     /// Removes, before a replay of the current seq's pending bundle, what
-    /// its dead start created outside the state (PRD §10): each container
+    /// its dead start created outside the state: each container
     /// of `outside` that the instance created (`by_instance`) since the
     /// seq's first start was claimed (both to the nanosecond: the local
     /// adapter reads the time from `docker container inspect`, not from
@@ -341,7 +339,7 @@ impl Run<'_> {
     }
 
     /// Takes the record of the staging's state lock for this execution,
-    /// before an apply or a destroy (PRD §10): the journal names this
+    /// before an apply or a destroy: the journal names this
     /// execution as its locker first, and the record is written only while
     /// there is none. A record found is released at the generation read
     /// when its holder is the dead execution the journal names as the

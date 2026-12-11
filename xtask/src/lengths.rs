@@ -1,18 +1,14 @@
 //! The gate's check of the length of a file (decision 14): no file the repository tracks holds more
-//! than [`LIMIT`] lines, whatever its kind and wherever it lies, but the decision's two exceptions
-//! ([`EXCEPTIONS`]). A file the repository does not track (`target/`, say) is not checked.
+//! than [`LIMIT`] lines, whatever its kind and wherever it lies, except for the generated workspace lockfile.
+//! A file the repository does not track (`target/`, say) is not checked.
 
 use std::{fs, io::ErrorKind, path::Path};
 
 /// The most lines a tracked file may hold.
 pub const LIMIT: usize = 500;
 
-/// The tracked files the limit does not bind (decision 14): `Cargo.lock`, which is generated, and
-/// the PRD, a document a reader needs whole.
-const EXCEPTIONS: [&str; 2] = ["Cargo.lock", "docs/PRD.md"];
-
 /// One line for every file of `tracked` (the output of `git ls-files -z` in `root`: paths relative
-/// to `root`, each ended by a NUL) over [`LIMIT`] lines but [`EXCEPTIONS`],
+/// to `root`, each ended by a NUL) over [`LIMIT`] lines except `Cargo.lock`,
 /// `<path> has <n> lines, over the limit of 500`, by path. A symbolic link is not followed, and a
 /// tracked file missing from the work tree has nothing to check.
 ///
@@ -22,7 +18,7 @@ const EXCEPTIONS: [&str; 2] = ["Cargo.lock", "docs/PRD.md"];
 pub fn over_limit(tracked: &str, root: &Path) -> Result<Vec<String>, String> {
     let mut paths: Vec<&str> = tracked
         .split('\0')
-        .filter(|p| !p.is_empty() && !EXCEPTIONS.contains(p))
+        .filter(|p| !p.is_empty() && *p != "Cargo.lock")
         .collect();
     paths.sort_unstable();
     let mut over = Vec::new();
@@ -91,14 +87,13 @@ mod tests {
     }
 
     #[test]
-    fn the_exceptions_an_untracked_file_and_a_symbolic_link_pass() {
+    fn only_the_workspace_lockfile_is_exempt_among_tracked_files() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         write(root, "Cargo.lock", 4000);
-        write(root, "docs/PRD.md", 912);
-        // the same names elsewhere are no exception
+        write(root, "docs/architecture.md", 912);
+        // A nested lockfile is still checked.
         write(root, "crates/a/Cargo.lock", 501);
-        write(root, "PRD.md", 501);
         // untracked: not listed
         write(root, "target/debug/build.log", 9000);
         // a link to a long file is not followed
@@ -106,16 +101,15 @@ mod tests {
         std::os::unix::fs::symlink(root.join("elsewhere/long.rs"), root.join("link.rs")).unwrap();
         let tracked = listed(&[
             "Cargo.lock",
-            "PRD.md",
             "crates/a/Cargo.lock",
-            "docs/PRD.md",
+            "docs/architecture.md",
             "link.rs",
         ]);
         assert_eq!(
             over_limit(&tracked, root),
             Ok(vec![
-                "PRD.md has 501 lines, over the limit of 500".to_owned(),
                 "crates/a/Cargo.lock has 501 lines, over the limit of 500".to_owned(),
+                "docs/architecture.md has 912 lines, over the limit of 500".to_owned(),
             ])
         );
     }

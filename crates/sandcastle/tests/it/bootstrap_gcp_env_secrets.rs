@@ -1,6 +1,5 @@
-//! `bootstrap/gcp` and the adopter's secrets (PRD §12), read from its `.tf`
-//! files without tofu: the deployer reads the values of the secrets
-//! `var.env_secrets` names and `serve` their metadata, each secret alone.
+//! Check the grants in `bootstrap/gcp` for each entry of `var.env_secrets`.
+//! The deployer can read its value. The service can read its metadata.
 
 use hcl::Block;
 

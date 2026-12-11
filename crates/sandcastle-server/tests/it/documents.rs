@@ -1,8 +1,7 @@
-//! The browser flow of PRD §11.2 for clients identified by the URL of their
-//! Client ID Metadata Document, on the real router and core: the document
-//! fetched through the `Documents` double within its deadline on the clock,
-//! checked, shown on the consent page, and the client's codes and tokens
-//! bound to its URL.
+//! A client identified by a Client ID Metadata Document URL. The router must
+//! fetch the document through the `Documents` double within the deadline,
+//! validate it, show the client on the consent page and bind its codes and
+//! tokens to that URL.
 
 use crate::common;
 

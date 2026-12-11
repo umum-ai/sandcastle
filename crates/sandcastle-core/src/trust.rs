@@ -1,4 +1,4 @@
-//! Trust of infrastructure code (PRD §11.1).
+//! Trust of infrastructure code.
 //!
 //! The stack's entry directory and each service's module are components (roles
 //! `stack`, `service`), each trusted when a record `trust/<digest>` of its

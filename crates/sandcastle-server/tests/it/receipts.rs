@@ -1,8 +1,6 @@
-//! Receipts and request ids over MCP (PRD §6.1 "Request ids", §7.2
-//! receipts, §7.4 admission, §10 a crash of serve): every create and destroy
-//! is recorded before it is admitted, a retry with its request id answers
-//! the first answer, and a receipt left `received` by a dead or dropped
-//! request is admitted exactly once by serve's background work.
+//! MCP records each create and destroy before admission. Retrying the same
+//! command with its request id replays the original answer. A pass admits a
+//! receipt left `received` by a dropped request or dead server exactly once.
 
 use crate::common;
 
@@ -445,9 +443,8 @@ async fn a_command_whose_journal_write_landed_is_recognized_without_a_resolve() 
     );
 }
 
-/// PRD §7.4: the admission of a newer create marks the older pending
-/// receipt superseded, before and after an execution claims it; a retry
-/// still answers its first handle.
+/// A newer create supersedes a pending receipt even if an execution has
+/// already claimed it. Retrying the old request still returns its first handle.
 #[tokio::test]
 async fn a_newer_create_marks_the_older_receipt_superseded_keeping_its_answer() {
     use sandcastle_core::receipts::{self, State};

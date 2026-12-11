@@ -1,4 +1,4 @@
-//! A pull request's long-lived roots (PRD §14): the roots its changed paths
+//! A pull request's long-lived roots: the roots its changed paths
 //! select, its record and approval id, and the reply that shows them.
 //!
 //! A `pull_request` delivery (`opened`, `synchronize`) is read against the

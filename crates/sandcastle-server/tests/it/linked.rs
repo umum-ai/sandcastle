@@ -1,11 +1,8 @@
-//! Open pull requests linked to the basis in the composition (PRD §6.1) on
-//! the real router and core, with the GitHub double's open PRs and their
-//! bodies: a service not overridden deploys the newest open PR of its
-//! repository whose body names the basis after a closing keyword (not a
-//! fork's), shown as `requested: "#N"` with its head SHA, before the branch
-//! named like a PR basis's head and the default branch; the stack never
-//! takes one. A read of the open PRs that fails or goes unanswered refuses
-//! `github`, nothing admitted.
+//! With no override, prefer the newest open non-fork PR linked by a closing
+//! keyword to the basis, ahead of a matching branch or the default branch.
+//! Report `requested: "#N"` and the pinned head SHA. The stack always uses
+//! its default branch. A failed or unanswered PR lookup refuses the command
+//! with `github` and admits nothing.
 
 use crate::common;
 

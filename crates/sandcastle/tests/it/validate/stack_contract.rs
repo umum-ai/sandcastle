@@ -2,9 +2,9 @@
 
 use super::*;
 
-/// The stack contract (PRD §9.1) in HCL and in JSON form, an override file
-/// declaring nothing, a `.tofu` file shadowing its `.tf`; the stack's
-/// calls of a service's module.
+/// Check required HCL and JSON declarations and calls to service modules.
+/// Override files cannot supply missing declarations. A `.tofu` file
+/// shadows the corresponding `.tf` file.
 #[tokio::test]
 async fn the_stack_contract_and_the_calls_of_service_modules() {
     let dir = tempfile::tempdir().unwrap();

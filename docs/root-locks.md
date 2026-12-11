@@ -97,8 +97,9 @@ A carried approval that made nothing yet (no merge commit) is carried again
 when the base moves before its merge commit (someone's commit on the base
 while the holder's hold was still being released), checked against the
 same head and roots.
-This departs from the binding of an approval to the base's commit ([PRD
-§14](PRD.md#14-long-lived-infrastructure-roots-replaces-digger)).
+This is the exception to [binding an approval to the base
+commit](roots.md#approval). It carries permission to plan. The plan set
+itself must still be computed for the new merge commit.
 
 ## Unlock
 

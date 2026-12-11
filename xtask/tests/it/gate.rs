@@ -304,7 +304,7 @@ fn a_member_without_the_workspace_lints_is_refused() {
 }
 
 #[test]
-fn every_tracked_file_over_500_lines_is_named_but_the_exceptions() {
+fn every_tracked_file_over_500_lines_is_named_except_the_workspace_lockfile() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     for (path, n) in [
@@ -312,7 +312,7 @@ fn every_tracked_file_over_500_lines_is_named_but_the_exceptions() {
         ("docs/long.md", 700),
         ("scripts/stack.sh", 500),
         ("Cargo.lock", 4000),
-        ("docs/PRD.md", 912),
+        ("docs/architecture.md", 912),
         ("untracked.log", 900),
     ] {
         lines(root, path, n);
@@ -323,16 +323,17 @@ fn every_tracked_file_over_500_lines_is_named_but_the_exceptions() {
             "a/src/lib.rs",
             "scripts/stack.sh",
             "Cargo.lock",
-            "docs/PRD.md",
+            "docs/architecture.md",
         ],
         ..World::default()
     }
     .ci(root);
     assert_eq!(code, Some(1), "{out}");
     let named = "ci: a/src/lib.rs has 501 lines, over the limit of 500\n\
+                 ci: docs/architecture.md has 912 lines, over the limit of 500\n\
                  ci: docs/long.md has 700 lines, over the limit of 500\n";
     assert!(
-        out.starts_with(named) && out.matches("over the limit").count() == 2,
+        out.starts_with(named) && out.matches("over the limit").count() == 3,
         "{out}"
     );
 }

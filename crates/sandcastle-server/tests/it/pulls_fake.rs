@@ -1,10 +1,7 @@
-//! `#<PR>` of a pull request whose head branch was deleted (PRD §6.1),
-//! against the fake GitHub served in this process on the test's clock, the
-//! product authenticating as the App: PR #11 of `demo/hello` is merged and
-//! its branch `pr-deleted` gone, while its last head commit stays readable
-//! by its SHA (GitHub's `refs/pull/11/head`). `hello=#11` resolves to that
-//! commit and the staging becomes ready built from it, over MCP, REST and a
-//! command by comment delivered by the fake's webhook.
+//! The fake GitHub retains `refs/pull/11/head` after merging PR #11 of
+//! `demo/hello` and deleting `pr-deleted`. As the GitHub App, Sandcastle
+//! resolves `hello=#11` to the retained commit and reaches ready through
+//! MCP, REST and a signed webhook from the fake.
 
 use crate::common;
 

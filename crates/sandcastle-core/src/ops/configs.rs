@@ -209,7 +209,7 @@ impl Ops {
         self.approve_manifest(actor, id).await.map(Approval::Trust)
     }
 
-    /// Approves the pending manifest `id` as `actor` (PRD §11.1): refused
+    /// Approves the pending manifest `id` as `actor`: refused
     /// with `not_approver` unless `actor` is an approver, and with
     /// `unknown_approval` unless `id` is the pending manifest of a staging
     /// waiting for approval, changing nothing. Else it records trust of the

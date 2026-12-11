@@ -98,6 +98,12 @@ entry appears in `images` or `assets`.
 | `services.<name>.build.output` | `image` | `assets` | Either a container `image` or the files from the target stage as an `assets` bundle. |
 | `services.<name>.build.secrets` | `[]` | `[npm]` | IDs from `build_secrets` to mount in the build, for example with `RUN --mount=type=secret,id=npm`. |
 
+The build key covers the context tree, Dockerfile, target, expanded
+arguments, output kind and builder version. It excludes the commit SHA
+and build secret IDs, sources and values. Rotating a secret or moving a
+base image tag alone can leave an earlier build in use. Pin base images
+by digest when you need a change to trigger a rebuild.
+
 ### Staging limits
 
 Durations take whole numbers with `ms`, `s`, `m` or `h` units, including

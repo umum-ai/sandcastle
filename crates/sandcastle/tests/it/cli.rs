@@ -1,11 +1,8 @@
-//! The CLI's commands (PRD §6.4) as code, in the test's process, against the
-//! real router served on a loopback listener of the test, over the real core
-//! with the doubles of sandcastle-server's harness (one copy, shared by
-//! path): each command answers what its REST route answers, as YAML; a
-//! refusal is `<code>: <message>` on standard error; `login` by token
-//! exchange and by the browser flow keeps tokens per instance URL; an
-//! expired access token is renewed with the rotated refresh token; no
-//! credential leaves for anything but the checked instance.
+//! Run CLI commands in process against the real router on loopback, using
+//! the server's core and test doubles. Compare YAML output with REST and
+//! check refusals on standard error. Exercise token exchange, browser login,
+//! per-instance storage and refresh rotation. Credentials may go only to
+//! the checked instance.
 
 use crate::common;
 

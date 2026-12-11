@@ -316,8 +316,7 @@ pub trait GitHub: Send + Sync {
     }
 }
 
-/// Mints GitHub access for an execution that may not act as the App (PRD
-/// §11.3).
+/// Mints scoped GitHub tokens so executions never need the App's signing key.
 #[async_trait]
 pub trait RepoTokens: Send + Sync {
     /// A token that reads the contents of `repos` (`owner/name`) and nothing

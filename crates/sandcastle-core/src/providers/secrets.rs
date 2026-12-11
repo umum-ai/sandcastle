@@ -1,5 +1,5 @@
-//! The `Secrets` trait of PRD §8 (read a named secret), the reach of the
-//! instance's secrets, and the env secrets an `IaC` run is given.
+//! How the instance checks which secrets it can reach and reads their
+//! values for an `IaC` run.
 
 use std::{collections::BTreeMap, fmt};
 

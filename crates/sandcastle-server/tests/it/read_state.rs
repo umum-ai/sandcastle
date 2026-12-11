@@ -1,7 +1,6 @@
-//! The config's `read_state` on the local adapter (PRD §12): shared state
-//! files the settings list (`cloud.local.read_state`), each judged on every
-//! pass and at approval, read before the step `iac` of every run into a
-//! run-local file of its outputs only, and never written.
+//! The local adapter checks each file in `cloud.local.read_state` on every
+//! pass and at approval. Before `iac` each run copies only the outputs to a
+//! private file, leaving the source unchanged.
 
 use std::{
     os::unix::fs::PermissionsExt,

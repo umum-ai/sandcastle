@@ -1,4 +1,4 @@
-//! The build index, `builds/<incarnation>/<key>` (PRD §7.2, §9.3).
+//! The build index, `builds/<incarnation>/<key>`.
 //!
 //! An image's or an asset bundle's key hashes its build inputs, never the
 //! commit SHA, and a hit comes only from the same staging incarnation. An
@@ -139,7 +139,7 @@ pub fn attempt_id() -> Result<String, StoreError> {
     Ok(crate::bundles::hex::encode(&bytes))
 }
 
-/// The key of a build (PRD §9.3).
+/// The key of a build.
 ///
 /// It is a SHA-256 over the context's tree (each file's path, contents and
 /// exec bit; a link's target), the Dockerfile, the target, the build
@@ -256,7 +256,7 @@ mod tests {
     }
 
     /// The same inputs give the same key whether build secrets are bound
-    /// or not, and whatever their ids and sources (PRD §9.3).
+    /// or not, and whatever their ids and sources.
     #[test]
     fn build_secrets_are_no_part_of_the_key() {
         let context = context_with(b"Dockerfile");

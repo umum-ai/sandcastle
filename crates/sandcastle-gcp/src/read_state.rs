@@ -1,5 +1,4 @@
-//! The `gcp` adapter's shared states (PRD §12 `read_state`): the `gcs`
-//! backend's states `cloud.gcp.read_state` lists, each
+//! Read shared `gcs` states listed in `cloud.gcp.read_state`. Each entry is
 //! `gs://<bucket>/<prefix>`, the object `<prefix>/default.tfstate`.
 //!
 //! `bootstrap/gcp` grants `serve` and the deployer read on exactly those

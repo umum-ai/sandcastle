@@ -1,7 +1,7 @@
 # A part of scripts/stack-lib.sh, which sources it: the stand's registry and
 # its gate.
 
-# The stand's OCI registry (PRD §8 `Registry`): one container of the image
+# The local adapter uses one OCI registry container of the image
 # below per EPIC_ID, labelled with the instance, its data on a volume of the
 # same name and label (no anonymous volume, no host directory), so that its
 # content lives as long as the stand, through restarts of serve and of the

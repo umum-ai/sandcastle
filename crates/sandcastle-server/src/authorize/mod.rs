@@ -1,10 +1,8 @@
-//! The browser flow of PRD §11.2 for public clients, pre-registered or
-//! identified by the URL of their Client ID Metadata Document: OAuth 2.1
-//! authorization code with PKCE (S256) at `/authorize`, Sandcastle's own
-//! consent page, the GitHub App's user authorization as the upstream leg
-//! (with PKCE and a state of its own) and its callback at
-//! `/oauth/callback`, the redemption of the code at `/oauth/token` and the
-//! rotation of its refresh tokens there.
+//! The OAuth 2.1 browser flow accepts pre-registered public clients and clients
+//! identified by a Client ID Metadata Document URL. Sandcastle obtains consent
+//! at `/authorize` and handles GitHub's callback at `/oauth/callback`. Each leg
+//! uses its own state and PKCE challenge (S256). The client redeems its code
+//! and rotates refresh tokens at `/oauth/token`.
 //!
 //! A pending authorization (10 minutes) and a code (5 minutes, on the
 //! injected clock) live in memory; refresh tokens live in the Store

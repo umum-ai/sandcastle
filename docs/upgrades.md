@@ -1,12 +1,15 @@
 # Upgrades
 
-A version of Sandcastle reads what the previous release left in the Store, and
-destroys the stagings it left live (PRD §16, scenario 6). What holds that is
-the recorded data of each version, in the repository.
+Each release must read the previous release's Store and destroy its live
+stagings when their TTL expires. Keep journal changes additive so a running
+execution can finish on its own image during an upgrade. A later execution
+must be able to resume from that journal and run the recorded bundle.
+The `recorded::a_staging_of_a_release_outlives_the_upgrade_` tests exercise
+expiry on both adapters using the versioned data in the repository.
 
 ## The kinds of records
 
-Every record of the Store (PRD §7.2) is of one kind of the list `KINDS`
+Each Store record belongs to a kind listed in `KINDS`
 (`crates/sandcastle-core/src/kinds.rs`): the form of its keys, whether only the
 Google Cloud adapter writes it, and how the code reads it: with the type the
 code itself uses, or as bytes (logs, saved plans, lock files). The Google Cloud

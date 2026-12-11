@@ -1,10 +1,7 @@
-//! The two examples' env secret (PRD §12): each example stack (the local
-//! `demo/infra`, Google Cloud's `demo/infra-gcp`) takes a sensitive variable
-//! `demo_secret`, fed by `TF_VAR_demo_secret`, and one of its pages (the
-//! site's `proof.html`) shows the first 12 hex of the secret's SHA-256, never
-//! the secret. The stacks are read as blocks (no tofu); each example runs on
-//! its doubles with the secret given to its `IaC` run; each config naming the
-//! secret passes `sandcastle validate`.
+//! Both example stacks receive `TF_VAR_demo_secret` as a sensitive variable.
+//! Their `proof.html` shows only the first 12 hex digits of its SHA-256.
+//! Read the HCL, run each example on doubles with the secret supplied to
+//! the `IaC` runner and check that `sandcastle validate` accepts each config.
 
 use std::{fmt::Write as _, path::Path};
 

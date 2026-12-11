@@ -1,4 +1,5 @@
-//! The reconciler's `down` of a staging whose basis closed (PRD §7.5).
+//! A closed issue or PR, including a merged PR, queues the same automatic
+//! teardown as expiry. Both triggers share a single `down` per create.
 
 use crate::{
     basis::Basis,

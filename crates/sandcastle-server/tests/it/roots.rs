@@ -1,10 +1,8 @@
-//! A pull request's long-lived roots (PRD §14, docs/roots.md) on the real
-//! router and core: signed `pull_request` deliveries to the webhook, the
-//! in-memory Store, the clock the test moves, the GitHub double (its PRs'
-//! files the difference of their head's tree from their base's) and the
-//! comments double. The roots of `demo/infra`: `app` (`roots/app`,
-//! following `network`), `dns` (`roots/dns`, no patterns) and `network`
-//! (`roots/network`, and the shared module `modules/shared/**` outside it).
+//! Signed `pull_request` deliveries exercise root selection on the real
+//! router and core. The GitHub double compares head and base trees.
+//! In `demo/infra`, `app` follows `network`, `network` also includes the
+//! shared module `modules/shared/**` and `dns` has no extra patterns.
+//! See `docs/roots.md` for the selection rules.
 
 use crate::common;
 

@@ -139,20 +139,18 @@ archives do not match the checksums it serves. The silent one
 are used up, after about 3 minutes, which the acceptance tests hold on the
 clock and no walk waits for.
 
-The walks that hold OpenTofu as it was before Terraform (milestone 27's
-criteria 14–19), each named by its heading and steps:
+Use these examples to check how Sandcastle selects and reuses OpenTofu.
 
-| criterion | the walk |
+| Behavior | Example |
 |---|---|
-| 14, the shipped `tofu` | [OpenTofu on the stand](#opentofu-on-the-stand), step 1 |
-| 15, a downloaded OpenTofu version | [OpenTofu on the stand](#opentofu-on-the-stand), steps 2–6 |
-| 16, the tampered, missing and silent sources | [OpenTofu on the stand](#opentofu-on-the-stand), steps 7–8 (the silent one: its acceptance test, step 9) |
-| 17, trust and approval | [Each case on MCP, REST and the CLI](stacks.md#each-case-on-mcp-rest-and-the-cli), [the service's module](stacks.md#the-services-module-on-the-cli), [remote modules](stacks.md#remote-modules-demomodules), [REST on the stand](rest-cli.md#rest-on-the-stand) |
-| 18, the config | [The config on the stand](#the-config-on-the-stand) |
-| 19, expiry | [The bundle in the Store](stacks.md#the-bundle-in-the-store-and-the-digest-a-destroy-runs-from): the destroy from the bundle (the expiry's is the same; its timer is held by the acceptance tests) |
+| The shipped `tofu` | [OpenTofu on the stand](#opentofu-on-the-stand), step 1 |
+| A downloaded OpenTofu version | [OpenTofu on the stand](#opentofu-on-the-stand), steps 2–6 |
+| The tampered, missing and silent sources | [OpenTofu on the stand](#opentofu-on-the-stand), steps 7–8 (the silent one: its acceptance test, step 9) |
+| Trust and approval | [Each case on MCP, REST and the CLI](stacks.md#each-case-on-mcp-rest-and-the-cli), [the service's module](stacks.md#the-services-module-on-the-cli), [remote modules](stacks.md#remote-modules-demomodules), [REST on the stand](rest-cli.md#rest-on-the-stand) |
+| The config | [The config on the stand](#the-config-on-the-stand) |
+| Expiry | [The bundle in the Store](stacks.md#the-bundle-in-the-store-and-the-digest-a-destroy-runs-from): the destroy from the bundle (the expiry's is the same; its timer is held by the acceptance tests) |
 
-Terraform's walk, criteria 1–13, is [Terraform on the
-stand](#terraform-on-the-stand).
+For Terraform, see [Terraform on the stand](#terraform-on-the-stand).
 
 ### OpenTofu on the stand
 

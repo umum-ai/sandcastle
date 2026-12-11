@@ -17,8 +17,8 @@ use sandcastle_core::{
 /// them. A build is tagged with its attempt alone and labelled with the
 /// instance (which `stack-down` removes images by), never with a staging.
 /// An `assets` build exports its target stage's files into a directory instead.
-/// A local build runs as a tool of its execution and dies with it (PRD §10):
-/// an attempt is found only finished (its image under its tag) or absent.
+/// A local build dies with its execution. A successor either finds the
+/// finished image under its attempt tag or has to build again.
 /// Each build secret is read from the instance's env file when the build
 /// runs and given to `buildx` in its environment alone (`--secret
 /// id=<id>,env=<var>`); every value read is replaced in the output kept.

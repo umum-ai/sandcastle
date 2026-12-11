@@ -1,8 +1,7 @@
-//! Migrations and failures over MCP (PRD §6.6, §7.3 step 6, §11.2): the
-//! stack's jobs run in order after the apply and before the probes; each
-//! failing step comes back with its excerpt and a capability link to the
-//! failing tool's full output, which the router serves without a token; the
-//! URLs of a successful apply stay.
+//! Migrations run in order after apply and before probes. For build, apply,
+//! migration and probe failures, MCP reports the step, a bounded excerpt and
+//! links to the full output. The router serves those links without a bearer
+//! token. URLs from a successful apply remain available.
 
 use crate::common;
 use std::fmt::Write as _;

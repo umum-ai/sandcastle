@@ -11,7 +11,7 @@ step which may outlast it: each `apply`, each `crane` call after the
 image's build, each measure of the spend) and `tofu` applies the module. A two-service staging
 goes from create to destroy there ([a staging](#a-staging-create-to-destroy)),
 its asset bundle and its migration included
-([gcp](../docs/gcp.md#what-is-built-what-is-not)).
+([how a staging runs](../docs/gcp.md#how-a-staging-runs)).
 
 ## Up and down
 
@@ -44,8 +44,8 @@ Billing export to BigQuery: the table `SANDCASTLE_GCP_BILLING_TABLE`
 cost export (`gcp_billing_export_v1_*`) in a dataset of the project, read
 with `bq` (all its rows: `--max_rows`, and an answer with fewer rows than
 it counts is a spend that cannot be measured): the project's cost with its
-credits, and of Cloud Run's and Cloud Build's since milestone 46's first
-stand (2026-12-07) the usage too, by its billing window (the clock hour the
+credits, plus Cloud Run and Cloud Build usage since 2026-12-07,
+by billing window (the clock hour the
 export reports it in) and its unit (`usage.unit`), the rest as a whole. The
 estimate covers all of Cloud Run and Cloud Build since that day: Cloud
 Run's vCPU-seconds and GiB-seconds from Cloud Monitoring

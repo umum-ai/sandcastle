@@ -64,7 +64,7 @@ impl Ops {
         Ok(live)
     }
 
-    /// The background work `serve` runs (PRD §7.5): a reconciler pass at
+    /// The background work `serve` runs: a reconciler pass at
     /// its start and then every `limits.expiry_interval` of the current
     /// config on the clock (its default while nothing is approved; a
     /// config's approval ends a wait, and the next one is the approved
@@ -112,7 +112,7 @@ impl Ops {
         }
     }
 
-    /// One pass of the reconciler (PRD §7.5), `serve`'s and `sandcastle
+    /// One pass of the reconciler, `serve`'s and `sandcastle
     /// reconcile`'s: the control repository's config is read; the failed
     /// deliveries of the App's delivery log are redelivered (with
     /// [`Ops::with_hooks`]); the receipts left `received` are settled; every staging

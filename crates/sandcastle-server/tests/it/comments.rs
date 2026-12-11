@@ -1,11 +1,7 @@
-//! Commands by comment (PRD §6.5, §7.5, §11.2) on the real router and core:
-//! signed `issue_comment` deliveries to the webhook endpoint, the in-memory
-//! Store, the clock the test moves and the GitHub double of the bot's
-//! comments and permissions. `sandcastle status [name]` and `sandcastle
-//! list` get one reply each in their issue with what `get` and `list`
-//! answer over REST; any other command one reply saying what is wrong, and
-//! nothing admitted; a comment that is no command gets nothing, and nothing
-//! is recorded. A reply that cannot be written is written by `serve`'s pass.
+//! Signed `issue_comment` deliveries through the webhook. A valid `status`
+//! or `list` gets one reply matching REST. A malformed command gets one
+//! explanation and admits nothing. An ignored comment leaves no record or
+//! reply. A pass retries publication after a write fails.
 
 use crate::common;
 use std::fmt::Write as _;

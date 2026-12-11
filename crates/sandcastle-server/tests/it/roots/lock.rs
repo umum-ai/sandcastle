@@ -1,7 +1,6 @@
-//! A root's lock (PRD §14, docs/roots.md#the-roots-holds): the admission
-//! of an apply holds every root of its set for its PR, in one write; a
-//! root another PR holds is neither planned nor applied for a PR until
-//! that hold ends, and then planned afresh with no new command.
+//! Apply admission takes every hold in the set in one write. A competing PR
+//! can neither plan nor apply a held root. After release, a pass plans it
+//! afresh without another command (`docs/root-locks.md`).
 
 use sandcastle_core::roots::apply_read;
 

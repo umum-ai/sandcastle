@@ -1,7 +1,6 @@
-//! The reach of `build_secrets` on `gcp` settings (PRD §12): a source
-//! outside `cloud.gcp.build_secrets`, or one Secret Manager does not have,
-//! is a problem of the config on every pass and at `approve-config`;
-//! `builder-access-token` needs no adopter secret and is none.
+//! Each pass and `approve-config` must report build secrets missing from
+//! `cloud.gcp.build_secrets` or Secret Manager. The instance mints
+//! `builder-access-token` itself, so the adopter need not provide it.
 
 use sandcastle_core::{config::config_id, faults::Faults};
 use serde_json::{Value, json};

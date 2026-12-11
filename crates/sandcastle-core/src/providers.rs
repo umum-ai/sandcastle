@@ -1,6 +1,6 @@
-//! The provider traits (PRD §8) the core needs in this milestone. An adapter
-//! implements them (`sandcastle-local`, `sandcastle-github`, `sandcastle-iac`);
-//! the acceptance tests give each a double.
+//! The core uses the same interfaces on Google Cloud, on the local adapter
+//! and with acceptance test doubles. Scheduling the reconciler and deploying
+//! the service belong to the installation, outside these interfaces.
 
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
@@ -67,12 +67,13 @@ pub trait Executor: Send + Sync {
     /// execution it launched, alive or dead, also one its launcher died
     /// before recording; else whether the launch began.
     async fn launched(&self, key: &str) -> Result<Launch>;
-    /// Launches the root run of the plan set `run`, its attempt `attempt`,
-    /// with the launch key `key` (PRD §14): an execution given `token`,
-    /// which reads the contents of the PR's repository alone, and none of
-    /// Sandcastle's own secrets; returns its id once it is launched. An
-    /// error of this start, or of the two below, does not say that nothing
-    /// was launched: [`Executor::launched`] tells.
+    /// Launches attempt `attempt` of the plan set `run` with launch key
+    /// `key` and returns the execution id. The execution receives `token`
+    /// with read access limited to the PR's repository. Sandcastle's own
+    /// secrets stay with the service.
+    ///
+    /// A plan, apply or drift execution may start even if the launcher
+    /// reports an error. Check [`Executor::launched`] before retrying.
     async fn start_root(
         &self,
         _run: &str,
@@ -83,12 +84,12 @@ pub trait Executor: Send + Sync {
         anyhow::bail!("this executor runs no root")
     }
     /// Launches the apply run of the plan set `set` with the launch key
-    /// `key` (PRD §14), given `token` as [`Executor::start_root`] gives it;
+    /// `key`, given `token` as [`Executor::start_root`] gives it;
     /// returns its id once it is launched.
     async fn start_apply(&self, _set: &str, _key: &str, _token: &str) -> Result<String> {
         anyhow::bail!("this executor applies no root")
     }
-    /// Launches the drift run `run` with the launch key `key` (PRD §14),
+    /// Launches the drift run `run` with the launch key `key`,
     /// given a token per repository that reads the contents of that one
     /// alone; returns its id once it is launched.
     async fn start_drift(
@@ -136,9 +137,9 @@ pub enum Took {
     Held(StateLock),
 }
 
-/// The backend of the staging states (PRD §8 `StateBackend`): the record of
-/// each staging's state lock. Every take and release is one step,
-/// serialised with every other writer's.
+/// Manages the lock record for each staging's state. Taking and releasing
+/// the lock must be atomic across writers. A release checks the generation
+/// so a replacement lock survives even if its id was reused.
 #[async_trait]
 pub trait StateBackend: Send + Sync {
     /// The record on the state of `name`, if there is one.
@@ -151,7 +152,7 @@ pub trait StateBackend: Send + Sync {
     async fn release(&self, name: &str, generation: u64) -> Result<bool>;
 }
 
-/// One build of an image or an asset bundle (PRD §9.3). The inputs of its
+/// One build of an image or an asset bundle. The inputs of its
 /// key carry nothing of a staging; what it makes belongs to the incarnation
 /// that claimed its key, [`BuildRequest::inc`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -321,7 +322,7 @@ pub struct Labelled {
 }
 
 /// What the stack may have left of a staging outside its state: the
-/// containers of this instance labelled `sandcastle=<name>` (PRD §9.1).
+/// containers of this instance labelled `sandcastle=<name>`.
 #[async_trait]
 pub trait Remnants: Send + Sync {
     async fn containers(&self, name: &str) -> Result<Vec<Labelled>>;

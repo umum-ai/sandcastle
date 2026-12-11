@@ -4,8 +4,7 @@ GitHub's side of [commands by comment](github.md) and of a pull request's
 [long-lived roots](roots.md): how the App is created, its credentials and
 the tokens Sandcastle acts on GitHub with, the webhook that delivers the
 commands and the pull requests' events to `serve`, the redelivery of the
-deliveries that failed, and the replies Sandcastle publishes on their basis
-(PRD §6.5, §7.5, §14).
+deliveries that failed, and the replies Sandcastle publishes on their basis.
 
 ## The webhook and its signature
 
@@ -42,6 +41,17 @@ shorter than `changed_files` is cut) and `GET …/branches/{base}`, the PR
 and its base branch before the files and again after.
 
 ## Creating the App
+
+Sandcastle requires no workflow or GitHub Actions minutes in an adopting
+repository. It receives webhooks and calls GitHub directly. The instance
+runs deployments and schedules reconciliation. Builds run on the local
+Docker host or in Cloud Build. The manifest test
+`the_manifest_names_the_instance_and_asks_what_the_tokens_ask` checks the
+exact permissions, which exclude Actions.
+`app_tokens::a_staging_builds_and_tears_down_without_dispatching_github_actions`
+checks that a create and destroy without a basis only read repositories,
+even when the fake GitHub has no route for a dispatch. A repository's own
+workflows may still react to events such as a push to the base branch.
 
 [`sandcastle create-app`](cli.md#create-app) creates the App by GitHub's
 manifest flow: the person's browser posts the App's manifest from the
@@ -155,7 +165,7 @@ mints the write token; its environment and arguments carry no token of
 `serve`'s.
 
 An execution that may not act as the App (on Google Cloud its identity
-may not read the key, PRD §11.3) reads GitHub with a token of its own,
+may not read the key under the [identity grants](gcp.md#the-identities)) reads GitHub with a token of its own,
 minted for it as the App with the same installation's route and a body
 that restricts it: `{"repositories": [<the names, without owner>],
 "permissions": {"contents": "read"}}`, the repositories those of the

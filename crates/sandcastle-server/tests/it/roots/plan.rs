@@ -1,9 +1,8 @@
-//! The root run of an approval (PRD §14, docs/roots.md): started once by a
-//! pass after the merge commit, it checks the merge commit out with its own
-//! read token, plans each selected root none of whose upstream roots in the
-//! selection waits for its apply, with the config's binary and the root's
-//! own backend, saves the plans as a plan set, and the PR's one reply shows
-//! it, while its approval and merge commit are still the PR's current ones.
+//! After creating the merge commit, launch one root run to check it out with
+//! a dedicated read token and plan the roots whose selected dependencies
+//! have applied. Use the configured binary and each root's own backend.
+//! Save the plans together and publish the set in the PR's single reply
+//! only while its approval and merge commit remain current.
 
 use crate::common::{
     root_plans::FakePlans,

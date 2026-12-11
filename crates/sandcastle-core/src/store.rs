@@ -1,4 +1,4 @@
-//! The Store (PRD §8): durable records under keys, every write conditional on
+//! The Store: durable records under keys, every write conditional on
 //! the generation the writer read, as object stores with compare-and-swap
 //! offer it.
 

@@ -1,7 +1,6 @@
-//! The problems of a config's `read_state` on the local adapter (PRD §12,
-//! criteria 1–4): judged on the pending config at every pass and at
-//! `approve-config`, which refuses it, also when the reach changes and the
-//! config's bytes do not.
+//! The local adapter checks access to each shared state on every pass and
+//! again at `approve-config`. Losing access can block approval even when the
+//! pending config's bytes stay the same.
 
 use super::*;
 
@@ -31,7 +30,7 @@ fn one(state: &[u8]) -> Shared {
     shared
 }
 
-/// Criterion 1: a source the settings do not list is a problem naming it,
+/// A source the settings do not list is a problem naming it,
 /// at every pass and at approval; listing it clears it, unlisting it
 /// brings it back while the config's bytes stay; `validate`'s offline check
 /// of the bytes takes the entry's form only.
@@ -71,7 +70,7 @@ async fn read_state_unlisted() {
     assert_eq!(twice, [format!("read_state: {a} is listed twice")]);
 }
 
-/// Criterion 2: a listed path into the stagings' state directory, directly,
+/// A listed path into the stagings' state directory, directly,
 /// through `..` or through a symbolic link (also one changed while the
 /// config's bytes stay) is an alias problem naming it.
 #[tokio::test]
@@ -107,7 +106,7 @@ async fn read_state_alias() {
     judged(&h, &id, &[alias(&direct), alias(&dotted), alias(&link)]).await;
 }
 
-/// Criterion 3: a listed path inside the data directory, a state file, its
+/// A listed path inside the data directory, a state file, its
 /// directory or an existing lock of it writable by the instance's account
 /// by their mode bits is an overlap problem naming it; a mode changed while
 /// the config's bytes stay changes the problems.
@@ -153,7 +152,7 @@ async fn read_state_overlap() {
     judged(&h, &id, &[in_data]).await;
 }
 
-/// Criterion 4: a listed state that does not exist is a problem naming it,
+/// A listed state that does not exist is a problem naming it,
 /// though no stack reads it; it comes and goes with the file.
 #[tokio::test]
 async fn read_state_missing() {

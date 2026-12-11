@@ -1,5 +1,5 @@
-//! The reconciler's redelivery of failed GitHub webhook deliveries (PRD
-//! §7.5), from the App's delivery log.
+//! GitHub does not retry failed webhooks automatically. Each reconciler
+//! pass requests redelivery while the failures remain in the App's log.
 
 use std::{collections::BTreeMap, time::Duration};
 

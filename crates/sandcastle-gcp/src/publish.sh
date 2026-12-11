@@ -1,6 +1,6 @@
 # The asset publishing step of a Cloud Build build (build.rs), run by bash in
 # gcr.io/cloud-builders/gcloud as the builder identity: publishes the files
-# the build step exported into <dir> as an asset bundle (PRD §9.3: the
+# the build step exported into <dir> as an OCI asset bundle (an
 # empty config, one gzipped tar of the files, the artifact type
 # application/vnd.sandcastle.assets.v1) at <destination>
 # (<host>/<project>/<repository>/<package>:<tag>) through the OCI

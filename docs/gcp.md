@@ -1,44 +1,33 @@
 # Google Cloud
 
-The `gcp` adapter (PRD §8, its GCP column) and `bootstrap/gcp`, the module
-that makes an instance in a Google Cloud project. The stand that runs one in a
-project is [demo/gcp.md](../demo/gcp.md); the adopter's secrets are [gcp
-secrets](gcp-secrets.md), the migrations [gcp migrations](gcp-migrations.md),
-the long-lived roots [gcp roots](gcp-roots.md).
+The [bootstrap module](#the-bootstrap-module) installs Sandcastle in a
+Google Cloud project. See [the stand](../demo/gcp.md) for a working example,
+[secrets](gcp-secrets.md) for the adopter's credentials and [long-lived
+roots](gcp-roots.md) for the separate job that plans and applies them.
 
-## What is built, what is not
+## How a staging runs
 
-Built: the instance itself and a two-service staging, a built image, an asset
-bundle and a migration, from create to destroy, and the runs of the
-[long-lived roots](gcp-roots.md#the-runs). `serve` and `reconcile` start from
-`gcp` settings, on the Store in Cloud Storage, acting on GitHub as the App
-with the secrets Cloud Run mounts; `/v1/health`, the sign-in, MCP, REST, the
-config and its approval work as on the local adapter. A create or destroy
-launches an execution of the converge job (`Executor`, `executor.rs`), which
-builds its image on Cloud Build (`Builder`, `build.rs`), applies the stack
-with `tofu` on the `gcs` backend (`sandcastle-iac`'s `gcs.rs`) under
-Sandcastle's lock on the state bucket (`StateBackend`, `state.rs`), runs the
-stack's migrations as executions of its Cloud Run jobs (`Jobs`, `jobs.rs`,
-[migrations](gcp-migrations.md)), and lists the labelled Cloud Run services
-and jobs outside the state (`Remnants`, `remnants.rs`,
-[recovery](gcp-recovery.md#remnants)). The images the builds push are listed,
-untagged and deleted on Artifact Registry (`Images`, `images.rs`,
-[below](#removing-an-image)) by the remover, an execution a pass launches
-([below](#the-remover)). The reconciler is the reconcile job's pass, every
-5 minutes and when one is due at once ([passes](gcp-passes.md)).
+`serve` and `reconcile` use Cloud Storage for the Store and act as the
+GitHub App using secrets mounted by Cloud Run. Health, sign-in, MCP, REST,
+configuration and approval work as on the local adapter.
 
-The asset bundles are on Artifact Registry too (`Registry`, `assets.rs`,
-[below](#asset-bundles)): each incarnation's own package of the images
-repository, published by the Cloud Build build ([below](#asset-builds)),
-read by converge and `sandcastle import` and deleted by the remover; a
-reconciler pass's reclamation frees nothing there (deleting a version frees
-its bytes) and retires its batch. In `ci` the build double publishes the
-bundles; the publishing step itself has run against Google on the Google Cloud
-stand.
-Recovery with no manual action is built and held on the
-doubles ([recovery](gcp-recovery.md)); what the adapter assumes of Google's APIs
-is checked by the contract tests against a real project, run on request
-([gcp tests](gcp-tests.md#the-contract-tests)).
+A create or destroy launches the converge job (`Executor`, `executor.rs`).
+A create builds the images and [asset bundles](#asset-builds) on Cloud
+Build (`Builder`, `build.rs`). It applies the stack on the `gcs` backend
+(`sandcastle-iac/src/gcs.rs`) under Sandcastle's state lock
+(`StateBackend`, `state.rs`) and runs [migrations](gcp-migrations.md)
+as Cloud Run jobs (`Jobs`, `jobs.rs`). Before apply and after destroy,
+`Remnants` (`remnants.rs`) checks for [labelled services and jobs outside
+the state](gcp-recovery.md#remnants).
+
+The reconcile job runs [a pass](gcp-passes.md) every five minutes and on
+demand. It launches the [remover](#the-remover) to delete
+[images](#removing-an-image) (`Images`, `images.rs`) and [asset
+bundles](#asset-bundles) (`Registry`, `assets.rs`) from Artifact Registry.
+Deleting a version frees its bytes. The next pass retires the batch
+without a separate collection. The [tests](gcp-tests.md) cover recovery
+on doubles in CI and the full two-service staging, including asset
+publication, on a live stand by request.
 
 ## Processes and executions
 
@@ -145,14 +134,26 @@ own), armed before the command whose execution it means to crash.
 
 ## Builds, state and remnants
 
-A build's context is staged as a gzipped tar at `contexts/<attempt>.tgz` of
-the source bucket and built by the builder identity with a `docker
-build` step for `linux/amd64`, logging to Cloud Logging only, an image
-pushed to `<images_repository>/build:<attempt>` (an asset bundle:
-[below](#asset-builds)), and found again by the build's tag `<attempt>`, on whichever page of the list it is (a page may be empty and name a next one); the context is removed whatever the end, once the end is known: a create Cloud Build refuses with a client error (`4xx` but `408`) made no build, so the context and the build's token version go at once; a create whose answer was lost or failed otherwise, or a poll that failed, leaves the end unknown (`Unread`), the claim kept, and the context stays for the queued build until a `find` (a takeover's, a removal's) sees the build end. The stack gets each
-image as `<images_repository>/build@<digest>`; the bundle and `builds/`
-keep the digest ([builds](builds.md#build-keys)). A build's log is Cloud
-Build's own `logUrl`, linked as it is.
+The deployer stages the gzipped build context at `contexts/<attempt>.tgz`
+in the source bucket. Cloud Build runs `docker build` with BuildKit for
+`linux/amd64` as the builder and sends logs only to Cloud Logging. It
+exports no registry cache. Reuse comes from the [build index](builds.md#build-keys).
+Cloud Build pushes the image to `<images_repository>/build:<attempt>`
+and reports the digest in `results.images`. The bundle and index keep that
+digest. The stack receives `<images_repository>/build@<digest>`, and the
+result links directly to Cloud Build's `logUrl`. [Asset builds](#asset-builds)
+publish their own files.
+
+A client error on create (4xx except 408) means no build started. The
+deployer can delete the context and the build's token version immediately.
+A lost response, another error on create or a failed poll leaves the outcome
+unknown (`Unread`). The claim and context stay so a queued build can still
+read the source. A takeover or removal looks up the attempt with
+`builds.list` filtered by `tags="<attempt>"`, following even an empty page
+if it has a next token. A new build may take time to appear. After an empty
+search, `CloudBuild::find` waits one polling interval and searches again
+before reporting the attempt absent. Once the build ends, the context and
+token version can be removed.
 
 Each staging's state is the object `<name>/default.tfstate` of the state
 bucket: the `gcs` backend, prefix `<name>`, written into the stack's root
@@ -182,7 +183,7 @@ step builds the target stage with `--output
 type=local,dest=/workspace/.sandcastle-assets` (no image, no label, no
 `images`); the asset publishing step (`id` `sandcastle-publish-assets`,
 `gcr.io/cloud-builders/gcloud`, `publish.sh` run by `bash`) packs those
-files as the asset bundle of PRD §9.3 (the empty config, one gzipped tar of
+files as an OCI artifact (an empty config, one gzipped tar of
 the files, the artifact type `application/vnd.sandcastle.assets.v1`) and
 pushes it to the destination through the OCI distribution API, with the
 registry token the host's token service gives for the builder identity's
@@ -192,32 +193,29 @@ right added. The build is tagged with the attempt and with
 destination's tag, whatever `results.images` holds; converge records it in
 the incarnation's blob record, as a push does, so that removal owes it,
 and logs `asset_pushed`; a takeover asks Cloud Build by the attempt's tag
-([recovery](builds.md#asset-bundles)). The publishing step has run against
-Google on the Google Cloud stand ([a staging there](../demo/gcp.md)).
+([recovery](builds.md#asset-bundles)).
 
 ### Removing an image
 
-The stagings' images are the versions of the package `build` of the
-images repository; Sandcastle's tags on them are `<images_repository>/build:<attempt>`,
-and an image's id is its version, `sha256:<hex>` (`images.rs`, Artifact
-Registry's REST v1). A list reads every page of the package's tags and
-groups them by version; a version with no tag is not listed. An untag
-deletes the tag by its name, and refuses one outside
-`<images_repository>/build:`; a tag already gone is `false`. Deleting a
-tag leaves its version, so the sweep then deletes the version, never with
-`force` (which would take every tag on it): Artifact Registry refuses to
-delete a version a tag still names (its operation ends in
-`FAILED_PRECONDITION`), and a version kept so, by a tag that is not Sandcastle's, stays; that is done,
-not an error. A version already gone is done too. The delete is a
-long-running operation, read every second by the clock until done. Any
-other failure leaves the removal outstanding for a later pass. Google
-accepts the delete of a version a tag still names and ends its operation
-in `FAILED_PRECONDITION` (the contract tests, [gcp tests](gcp-tests.md#the-contract-tests)),
-which is done too; the operation is not done in its first answer.
+Staging images are versions of the `build` package in Artifact Registry
+(`images.rs`, REST v1). Sandcastle tags each version (`sha256:<hex>`) as
+`<images_repository>/build:<attempt>`. Listing reads every page of tags
+and groups them by version, so untagged versions do not appear.
+
+The remover deletes only tags under `<images_repository>/build:`.
+An absent tag returns `false`. Removing a tag leaves its version behind.
+The remover requests deletion of the version without `force` to preserve
+any remaining tags. If another tag still names the version, Artifact
+Registry accepts the request and the operation ends in
+`FAILED_PRECONDITION`. This completes the removal and keeps the version.
+The adapter also treats an absent version as removed. It polls
+the operation every second on the injected clock until completion.
+Any other failure leaves the removal outstanding for a later pass.
+See the [Artifact Registry contract results](gcp-tests.md#api-assumptions-and-evidence).
 
 ## Asset bundles
 
-An incarnation's asset bundles (PRD §9.3, [builds](builds.md#asset-bundles))
+An incarnation's [asset bundles](builds.md#asset-bundles)
 are the versions of its own package of the images repository,
 `<images_repository>/assets-<incarnation>`, each tagged with the attempt
 that built it; the result block and the events name one as
@@ -254,7 +252,8 @@ a build runs or its end is unknown (an execution that died, or lost its build's 
 ## The REST clients and the credentials
 
 `crates/sandcastle-gcp` calls the APIs' REST (JSON) endpoints through the
-workspace's `reqwest` (PRD §13), never the SDK crates. Every call carries an
+workspace's `reqwest`. This avoids compiling SDKs within the gate's time budget
+and lets tests substitute a local URL for each API. Every call carries an
 OAuth access token (`credentials.rs`): `GOOGLE_OAUTH_ACCESS_TOKEN` when it is
 set and not empty (the stand's host: `gcloud auth print-access-token`),
 else the `authorized_user` ADC file `GOOGLE_APPLICATION_CREDENTIALS` names
@@ -287,7 +286,7 @@ How the adapter is tested, on doubles and against a real project:
 
 ## The settings
 
-On `gcp` the instance settings (PRD §12) hold `cloud: {adapter: gcp, gcp:
+On `gcp` the instance settings hold `cloud: {adapter: gcp, gcp:
 {…}}` with these keys (`GcpCloud`, no other), written by the module from
 the names it creates (its outputs repeat them):
 
@@ -306,7 +305,7 @@ the names it creates (its outputs repeat them):
 | `converge_job` | the Cloud Run job whose executions run `converge` |
 | `roots_job` | the Cloud Run job of the long-lived roots' runs ([gcp roots](gcp-roots.md#the-job)) |
 | `reconcile_job` | the Cloud Run job of `sandcastle reconcile`, which a pass due at once is launched in ([passes](gcp-passes.md#the-passes-launched-at-once)) |
-| `service_account`, `deployer_account`, `builder_account`, `runtime_account`, `roots_account` | the identities of PRD §11.3, by email |
+| `service_account`, `deployer_account`, `builder_account`, `runtime_account`, `roots_account` | email addresses of the [service accounts](#the-identities) |
 
 The rest of the settings is as on the local adapter: `public_url` (the
 service's Cloud Run URL, `https://<service>-<project number>.<region>.run.app`,
@@ -338,16 +337,19 @@ settings are the secret
 
 ## The identities
 
-The identities of PRD §11.3 are service accounts the module makes,
-`<prefix>-service`, `-deployer`, `-builder`, `-runtime` (`identities.tf`) and
-`-roots` ([gcp roots](gcp-roots.md)), each grant on the narrowest resource:
+The module creates `<prefix>-service`, `-deployer`, `-builder`, `-runtime`
+(`identities.tf`) and `-roots` (`roots.tf`). Each grant applies to the
+narrowest resource that supports it.
+The bootstrap gives no GitHub Actions workflow permission to impersonate
+the deployer.
 
 | Identity | Runs | Can |
 |---|---|---|
 | service | `serve` and the reconcile job | run the converge job with overrides (`run.jobsExecutorWithOverrides` on the job) and read and list its executions (`run.viewer` on the job: the executor role has neither `run.executions.get` nor `.list`), and the same on the roots job; invoke the reconcile job (`run.invoker` on that job alone: the Scheduler's tick calls it with this identity's token); read every instance secret, the App key among them (it mints the executions' tokens); write the whole Store bucket; read the state bucket (`unlock` reads the lock records). Metadata only (`secretmanager.viewer`) of each adopter secret in `env_secrets` and `build_secrets`, each alone (one grant for a name in both lists). Read (`storage.objectViewer`) of each `read_state` state's object alone. Nothing on Artifact Registry or Cloud Build, at the project or on a repository: images are a staging's resources (decision 7), the deployer removes them |
 | deployer | the converge job | read the whole Store bucket, write it but `trust/`, `config/`, `roots/` and `replies/` (`objectAdmin` under an IAM condition excluding the four prefixes); write the state bucket; stage and remove build contexts in the source bucket; read the settings secret and the adopter's `env_secrets` (each alone), never the App key's; look up the metadata of each adopter secret in `build_secrets` (`secretmanager.viewer`, each alone); read each `read_state` state's object alone (`storage.objectViewer`); add and destroy versions of the token secret (`secretmanager.secretVersionManager` on it alone); mint access tokens of the builder (`iam.serviceAccountTokenCreator` on the builder account alone, through `iamcredentials`); submit and list builds (`cloudbuild.builds.editor`); deploy Cloud Run services (`run.admin` under an IAM condition: never on the instance's own service and jobs, below) and read every Cloud Run resource (`run.viewer`); act as builder and runtime; push to the images repository, read it and remove from it (`artifactregistry.repoAdmin` on that repository alone: tags and versions, asset bundles among them) |
 | builder | Cloud Build | push to the images repository (images, and asset bundles from the asset publishing step); read the build source bucket; write logs; read the values of the adopter's `build_secrets` (each alone) and of the token secret (`secretmanager.secretAccessor`) |
-| runtime | the stagings' services | nothing yet |
+| runtime | staging services and migrations | only the access the adopter grants the application. The bootstrap grants no deployment rights |
+| roots | root plans, applies and drift plans | read and write only the listed root states and backend locks, read the Store and write only run records. The adopter grants access to the infrastructure the roots manage. See [all grants](gcp-roots.md#the-identity-and-its-grants) |
 
 The deployer also reads migration jobs' output from Cloud Logging, through one
 view and nothing else: the module makes the log view `<prefix>-jobs` of the
@@ -367,8 +369,8 @@ project's tag key `<prefix>-instance` with the value `own` and binds it to
 (`bootstrap/gcp/tags.tf`, `local.own_run`). IAM conditions tell Cloud Run's
 services and jobs apart by their tags, which both take; `resource.name` lists
 no Cloud Run type. So it cannot update them, delete them, run them with
-overrides (the reconcile job runs with the App key, PRD §11.3) or change their
-IAM, nor take the binding off (that needs the tagged resource's permissions
+overrides (the reconcile job has the App key and the roots job can write
+root states) or change their IAM, nor take the binding off (that needs the tagged resource's permissions
 and `tagUser` on the value), while its project-wide `run.viewer` keeps it
 reading them and their executions, and the stagings' services, which carry no
 tag, stay its own. Whoever applies the module makes the tag key and its
@@ -411,6 +413,11 @@ kept) makes an instance in a project, in two steps of its variable `image`:
    with an OAuth token of the service identity, retrying a refused run ([recovery](gcp-recovery.md#the-tick-and-its-retries)),
    its description the module's labels (Scheduler jobs take none), all of that digest.
 
+Use a digest on every upgrade as well. Each job revision then names a
+fixed image even if the publisher moves a tag. This pins the revision's
+bytes but does not establish what Cloud Run does with an execution already
+in progress during an update.
+
 Every bucket (the Store's, the state's, the build source) has soft delete
 off from its creation, uniform access and public access prevented. The
 module assembles the instance settings from the names it creates and the
@@ -425,8 +432,8 @@ The variables `env_secrets` and `build_secrets` (secret ids of the adopter's
 secrets that a config may name) and `read_state` (the shared states it may
 read) grant what [gcp secrets](gcp-secrets.md#in-bootstrapgcp) says, `root_states` what [gcp roots](gcp-roots.md#the-variable-root_states) does.
 
-The sizes are variables too, each with the default of milestone 48 (a CPU as
-Cloud Run takes it, `1` or `1000m`, a memory `512Mi` or `1Gi`): `serve_cpu` /
+Size variables take Cloud Run units such as `1` or `1000m` for CPU and
+`512Mi` or `1Gi` for memory. The defaults are `serve_cpu` /
 `serve_memory` (1 / 512Mi), `reconcile_cpu` / `reconcile_memory` (1 / 512Mi),
 `converge_cpu` / `converge_memory` (1 / 1Gi) and `roots_cpu` / `roots_memory`
 (null: the converge job's); each is an output of the same name, beside `reconcile_job` (`<prefix>-reconcile`, the Cloud Run job of
@@ -437,8 +444,8 @@ stand](../demo/gcp.md#what-it-prints)).
 
 The stand's fake GitHub is no part of the module: `gcp-up.sh` deploys it beside
 it, one instance with CPU always allocated. Cloud Run replaces an instance at
-will (48's first walk saw it twice in ten minutes) and a replacement starts
-empty, possibly while the old instance still serves. So the fake keeps what it
+will. A replacement starts empty, possibly while the old instance still
+serves. So the fake keeps what it
 records (PRs, issues, pins, comments, commit statuses, each commit pushed,
 merged or created with its tree, the branches moved, the [slow
 apply](../demo/gcp-roots.md#the-slow-apply) and the ids seen, the tokens and their requests, the App's delivery log) in one record of a Store: a directory's
