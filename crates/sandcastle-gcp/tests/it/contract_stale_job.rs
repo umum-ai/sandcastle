@@ -42,7 +42,7 @@ struct Stale {
     gone: bool,
 }
 
-fn stale(status: u16, error: Value) -> Stale {
+const fn stale(status: u16, error: Value) -> Stale {
     let gone = false;
     Stale {
         status,
