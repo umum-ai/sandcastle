@@ -52,10 +52,11 @@ target, and the xtask refuses a workspace where it would be one
 `GOOGLE_APPLICATION_CREDENTIALS` (by default the one `gcloud` keeps for its
 active account). It runs the gate's own build of the example, and keeps its
 log at `docs/contract/<UTC time>-<commit>.log`, the first line naming the
-commit it ran on; the log is committed with the verdicts below. The three
-points of 2026-12-10, whose names begin with `contract_`, also run as tests of
+commit it ran on; the log is committed with the verdicts below. The points
+whose names begin with `contract_` also run as tests of
 [the end-to-end set](e2e.md) by `scripts/stack-e2e.sh`, which keeps their log
-in `EPIC_EVIDENCE` when that is set.
+in `EPIC_EVIDENCE` when that is set: it is copied to `docs/contract` with its
+verdict.
 
 Each point gives a verdict, `true` when Google answers as
 the adapter assumed, `false` when it does not (a finding: the adapter and its
@@ -67,17 +68,20 @@ tag key with its value, a service account with its grant in the project, an
 Artifact Registry repository, a bucket); a run begins by removing what an earlier
 broken run left under it and ends by removing all of it, then lists what
 is left, which must be nothing (its cleanup held on the doubles by
-`tests/it/contract.rs`). Its Cloud Build builds push nothing and stay in
-the build history, which keeps every build.
+`tests/it/contract.rs`, and what `contract_stale_job_delete` says of each
+answer Google may give by `tests/it/contract_stale_job.rs`). Its Cloud Build
+builds push nothing and stay in the build history, which keeps every build.
 
 The verdicts of the first eight, on `fixmate-r0` (the logs `docs/contract/20261207T212312Z-e456ff134897.log`,
 all eight points, and `docs/contract/20261207T213653Z-9691841ea8d3.log`,
 the one point that run gave no true verdict on; both ended with nothing
 left under the prefix). All eight have their verdict: no round runs them
 again.
-The last three are of 2026-12-10: the logs `docs/contract/20261210T163708Z-fc90ee4a1959.log`, and
+The next three are of 2026-12-10: the logs `docs/contract/20261210T163708Z-fc90ee4a1959.log`, and
 `docs/contract/20261210T170618Z-1a7a833aa87a.log` of `contract_job_tag` alone, and
-`docs/contract/20261210T194025Z-6b55ddf102c6.log` of `contract_stale_etag` alone, rewritten.
+`docs/contract/20261210T194025Z-6b55ddf102c6.log` of `contract_stale_etag` alone, rewritten;
+all three ran again on 2026-12-11: `docs/contract/20261211T023055Z-dacd3c71c5d1.log`.
+`contract_stale_job_delete` has not run yet.
 
 | Point | Verdict | Run | What Google answered; the repair |
 |---|---|---|---|
@@ -90,5 +94,6 @@ The last three are of 2026-12-10: the logs `docs/contract/20261210T163708Z-fc90e
 | deleting a tagged version answers 400 `FAILED_PRECONDITION` | false | 2026-12-07 | the delete is accepted (200, an operation not done); the operation ends with the error 9 (`FAILED_PRECONDITION`, "Cannot delete version … because it is tagged."), the version and its tags kept. Repaired: the adapter takes that operation's end as done (it already did: its codes 9 and 5), its 400 branch removed, the double answers as Google (`tests/it/images.rs`) |
 | a version delete's operation done at once | false | 2026-12-07 | not done in its first answer, in each of 3 deletes: the adapter reads the operation every second until done, as it did; nothing to repair |
 | `contract_execution_cancelled`: an execution cancelled while its task runs reads, to the recovery, as ended: `completionTime` set, `cancelledCount` 1, its `Completed` condition's `executionReason` `CANCELLED` | true | 2026-12-10 | `completionTime` set, `cancelledCount` 1, the other counts absent, the condition `CONDITION_FAILED` with the reason `CANCELLED`; the recovery reads it ended |
-| `contract_stale_etag`: with an `etag` no longer current, `jobs.run` is accepted and makes one execution, and a service's delete is refused 409, the service kept; a job's own run changes neither its `uid` nor its `generation`, an update of its template changes its `generation`, and a job deleted and made anew under the same name has another `uid` | true for the `etag`; the `uid` and the `generation` asked since 2026-12-11, not run yet | 2026-12-10, rewritten | the service's delete is refused 409 `ABORTED`, the service kept; `jobs.run` reads the field and ignores it: with the `etag` of an earlier version, and with one that never was, it answers 200 and runs the job as it is now. The point first asked for a refusal of `jobs.run` too and gave false: the adapter and its double took that `etag` for a guard; repaired: the adapter (`jobs.rs`) sends none and compares the job's labels, `uid` and `generation` right before the start and right after it ([migrations](gcp-migrations.md)), the double (`double/run`) ignores one, runs the job as it stands and leaves the run's trace on it. The point also prints, outside its verdict, whether a change of the job's labels that is then put back moves the `generation` |
+| `contract_stale_etag`: with an `etag` no longer current, `jobs.run` is accepted and makes one execution, and a service's delete is refused 409, the service kept; a job's own run changes neither its `uid` nor its `generation`, an update of its template changes its `generation`, and a job deleted and made anew under the same name has another `uid` | true | 2026-12-11; the `etag` alone on 2026-12-10 too | the service's delete is refused 409 `ABORTED`, the service kept; `jobs.run` reads the field and ignores it: with the `etag` of an earlier version, and with one that never was, it answers 200 and runs the job as it is now. The point first asked for a refusal of `jobs.run` too and gave false: the adapter and its double took that `etag` for a guard; repaired: the adapter (`jobs.rs`) sends none and compares the job's labels, `uid` and `generation` right before the start and right after it ([migrations](gcp-migrations.md)), the double (`double/run`) ignores one, runs the job as it stands and leaves the run's trace on it. The job's own run kept its `uid` and its `generation` 1, the update of its template made that 2, and the job made anew had another `uid`. Outside the verdict: a change of the job's labels, and putting them back, left the `generation` 1 |
+| `contract_stale_job_delete`: a job's delete with an `etag` no longer current is refused 409 and the job stays, which the recovery relies on when it removes a job a dead start left outside the state ([recovery](gcp-recovery.md#remnants)) | not run yet | | |
 | `contract_job_tag`: an execution carries the tag bound to its job (an account granted `run.admin` on all but that tag reads the execution before its job is tagged and is refused after), and the name of a deleted tag key is free at once | true | 2026-12-10, third run | the execution's get is allowed before the tag and 403 after, and the key's name is free at once. The first run broke by the suite's fault: it asked Resource Manager for the execution's effective tags, which it answers for jobs and services and refuses for an execution (400) |

@@ -4,9 +4,9 @@
 //! first, and nothing else.
 
 #[path = "../../examples/contract/api.rs"]
-mod api;
+pub mod api;
 #[path = "../../examples/contract/cleanup.rs"]
-mod cleanup;
+pub mod cleanup;
 #[path = "../../examples/contract/grants.rs"]
 mod grants;
 

@@ -21,10 +21,13 @@ mod artifacts;
 mod build;
 mod cleanup;
 mod grants;
+mod jobs;
 mod recovery;
 mod run;
+mod stale_job;
 mod tags;
 mod tofu;
+mod verdict;
 
 use std::{process::ExitCode, sync::Arc};
 
@@ -33,12 +36,13 @@ use sandcastle_gcp::{Endpoints, credentials::Credentials};
 
 use api::{Api, Bases};
 use cleanup::Scope;
+use verdict::Verdict;
 
 /// The prefix of every name the suite gives.
 const PREFIX: &str = "sc-contract";
 
 /// The points, by group: the checks of a group run together.
-const POINTS: [(&str, &str); 11] = [
+const POINTS: [(&str, &str); 12] = [
     ("run", "run-operation-execution"),
     ("run", "execution-template-args"),
     ("run", "cloud-run-execution-short-name"),
@@ -49,36 +53,12 @@ const POINTS: [(&str, &str); 11] = [
     ("artifacts", "version-delete-operation"),
     ("cancelled", "contract_execution_cancelled"),
     ("etag", "contract_stale_etag"),
+    ("stale-job", "contract_stale_job_delete"),
     ("tags", "contract_job_tag"),
 ];
 
 /// The points a group checked: each a verdict, or why it broke.
 pub type Checked = Vec<(&'static str, anyhow::Result<Verdict>)>;
-
-/// A point's verdict: whether Google answers as the adapter assumes, and
-/// what it answered.
-pub struct Verdict {
-    pub holds: bool,
-    pub seen: String,
-}
-
-impl Verdict {
-    /// The verdict of `claims`, each with whether it holds. The ones that do
-    /// not come before what was `seen`: the end of `stack-e2e`'s output keeps
-    /// only a verdict's beginning.
-    fn of(claims: &[(&str, bool)], seen: String) -> Self {
-        let broken: Vec<_> = (claims.iter().filter(|(_, holds)| !holds))
-            .map(|(claim, _)| *claim)
-            .collect();
-        let holds = broken.is_empty();
-        let seen = if holds {
-            seen
-        } else {
-            format!("does not hold: {}.\n{seen}", broken.join("; "))
-        };
-        Self { holds, seen }
-    }
-}
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -204,6 +184,10 @@ async fn check(group: &str, scope: &Scope<'_>, build: &str, run: &str) -> anyhow
         "artifacts" => artifacts::check(scope, run).await,
         "cancelled" => Ok(recovery::cancelled(scope).await),
         "etag" => Ok(recovery::stale_etag(scope).await),
+        "stale-job" => Ok(vec![(
+            "contract_stale_job_delete",
+            stale_job::verdict(scope).await,
+        )]),
         _ => Ok(tags::check(scope, run).await),
     }
 }

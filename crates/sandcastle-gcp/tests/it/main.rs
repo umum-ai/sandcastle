@@ -8,6 +8,7 @@ mod build_assets;
 mod build_token;
 mod bundle_download;
 mod contract;
+mod contract_stale_job;
 mod credentials;
 mod executor;
 mod images;

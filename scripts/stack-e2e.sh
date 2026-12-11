@@ -21,7 +21,7 @@ cd "$ROOT"
 # scripts run some outside this directory, where mise's shims find no version.
 if command -v mise >/dev/null; then eval "$(mise env -s bash)"; fi
 
-CONTRACT=(contract_execution_cancelled contract_stale_etag contract_job_tag)
+CONTRACT=(contract_execution_cancelled contract_stale_etag contract_stale_job_delete contract_job_tag)
 list=""
 [[ "${1:-}" != --list ]] || { list=1; shift; }
 tests=() points=()

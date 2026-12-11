@@ -21,7 +21,8 @@ use super::{
     api::Api,
     cleanup::{Scope, untag},
     grants,
-    recovery::{job, start},
+    jobs::job,
+    recovery::start,
 };
 
 pub async fn check(scope: &Scope<'_>, run: &str) -> Checked {

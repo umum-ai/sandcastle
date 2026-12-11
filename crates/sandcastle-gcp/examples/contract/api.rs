@@ -20,6 +20,10 @@ pub struct Bases {
     pub iam: String,
 }
 
+/// How often a request is asked that Google puts off, and the pause between.
+pub const ASKS: usize = 13;
+pub const AGAIN: Duration = Duration::from_secs(10);
+
 pub struct Api {
     pub credentials: Arc<Credentials>,
 }
@@ -35,7 +39,8 @@ impl Api {
     /// Sends `body` (JSON) to `url`: the status and the answer's JSON (its
     /// text as a JSON string when it is none, `null` when empty). A 429 is
     /// asked again for two minutes: nothing was done, and the quota of a
-    /// minute may be spent by others, as `gcloud`'s client is everybody's.
+    /// minute may be spent by others, as `gcloud`'s client is everybody's;
+    /// so is a read answered 5xx.
     pub async fn send(
         &self,
         method: Method,
@@ -43,17 +48,19 @@ impl Api {
         body: Option<&Value>,
     ) -> anyhow::Result<(StatusCode, Value)> {
         let mut answer = self.once(method.clone(), url, body).await?;
-        for _ in 0..12 {
-            if answer.0 != StatusCode::TOO_MANY_REQUESTS {
+        for _ in 1..ASKS {
+            let unread = method == Method::GET && answer.0.is_server_error();
+            if answer.0 != StatusCode::TOO_MANY_REQUESTS && !unread {
                 break;
             }
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            tokio::time::sleep(AGAIN).await;
             answer = self.once(method.clone(), url, body).await?;
         }
         Ok(answer)
     }
 
-    async fn once(
+    /// [`Api::send`], never asked again.
+    pub async fn once(
         &self,
         method: Method,
         url: &str,
@@ -103,10 +110,19 @@ impl Api {
         }
     }
 
-    /// The long-running operation `operation` once done, read at
-    /// `<base>/<version>/<name>` every two seconds, for ten minutes at most:
-    /// an error when it ended in one.
-    pub async fn done(
+    /// The long-running operation `operation` once done ([`Api::ended`]): an
+    /// error when it ended in one.
+    pub async fn done(&self, base: &str, version: &str, operation: Value) -> anyhow::Result<Value> {
+        let ended = self.ended(base, version, operation).await?;
+        if !ended["error"].is_null() {
+            bail!("the operation {} failed: {}", ended["name"], ended["error"]);
+        }
+        Ok(ended)
+    }
+
+    /// The long-running operation `operation` at its end, whatever it is, read
+    /// at `<base>/<version>/<name>` every two seconds, for ten minutes at most.
+    pub async fn ended(
         &self,
         base: &str,
         version: &str,
@@ -114,13 +130,6 @@ impl Api {
     ) -> anyhow::Result<Value> {
         for _ in 0..300 {
             if operation["done"] == true {
-                if !operation["error"].is_null() {
-                    bail!(
-                        "the operation {} failed: {}",
-                        operation["name"],
-                        operation["error"]
-                    );
-                }
                 return Ok(operation);
             }
             tokio::time::sleep(Duration::from_secs(2)).await;

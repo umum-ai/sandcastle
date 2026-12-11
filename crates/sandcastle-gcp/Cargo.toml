@@ -33,7 +33,7 @@ double = ["dep:axum", "dep:http-body-util", "dep:sha2"]
 [dev-dependencies]
 sandcastle-gcp = { path = ".", features = ["double"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["process", "macros"] }
+tokio = { workspace = true, features = ["process", "macros", "test-util"] }
 
 # The contract tests against a real project (`mise run contract`): built and
 # linted by the gate, never run by it.

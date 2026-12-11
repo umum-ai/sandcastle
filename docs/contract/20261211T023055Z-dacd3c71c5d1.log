@@ -1,0 +1,19 @@
+contract: commit dacd3c71c5d1f506c03f76422085ea3e3a0ad68f
+contract: project fixmate-r0, region europe-west1, run 6b1b605f, points contract_execution_cancelled contract_stale_etag contract_job_tag
+verdict contract_execution_cancelled: true
+  the recovery reads it alive: false; runningCount null, succeededCount null, failedCount null, cancelledCount 1, completionTime "2026-12-11T02:31:49.364752Z"; its Completed condition {"executionReason":"CANCELLED","lastTransitionTime":"2026-12-11T02:31:49.364752Z","message":"Cancelled by user.","state":"CONDITION_FAILED","type":"Completed"}
+verdict contract_stale_etag: true
+  jobs.run: 200 and the operation succeeded; executions made: 1
+  the service's delete: 409 {"error":{"code":409,"message":"Conflict for resource 'sc-contract-service': version '1796956422444786' was specified but current version is '1796956435494134'.","status":"ABORTED"}}; its get then: 200 OK
+  the job before its run: Identity { uid: "e896115c-5e86-4044-9cd5-546a8b5807fc", generation: "1" }, after it: Identity { uid: "e896115c-5e86-4044-9cd5-546a8b5807fc", generation: "1" }
+  its template updated: Identity { uid: "e896115c-5e86-4044-9cd5-546a8b5807fc", generation: "2" }; deleted and made anew: Identity { uid: "4da1f03b-3a39-4e5f-9327-3317aee4f578", generation: "1" }
+  outside the verdict: a label changed: Identity { uid: "e896115c-5e86-4044-9cd5-546a8b5807fc", generation: "1" }, then put back: Identity { uid: "e896115c-5e86-4044-9cd5-546a8b5807fc", generation: "1" }
+verdict contract_job_tag: true
+  the execution carries the job's tag: true; to a grant that excludes the tag its get answers 200 OK before the job is tagged, 403 Forbidden after: "Permission 'run.executions.get' denied on resource 'projects/fixmate-r0/locations/europe-west1/jobs/sc-contract-tag/executions/sc-contract-tag-5qmmc' (or resource may not exist)."
+  the deleted key's name is free at once
+contract: removed grants in fixmate-r0
+contract: removed service account projects/fixmate-r0/serviceAccounts/sc-contract-6b1b605f@fixmate-r0.iam.gserviceaccount.com
+contract: removed job projects/fixmate-r0/locations/europe-west1/jobs/sc-contract-etag
+contract: removed job projects/fixmate-r0/locations/europe-west1/jobs/sc-contract-cancel
+contract: removed service projects/fixmate-r0/locations/europe-west1/services/sc-contract-service
+contract: removed tag key tagKeys/281480571370528
