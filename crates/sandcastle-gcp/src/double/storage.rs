@@ -190,6 +190,7 @@ impl Google {
         let asked = match method {
             "MEDIA" if object.ends_with(STATE_OBJECT) => Asked::State,
             "MEDIA" if lock => Asked::Lock,
+            "MEDIA" if object.ends_with("default.tflock") => Asked::ToolLock,
             "POST" if lock => Asked::TakeLock,
             "POST" if context => Asked::Stage,
             "DELETE" if lock => Asked::Unlock,

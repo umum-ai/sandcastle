@@ -109,6 +109,13 @@ fn generation(text: &str) -> Result<u64, StoreError> {
         .map_err(|_| io(format!("Cloud Storage gave the generation {text:?}")))
 }
 
+/// The generation the `headers` of an object's download tell.
+pub(crate) fn generation_told(headers: &HeaderMap) -> Result<u64, StoreError> {
+    let told = headers.get("x-goog-generation");
+    let told = told.and_then(|h| h.to_str().ok());
+    generation(told.ok_or_else(|| io("no generation"))?)
+}
+
 impl GcsStore {
     /// The Store in `bucket` of the JSON API at `base` ([`STORAGE`], or a
     /// double's).
@@ -140,15 +147,11 @@ impl GcsStore {
             let (status, headers, body) = self.send(Method::GET, &url, None).await?;
             match status {
                 StatusCode::NOT_FOUND => Ok(None),
-                s if s.is_success() => {
-                    let header = headers.get("x-goog-generation");
-                    let header = header.and_then(|h| h.to_str().ok());
-                    let header = header.ok_or_else(|| io(format!("GET {url}: no generation")))?;
-                    Ok(Some(Versioned {
-                        generation: generation(header)?,
-                        value: body,
-                    }))
-                }
+                s if s.is_success() => Ok(Some(Versioned {
+                    generation: generation_told(&headers)
+                        .map_err(|e| io(format!("GET {url}: {e}")))?,
+                    value: body,
+                })),
                 s => Err(Self::failed("GET", &url, s, &body)),
             }
         })

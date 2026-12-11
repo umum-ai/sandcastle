@@ -59,7 +59,10 @@ question shows nothing dead.
 | anyone else, or it names no owner | stays, and the tool fails on it |
 
 It is deleted only at the generation read: a lock taken meanwhile by another
-stays, and is judged by itself.
+stays, and is judged by itself. That read is asked again after a fault that
+may pass, by the rule of [the reads of a run](builds.md#the-reads-of-a-run);
+the delete is sent once. A lock that could not be read stays, and the tool
+fails on it.
 
 ## The steps of a run
 

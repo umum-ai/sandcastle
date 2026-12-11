@@ -6,20 +6,28 @@
 //! the state, also when it then fails on a lock. Only the `gcs` backend's
 //! lock is looked at, the object `default.tflock` under the prefix, in which
 //! the tool wrote who took it ([`sandcastle_core::roots::lock_owner`]), and
-//! it is deleted only at the generation read.
+//! it is deleted only at the generation read. Its read is one of the run's,
+//! asked again after a fault that may pass ([`sandcastle_core::again`]).
 
 use std::{path::Path, sync::Arc, time::Duration};
 
+use anyhow::bail;
 use async_trait::async_trait;
+use reqwest::StatusCode;
 use sandcastle_core::{
+    again,
     clock::Clock,
     providers::{Executor, LeftLocks, PlanRequest},
     roots::{LockOwner, lock_owner},
-    store::{Store, StoreError},
+    store::{Store, StoreError, Versioned},
 };
 use serde_json::Value;
 
-use crate::{credentials::Credentials, storage::GcsStore};
+use crate::{
+    credentials::Credentials,
+    read_state::get,
+    storage::{GcsStore, escaped, generation_told},
+};
 
 /// How long a lock of a start not shown dead is waited for: longer than a
 /// start killed just now counts alive ([`sandcastle_core::ops::LEASE_LIVENESS`]).
@@ -69,6 +77,25 @@ fn object(prefix: &str) -> String {
 }
 
 impl RootLocks {
+    /// The lock `object` of `bucket` at its generation; `None`: there is none.
+    async fn lock(&self, bucket: &str, object: &str) -> anyhow::Result<Option<Versioned>> {
+        let base = self.base.trim_end_matches('/');
+        let object = escaped(object);
+        let url = format!("{base}/storage/v1/b/{bucket}/o/{object}?alt=media");
+        again::read("reading it", || async {
+            let answer = get(&self.credentials, &url).await?;
+            match answer.status {
+                StatusCode::NOT_FOUND => Ok(None),
+                s if s.is_success() => Ok(Some(Versioned {
+                    generation: generation_told(&answer.headers)?,
+                    value: answer.body,
+                })),
+                s => bail!("Cloud Storage answered {s}: {}", answer.text()),
+            }
+        })
+        .await
+    }
+
     /// Whose the lock of the bytes `lock` is.
     async fn owner(&self, request: &PlanRequest, lock: &[u8]) -> Result<LockOwner, StoreError> {
         let lock: Value = serde_json::from_slice(lock).unwrap_or_default();
@@ -88,11 +115,11 @@ impl LeftLocks for RootLocks {
         let shown = format!("gs://{bucket}/{object}");
         let end = self.clock.now() + LOCK_WAIT;
         loop {
-            let lock = match objects.read(&object) {
+            let lock = match self.lock(&bucket, &object).await {
                 Ok(Some(lock)) => lock,
                 Ok(None) => return Ok(true),
                 Err(e) => {
-                    eprintln!("the lock {shown}: {e}");
+                    eprintln!("the lock {shown}: {e:#}");
                     return Ok(false);
                 }
             };

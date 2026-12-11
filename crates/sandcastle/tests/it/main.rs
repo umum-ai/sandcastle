@@ -57,6 +57,7 @@ mod gcp_roots_launch;
 mod gcp_roots_lock;
 mod gcp_roots_lock_init;
 mod gcp_roots_lock_living;
+mod gcp_roots_lock_reads;
 mod gcp_roots_recovery;
 mod gcp_roots_saved_plan;
 mod gcp_roots_tick;

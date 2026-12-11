@@ -77,13 +77,13 @@ fn parts(source: &str) -> Option<(&str, String)> {
     Some((bucket, format!("{prefix}/{STATE_OBJECT}")))
 }
 
-impl GcsStates {
-    /// One `GET` of `url` with this process's token.
-    async fn get(&self, url: &str) -> Result<Answer> {
-        let token = heard(self.credentials.token()).await??;
-        whole(reqwest::Client::new().get(url).bearer_auth(token)).await
-    }
+/// One `GET` of `url` with the process's token.
+pub(crate) async fn get(credentials: &Credentials, url: &str) -> Result<Answer> {
+    let token = heard(credentials.token()).await??;
+    whole(reqwest::Client::new().get(url).bearer_auth(token)).await
+}
 
+impl GcsStates {
     /// The object's URL of `source`, refused when it is not listed or its
     /// bucket aliases or overlaps what runs write.
     fn judged(&self, source: &str) -> std::result::Result<(String, String), String> {
@@ -166,7 +166,7 @@ impl SharedStates for GcsStates {
             Ok((_, url)) => url,
             Err(problem) => return vec![problem],
         };
-        match self.get(&url).await {
+        match get(&self.credentials, &url).await {
             Ok(answer) => match answer.status {
                 s if s.is_success() => Vec::new(),
                 StatusCode::NOT_FOUND => vec![format!("{source} does not exist")],
@@ -186,7 +186,7 @@ impl SharedStates for GcsStates {
             self.no_writes(&bucket).await?;
         }
         let (what, url) = (format!("downloading {source}"), format!("{url}?alt=media"));
-        let answer = again::download(&what, || self.get(&url)).await?;
+        let answer = again::download(&what, || get(&self.credentials, &url)).await?;
         match answer.status {
             s if s.is_success() => Ok(answer.body),
             StatusCode::NOT_FOUND => bail!("it does not exist"),

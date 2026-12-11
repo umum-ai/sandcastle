@@ -67,6 +67,9 @@ pub enum Asked {
     TakeLock,
     TookLock,
     Unlock,
+    /// Its download of the lock the tool itself keeps on a state
+    /// (`default.tflock`).
+    ToolLock,
     /// Its upload of a build's context and that one's answer, the context
     /// written; its delete.
     Stage,
