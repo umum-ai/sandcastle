@@ -125,7 +125,9 @@ plugin cache go under the work directory.
 
 Each root's state is written on the run's record before its apply begins
 (`applying`) and after it (`applied`, or `failed` with the end of its
-output and its link, `/logs/roots.apply-<set id>/<n>/<id>`). That outcome counts from then
+output and its link, `/logs/roots.apply-<set id>/<n>/<id>`). Once the passes it caused
+are over the PR's reply shows it, whichever of them wrote the reply last ([the
+App](app.md#replies-and-how-they-are-published)). That outcome counts from then
 on, published by a pass or not (`roots/outcomes.rs`): a selection taken again
 (a push, a moved base) keeps each root applied by then selected and
 `applied_unmerged` with its set and merge commit, and a hand merge reports

@@ -55,14 +55,15 @@ impl Ops {
             run: None,
             holder: Some(self.me.clone()),
             posting: None,
+            again: false,
         };
         let key = reply.key();
         let recorded = put(&*self.store, &reply, 0)?.is_some();
-        let _claim = recorded.then(|| self.claimed(&key));
+        let claim = recorded.then(|| self.claimed(&key));
         let (id, answer, _) = self.command(&sender, command, issued_at, true).await?;
-        if recorded
+        if let Some(claim) = claim
             && self.comments.is_some()
-            && let Err(e) = self.advance(&key, false).await
+            && let Err(e) = self.move_on(&key, claim, false).await
         {
             eprintln!("the comment of request {id}: {e:#}");
         }

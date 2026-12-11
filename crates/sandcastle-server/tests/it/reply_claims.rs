@@ -217,3 +217,31 @@ async fn sandcastle_reconcile_posts_a_reply_never_written_and_edits_one_written(
     assert_eq!(block["status"], "ready");
     assert!(record(&h, 3402).ended);
 }
+
+/// `serve`'s POST of a create's reply is on its way when the seq comes to
+/// wait for an approval; `sandcastle reconcile` finds the reply claimed and is
+/// over. `serve`, once answered, edits the comment itself: no other pass runs.
+#[tokio::test]
+async fn a_publisher_goes_again_for_one_that_found_its_reply_claimed() {
+    let h = Harness::new();
+    h.change_stack("infra-new");
+    let reconcile = h.new_ops();
+    let release = h.comments.hold();
+    let (router, event) = (
+        h.router.clone(),
+        comment_event(3501, REPO, 1, "sandcastle create", h.now()),
+    );
+    let delivery = tokio::spawn(async move { deliver_to(router, &event).await });
+    h.comments.holding.notified().await;
+    let waiting = h.run("hello-1", 1).await;
+    assert_eq!(waiting.status, Status::AwaitingApproval);
+    assert_eq!(reconcile.publish().await, [] as [String; 0]);
+    release.send(()).unwrap();
+    assert_eq!(delivery.await.unwrap(), 202);
+
+    let body = reply(&h, 1, 3501).body;
+    assert!(body.contains("status: awaiting_approval"), "{body}");
+    assert_eq!(posts(&h), 1);
+    let shown = record(&h, 3501);
+    assert!(shown.shown && !shown.again, "{shown:?}");
+}

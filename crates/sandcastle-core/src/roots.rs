@@ -372,6 +372,7 @@ fn fresh(id: &str, pr: &RootPr, body: String, now: &str) -> Reply {
         shown: false,
         holder: None,
         posting: None,
+        again: false,
     }
 }
 

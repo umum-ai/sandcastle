@@ -299,6 +299,11 @@ publisher, however long it has been held: it is taken over only once its
 holder is dead, as the `Executor` tells (a holder it cannot tell dead counts
 as alive), never by time alone. So `serve` and `sandcastle reconcile` on
 one Store, or two tasks of one `serve`, never write the same reply at once.
+A publisher that finds the claim of a living holder goes on without it, and
+leaves word on the record (`again`) unless the reply is at its end: the
+holder, its claim released, reads the record and moves the reply on once
+more. So what the last of the publishers that overlapped had to show is shown
+by it or by the holder, with no later pass.
 
 A POST is settled before another is made. The record notes when it began
 (`posting`, on the instance's clock) before it is sent. A comment id answered
@@ -312,3 +317,11 @@ none shows it, it posts again only once the grace, 2 minutes on the
 instance's clock, has passed since the POST began. So a comment never gets
 a second reply within the grace, and a reply GitHub made, or listed, late
 within it is recorded, not doubled. A record is never removed.
+
+An edit whose answer was lost the same way, or was on its way from a holder
+found dead, may still be made by GitHub, over a newer one. The record keeps
+since when (`posting`, beside the comment's id), and until the grace has
+passed, and once after it, each pass reads the comment, also of a reply shown
+or at its end, and edits it again when it shows another body than the
+record's. A holder taken for dead whose edit is answered after all finds the
+record moved on, and does so itself.

@@ -44,8 +44,7 @@ impl HttpGitHub {
     ///
     /// # Errors
     ///
-    /// When the request fails or GitHub refuses it. The errors name the URL
-    /// and the status, never the token.
+    /// As [`HttpGitHub::comment`]'s.
     pub async fn edit_comment(&self, repo: &str, id: u64, body: &str) -> anyhow::Result<()> {
         let url = format!("{}/repos/{repo}/issues/comments/{id}", self.base);
         let response = self
@@ -55,8 +54,11 @@ impl HttpGitHub {
             .await
             .with_context(|| format!("PATCH {url}"))?;
         let status = response.status();
+        if definite(status) {
+            return Err(Refused(format!("PATCH {url}: {status}")).into());
+        }
         if !status.is_success() {
-            bail!("PATCH {url}: {status}");
+            bail!("PATCH {url}: {status}, the edit may still be made");
         }
         Ok(())
     }

@@ -72,7 +72,8 @@ In `roots/`, by subject: selection and pushes `pushes`, `stale`, `moves`,
 `config`, `fake`; approvals `approvals`, `refusals`; the merge commit
 `merges`; plans `plan`, `dependents`, `void_sets`, and a dead plan run
 `recovery`; applies `apply`, `apply_once`, `apply_void`, `apply_faults`, and
-what counts as applied `admission`, a failed one planned again `failed`; holds `lock`, `unlock`; the base
+what counts as applied `admission`, a failed one planned again `failed`; what
+the reply shows after edits that overlapped or were lost `last_edit`; holds `lock`, `unlock`; the base
 `merge_advance`, `moved_base`, `overlaps`; drift `drift`, `drift_lost`,
 `drift_plan`; the flow with no command `flow`, `flow_*`; tokens `tokens`;
 status `status`; a run replaced while its tool ran `replaced`; what a run of each

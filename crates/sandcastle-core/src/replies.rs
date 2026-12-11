@@ -21,7 +21,10 @@
 //! claimed; a pass claims it by a conditional write, and only while no one
 //! holds it or its holder is dead (the `Executor` tells, as for a receipt's
 //! admitter): a live holder's claim is never taken, however old. The claim
-//! is released once the outcome is recorded.
+//! is released once the outcome is recorded. A pass that finds a live holder
+//! leaves it word ([`Reply::again`]), and the holder, its claim released,
+//! moves the reply on once more: so what that pass had to show is shown, by
+//! the one or the other ([`Ops::move_on`](crate::ops::Ops)).
 //!
 //! Each reply is posted with a last line of its own, [`marker`], and its
 //! POST is settled before another is made: the record notes when it began
@@ -31,7 +34,9 @@
 //! comments and records a bot's comment ending with the marker as the reply,
 //! and posts again only once [`POST_GRACE`] has passed since the POST began
 //! and still none shows it. An edit whose answer was lost is recognised on
-//! the recorded comment, which already shows the body.
+//! the recorded comment, which already shows the body; GitHub may also make it
+//! later, over a newer one, so every pass reads that comment until
+//! [`POST_GRACE`] has passed, and edits it again when it shows another body.
 
 use std::time::Duration;
 
@@ -105,9 +110,14 @@ pub struct Reply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<String>,
     /// When the POST of the reply comment began, on the injected clock,
-    /// while its outcome is unknown.
+    /// while its outcome is unknown; with a [`Reply::comment`], when the
+    /// answer of an edit of it was last given up, until [`POST_GRACE`] after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posting: Option<Duration>,
+    /// A publisher found the reply claimed since its holder claimed it: the
+    /// holder moves it on once more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
 }
 
 impl Reply {
@@ -231,6 +241,32 @@ pub(crate) fn put(
         Err(StoreError::Conflict(_)) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// Records on `reply`'s record what its publisher made of the comment:
+/// `reply` as it is if the record is still at `generation`, else the comment,
+/// and that it shows the body only if that is still the one owed, on the
+/// record another wrote meanwhile (a newer body, [`Reply::again`], a claim
+/// taken over).
+fn settle(store: &dyn Store, reply: &Reply, mut generation: u64) -> Result<(), StoreError> {
+    let mut settled = reply.clone();
+    while put(store, &settled, generation)?.is_none() {
+        let Some((at, now)) = read(store, &reply.key())? else {
+            return Ok(());
+        };
+        generation = at;
+        settled = Reply {
+            comment: now.comment.or(reply.comment),
+            shown: reply.shown && now.body == reply.body,
+            posting: if now.holder == reply.holder {
+                reply.posting
+            } else {
+                now.posting
+            },
+            ..now
+        };
+    }
+    Ok(())
 }
 
 /// Whether the comment body GitHub shows is `body`, line endings aside.

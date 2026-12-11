@@ -344,7 +344,7 @@ impl Ops {
         let id = reply_id(basis);
         owe_reply(&*self.store, basis, pr, &rfc3339(self.clock.now()))?;
         let written = match self.claim(&id).await {
-            Ok(Some(_claim)) => self.advance(&id, false).await.map(drop),
+            Ok(Some(claim)) => self.move_on(&id, claim, false).await.map(drop),
             Ok(None) => Ok(()),
             Err(e) => Err(e),
         };

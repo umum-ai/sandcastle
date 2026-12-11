@@ -41,6 +41,7 @@ mod flow_outcomes;
 mod flow_waits;
 mod flow_world;
 mod holding;
+mod last_edit;
 mod lock;
 mod merge_advance;
 mod merges;

@@ -10,7 +10,7 @@ use crate::{
 
 use super::{
     COMMENT, MAY_NOT_HAVE_RUN, POST_GRACE, Privileged, REPLIES, Reply, marker, put, read, same,
-    shown, yaml,
+    settle, shown, yaml,
 };
 
 impl Ops {
@@ -32,7 +32,7 @@ impl Ops {
         if put(&*self.store, &reply, 0)?.is_none() {
             return Ok(false);
         }
-        let _claim = self.claimed(&id);
+        let claim = self.claimed(&id);
         fault!(self.faults, "after-reply-record");
         if let Some(run) = reply.run.clone().filter(|_| !reply.ended) {
             let on = reply.issue().ok();
@@ -45,7 +45,7 @@ impl Ops {
             reply.ended = true;
             put(&*self.store, &reply, generation)?;
         }
-        if let Err(e) = self.advance(&id, false).await {
+        if let Err(e) = self.move_on(&id, claim, false).await {
             eprintln!("the reply to comment {id}: {e:#}");
         }
         Ok(true)
@@ -125,7 +125,7 @@ impl Ops {
                 eprintln!("the reply to comment {id}: {name}: {e}");
             }
         }
-        if reply.shown {
+        if reply.shown && reply.posting.is_none() {
             return Ok(None);
         }
         // a push whose delivery has not come shows no plan of the old head,
@@ -153,7 +153,8 @@ impl Ops {
     /// the issue is not edited at all. A POST is recorded as begun before it
     /// is sent; one whose answer was lost and whose comment the issue does
     /// not show is made again only [`POST_GRACE`] after it began: until
-    /// then nothing is written (`None`).
+    /// then nothing is written (`None`). An edit whose answer was lost is
+    /// recorded the same way and looked for until then.
     async fn show(
         &self,
         mut generation: u64,
@@ -165,6 +166,7 @@ impl Ops {
         let (repo, number) = (issue.repo.as_str(), issue.number);
         let id = reply.key();
         let marker = marker(&id);
+        let began = self.clock.now();
         let body = format!("{}\n\n{marker}", reply.body);
         let mut shows = None;
         if look || reply.posting.is_some() {
@@ -193,11 +195,10 @@ impl Ops {
         }
         let line = match reply.comment {
             None => {
-                let now = self.clock.now();
-                if reply.posting.is_some_and(|began| now < began + POST_GRACE) {
+                if reply.posting.is_some_and(|post| began < post + POST_GRACE) {
                     return Ok(None);
                 }
-                reply.posting = Some(now);
+                reply.posting = Some(began);
                 generation = put(&*self.store, &reply, generation)?
                     .ok_or_else(|| anyhow::anyhow!("its record changed meanwhile"))?;
                 let what = format!("a comment on {}", reply.basis);
@@ -207,26 +208,37 @@ impl Ops {
                     // GitHub's refusal: nothing was posted, a later attempt posts
                     Err(e) if e.downcast_ref::<Refused>().is_some() => {
                         reply.posting = None;
-                        put(&*self.store, &reply, generation)?;
+                        settle(&*self.store, &reply, generation)?;
                         return Err(e);
                     }
                     Err(e) => return Err(e),
                 };
                 (reply.comment, reply.posting) = (Some(posted), None);
-                format!("reply to comment {id}: comment {posted}")
+                Some(format!("reply to comment {id}: comment {posted}"))
             }
             Some(c) if shows.as_deref().is_some_and(|s| same(s, &body)) => {
-                format!("reply to comment {id}: comment {c}")
+                (!reply.shown).then(|| format!("reply to comment {id}: comment {c}"))
             }
             Some(c) => {
                 let what = format!("the edit of comment {c} on {}", reply.basis);
-                self.bounded(&what, comments.edit(repo, c, &body)).await?;
-                format!("reply to comment {id}: edited comment {c}")
+                if let Err(e) = self.bounded(&what, comments.edit(repo, c, &body)).await {
+                    if e.downcast_ref::<Refused>().is_none() {
+                        // GitHub may still make it, over a later one
+                        reply.posting = Some(self.clock.now());
+                        settle(&*self.store, &reply, generation)?;
+                    }
+                    return Err(e);
+                }
+                Some(format!("reply to comment {id}: edited comment {c}"))
             }
         };
-        reply.shown = true;
-        put(&*self.store, &reply, generation)?;
-        Ok(Some(line))
+        let over = reply.posting.is_some_and(|lost| began >= lost + POST_GRACE);
+        if line.is_some() || over {
+            reply.posting = reply.posting.filter(|_| !over);
+            reply.shown = true;
+            settle(&*self.store, &reply, generation)?;
+        }
+        Ok(line)
     }
 
     /// Runs the privileged command `run` as `actor`, by the command
@@ -289,14 +301,17 @@ impl Ops {
             let id = &key[REPLIES.len()..];
             // a PR's roots reply never ends: it is owed while not shown
             let owed = read(&*self.store, id).map(|r| {
-                r.is_some_and(|(_, r)| !r.shown || !(r.ended || r.surface == crate::roots::ROOTS))
+                r.is_some_and(|(_, r)| {
+                    let over = r.ended || r.surface == crate::roots::ROOTS;
+                    !(r.shown && over && r.posting.is_none())
+                })
             });
             let claim = match owed {
                 Ok(true) => self.claim(id).await,
                 Ok(false) => continue,
                 Err(e) => Err(e.into()),
             };
-            let _claim = match claim {
+            let claim = match claim {
                 Ok(Some(claim)) => claim,
                 Ok(None) => continue,
                 Err(e) => {
@@ -304,7 +319,7 @@ impl Ops {
                     continue;
                 }
             };
-            match self.advance(id, true).await {
+            match self.move_on(id, claim, true).await {
                 Ok(line) => done.extend(line),
                 Err(e) => eprintln!("the reply to comment {id}: {e:#}"),
             }

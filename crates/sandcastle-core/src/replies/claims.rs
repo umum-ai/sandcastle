@@ -41,19 +41,65 @@ impl Ops {
     }
 
     /// Claims the reply `id` for this process: `None` when there is no such
-    /// reply, another write came first, or its holder lives (another task
-    /// of this process, or another process, whatever the time). A holder
-    /// the `Executor` cannot tell dead counts as alive.
+    /// reply, or its holder lives (another task of this process, or another
+    /// process, whatever the time), which then goes once more
+    /// ([`super::Reply::again`]) when the body may still change. A holder the
+    /// `Executor` cannot tell dead counts as alive. An edit a dead one had on
+    /// its way may still be made.
     pub(crate) async fn claim(&self, id: &str) -> anyhow::Result<Option<Claim<'_>>> {
-        let Some((generation, mut reply)) = read(&*self.store, id)? else {
-            return Ok(None);
-        };
-        if let Some(holder) = &reply.holder
-            && (*holder == self.me || !matches!(self.executor.alive(holder).await, Ok(false)))
-        {
-            return Ok(None);
+        let store = &*self.store;
+        loop {
+            let Some((generation, mut reply)) = read(store, id)? else {
+                return Ok(None);
+            };
+            if let Some(holder) = &reply.holder {
+                if *holder == self.me || !matches!(self.executor.alive(holder).await, Ok(false)) {
+                    if reply.again || reply.ended || reply.run.is_some() {
+                        return Ok(None);
+                    }
+                    reply.again = true;
+                    if put(store, &reply, generation)?.is_some() {
+                        return Ok(None);
+                    }
+                    continue;
+                }
+                if reply.comment.is_some() {
+                    reply.posting = Some(self.clock.now());
+                }
+            }
+            (reply.holder, reply.again) = (Some(self.me.clone()), false);
+            if put(store, &reply, generation)?.is_some() {
+                return Ok(Some(self.claimed(id)));
+            }
         }
-        reply.holder = Some(self.me.clone());
-        Ok(put(&*self.store, &reply, generation)?.map(|_| self.claimed(id)))
+    }
+
+    /// Moves the reply `id` on under `claim` ([`Ops::advance`]), then, the
+    /// claim released, once more while another publisher left word that it
+    /// found the claim taken, or the record owes another body than the one
+    /// GitHub was given: the last line written, or the last attempt's error.
+    pub(crate) async fn move_on<'a>(
+        &'a self,
+        id: &str,
+        mut claim: Claim<'a>,
+        look: bool,
+    ) -> anyhow::Result<Option<String>> {
+        let mut written = None;
+        loop {
+            // boxed: the callers' futures hold this one
+            let line = Box::pin(self.advance(id, look)).await;
+            // released first: whoever finds it claimed left word before this read
+            drop(claim);
+            let wrote = matches!(line, Ok(Some(_)));
+            let line = line.map(|l| l.or_else(|| written.take()));
+            let owed = read(&*self.store, id)?.is_some_and(|(_, r)| r.again || wrote && !r.shown);
+            if !owed {
+                return line;
+            }
+            let Some(next) = self.claim(id).await? else {
+                return line;
+            };
+            (claim, written) = (next, line.unwrap_or_default());
+        }
     }
 }
