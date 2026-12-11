@@ -4,6 +4,7 @@
 //! once the passes after the publication ran.
 
 use sandcastle_core::{faults::Faults, staging::Status};
+use sandcastle_gcp::double::faults::{Asked, Fault};
 use serde_json::{Value, json};
 
 use crate::gcp_removal::{launched, launches, left};
@@ -12,7 +13,7 @@ use crate::gcp_world::{
     assets::SITE,
     exchange, rest,
     secrets::{TOKEN_SECRET, built_with},
-    walk::{approve, create, destroyed, last_execution, pass},
+    walk::{approve, create, destroyed, last_execution, pass, repeating},
 };
 
 const NAME: &str = "first";
@@ -85,8 +86,8 @@ async fn gcp_removal_late_asset_leaves_no_artifact_entry_or_tag() {
 }
 
 /// The approved create's asset build, with `builder-access-token`, held on
-/// Cloud Build, its first poll answered `503`: its end unknown, the
-/// execution fails `build` and keeps the claim, the staged context and the
+/// Cloud Build, its polls answered `503` until none is made any more: its
+/// end unknown, the execution fails `build` and keeps the claim, the staged context and the
 /// token's version for the queued build. Destroyed, a pass keeps them while
 /// the build is queued; once Cloud Build publishes the bundle, the remover
 /// the next pass launches deletes the context, the version, the artifact,
@@ -99,11 +100,32 @@ async fn gcp_removal_late_asset_whose_poll_failed_leaves_nothing() {
     let serve = stand.serve(Faults::default());
     let waiting = create(&stand, &serve, NAME, json!({})).await;
     stand.google.build.hold_builds();
-    stand.google.build.unavailable(1);
-    let failed = approve(&stand, &serve, &waiting.approval.unwrap().id)
-        .await
-        .1;
+    let faults = &stand.google.faults;
+    faults.meet(Asked::Build, Fault::Status(503), usize::MAX);
+    let approval = waiting.approval.unwrap();
+    let approved = approve(&stand, &serve, &approval.id);
+    let failed = repeating(&stand, approved).await.1;
     assert_eq!(failed.status, Status::Failed, "{failed:?}");
+    let error = failed.error.unwrap();
+    assert_eq!(error.step, "build", "{error:?}");
+    let build = stand.google.build.builds()[0]["id"].clone();
+    let polled = format!(
+        "reading the Cloud Build build {}: asked ",
+        build.as_str().unwrap()
+    );
+    assert!(error.message.contains(&polled), "{}", error.message);
+    assert!(
+        error.message.contains("the last time: answered 503"),
+        "{}",
+        error.message
+    );
+    let polls = faults
+        .asked()
+        .iter()
+        .filter(|a| **a == Asked::Build)
+        .count();
+    assert!(polls > 2, "{polls}");
+    faults.meet(Asked::Build, Fault::Status(503), 0);
     assert_eq!(kept(&stand), (1, 1), "the queued build keeps its inputs");
     destroyed(&stand, &serve, NAME).await;
     let build = stand.google.build.builds()[0].clone();

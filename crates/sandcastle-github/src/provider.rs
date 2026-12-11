@@ -19,11 +19,11 @@ use crate::{HttpGitHub, installations::Grant, unpack};
 #[async_trait]
 impl GitHub for HttpGitHub {
     async fn default_branch(&self, repo: &str) -> anyhow::Result<String> {
-        let Answer { status, body, .. } = self.asked(repo, &[], false).await?;
-        if !status.is_success() {
-            bail!("GET {repo}: {status} {}", String::from_utf8_lossy(&body));
+        let answer = self.asked(repo, &[], false).await?;
+        if !answer.status.is_success() {
+            bail!("GET {repo}: {} {}", answer.status, answer.text());
         }
-        let value: Value = serde_json::from_slice(&body)?;
+        let value: Value = serde_json::from_slice(&answer.body)?;
         value["default_branch"]
             .as_str()
             .map(str::to_owned)

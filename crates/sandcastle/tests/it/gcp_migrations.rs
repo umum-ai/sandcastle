@@ -38,8 +38,8 @@ pub const SHORT: &str = "sc-first-hello-migrate";
 pub const MIGRATE: &str = "projects/p/locations/europe-west1/jobs/sc-first-hello-migrate";
 
 /// The labels of `NAME`'s migration job, and of another staging's.
-const OWN: [(&str, &str); 2] = [("sandcastle", NAME), ("sandcastle-instance", "sc")];
-const ANOTHERS: [(&str, &str); 2] = [("sandcastle", "other"), ("sandcastle-instance", "sc")];
+pub const OWN: [(&str, &str); 2] = [("sandcastle", NAME), ("sandcastle-instance", "sc")];
+pub const ANOTHERS: [(&str, &str); 2] = [("sandcastle", "other"), ("sandcastle-instance", "sc")];
 
 /// The stand, its stack declaring hello's migration job of `tasks` tasks,
 /// and its `serve`.
@@ -59,11 +59,25 @@ pub fn runs_of(stand: &Stand, job: &str) -> Vec<Ran> {
 /// Moves the clock a second at a time while something sleeps on it within
 /// 5 s, until an execution of converge ends: what it ended with.
 pub async fn drive(stand: &Stand) -> Ended {
+    driven(stand, stand.finished(), || {}).await
+}
+
+/// Moves the clock as [`drive`] does until `ended`, `tick` called before
+/// each move.
+pub async fn driven<T>(stand: &Stand, ended: impl Future<Output = T>, mut tick: impl FnMut()) -> T {
+    let mut ended = std::pin::pin!(ended);
+    let sleeping = async || {
+        let clock = &stand.clock;
+        clock.until_sleeping_within(Duration::from_secs(5)).await;
+        // and each has seen the time
+        clock.until_sleeping(1).await;
+    };
     loop {
         tokio::select! {
             biased;
-            ended = stand.finished() => return ended,
-            () = stand.clock.until_sleeping_within(Duration::from_secs(5)) => {
+            ended = &mut ended => return ended,
+            () = sleeping() => {
+                tick();
                 stand.clock.advance(Duration::from_secs(1));
             }
         }
@@ -82,7 +96,7 @@ pub async fn opened(serve: &Serve, link: &str) -> String {
 
 /// A create of `NAME` that approves nothing (the stack approved by a ready
 /// staging `warm` first), its migration held: the execution of the job.
-async fn held(stand: &Arc<Stand>, serve: &Serve) -> Ran {
+pub async fn held(stand: &Arc<Stand>, serve: &Serve) -> Ran {
     hold(stand, serve, Migrations::Hold).await;
     stand.migration().await
 }
@@ -315,7 +329,7 @@ async fn called(stand: &Stand, method: reqwest::Method, path: &str) -> (u16, Val
 
 /// `result` failed at `migrate`, its message Sandcastle's own: it names the
 /// job and says `why`, and stands alone where an output would.
-fn refused(result: &ResultBlock, why: &str) {
+pub fn refused(result: &ResultBlock, why: &str) {
     assert_eq!(result.status, Status::Failed, "{result:?}");
     let error = result.error.clone().unwrap();
     assert_eq!(error.step, "migrate", "{result:?}");
@@ -325,7 +339,7 @@ fn refused(result: &ResultBlock, why: &str) {
 }
 
 /// Nobody asked Cloud Logging for the execution `ran`.
-fn unasked(stand: &Stand, ran: &Ran) {
+pub fn unasked(stand: &Stand, ran: &Ran) {
     let asked = stand.google.logging.requests();
     let of_it = |r: &&Value| r["filter"].as_str().unwrap().contains(&ran.name);
     assert_eq!(asked.iter().find(of_it), None);
@@ -333,7 +347,7 @@ fn unasked(stand: &Stand, ran: &Ran) {
 
 /// For 3 s `NAME`'s seq `seq` runs on and `only` is the one execution of its
 /// job, still running.
-async fn waits(stand: &Stand, serve: &Serve, seq: u64, only: &Ran) {
+pub async fn waits(stand: &Stand, serve: &Serve, seq: u64, only: &Ran) {
     for _ in 0..3 {
         let clock = &stand.clock;
         clock.until_sleeping_within(Duration::from_secs(1)).await;
@@ -419,22 +433,6 @@ async fn a_job_found_changed_after_its_start_fails_the_migration_and_shows_no_ou
         unasked(&stand, &ran);
         assert_eq!(runs_of(&stand, MIGRATE), [ran]);
     }
-}
-
-/// The one read of the job after its start fails: the execution is awaited all
-/// the same, and only then the migration fails, as not confirmed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_migration_whose_job_cannot_be_read_again_fails_once_its_execution_ended() {
-    let (stand, serve) = stand(1).await;
-    let unread: Change = |runs| runs.fail_runs(StatusCode::SERVICE_UNAVAILABLE);
-    stand.google.run.before_run(MIGRATE, unread);
-    let ran = held(&stand, &serve).await;
-    waits(&stand, &serve, 1, &ran).await;
-    stand.google.run.end(&ran.name, End::Succeeded);
-    let result = drive(&stand).await.result.unwrap();
-    refused(&result, "could not be confirmed");
-    unasked(&stand, &ran);
-    assert_eq!(runs_of(&stand, MIGRATE), [ran]);
 }
 
 /// The job deleted with its execution right after the start: nothing is left

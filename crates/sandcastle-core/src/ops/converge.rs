@@ -28,9 +28,10 @@ use crate::{
 };
 
 use super::{
-    admission::{Finish, Waiting, closing, finish, supersede},
+    admission::{Finish, Waiting, closing, finish, holds, supersede},
     journal::log_wait,
     lease::crash,
+    read,
     run::Run,
 };
 
@@ -195,6 +196,11 @@ pub(super) fn within(stop: Stop) -> anyhow::Error {
     }
 }
 
+/// The end of an execution that no longer holds the lease of `name`.
+fn lost(name: &str) -> anyhow::Error {
+    anyhow::anyhow!("staging {name}: another execution holds the lease")
+}
+
 impl Converge {
     /// The approved config now (`None` while nothing is).
     fn runtime(&self) -> anyhow::Result<Option<Config>> {
@@ -214,7 +220,8 @@ impl Converge {
     /// the top. The terminal status is written only while its seq is the
     /// latest, in the write that releases the lease. A seq that fails once
     /// GitHub refused this execution's token ([`GitHub::refused`]) is not
-    /// failed: the execution ends as a crash, its lease held.
+    /// failed, nor is one a fault of the Store stopped: the execution ends
+    /// as a crash, its lease held.
     ///
     /// Each seq's sources (the stack, `repos`, the services) are those of
     /// the config it was admitted under, which its pins were resolved
@@ -231,16 +238,26 @@ impl Converge {
     pub async fn run(&self, name: &str, launched: u64) -> anyhow::Result<ResultBlock> {
         let held = again::reading(self.clock.clone(), self.held(name, launched));
         let result = if self.renews {
-            let mut renewing = self.renewing(name);
-            let result = tokio::select! {
-                biased;
-                result = held => result,
-                _ = renewing.join_next() => return Err(anyhow::anyhow!(
-                    "staging {name}: another execution holds the lease"
-                )),
-            };
-            renewing.shutdown().await;
-            result
+            let mut held = std::pin::pin!(held);
+            loop {
+                let mut renewing = self.renewing(name);
+                tokio::select! {
+                    biased;
+                    result = &mut held => {
+                        renewing.shutdown().await;
+                        break result;
+                    }
+                    _ = renewing.join_next() => {}
+                }
+                // a renewal between the wait for an approval this run wrote
+                // and the lease it took again as the approval was there
+                // already found none: renewed anew
+                if let Ok(journal) = read(&*self.store, name)
+                    && !journal.is_some_and(|(_, j)| holds(&j, &self.execution))
+                {
+                    return Err(lost(name));
+                }
+            }
         } else {
             held.await
         };
@@ -261,7 +278,6 @@ impl Converge {
         // a config approved later applies to the next execution.
         let runtime = self.runtime()?;
         fault!(self.faults, "after-lease");
-        let lost = || anyhow::anyhow!("staging {name}: another execution holds the lease");
         // The first seq whose log this execution has yet to end.
         let mut from = journal.lease.as_ref().map_or(launched, |l| l.seq);
         loop {
@@ -276,7 +292,7 @@ impl Converge {
                 runtime_of(&mut config, now);
             }
             if !self.enter(name, seq)? {
-                return Err(lost());
+                return Err(lost(name));
             }
             let run = Run {
                 c: self,
@@ -315,7 +331,7 @@ impl Converge {
                     journal = *newer;
                     continue;
                 }
-                Err(Stop::Lost) => return Err(lost()),
+                Err(Stop::Lost) => return Err(lost(name)),
                 Err(Stop::Store(e)) => {
                     return Err(e.context(format!("staging {name} seq {seq}: the Store failed")));
                 }
@@ -362,7 +378,7 @@ impl Converge {
                     }
                     journal = newer;
                 }
-                Finish::Lost => return Err(lost()),
+                Finish::Lost => return Err(lost(name)),
             }
         }
     }

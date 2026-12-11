@@ -102,10 +102,13 @@ async fn an_answer_of_the_token_service_that_cannot_be_read_is_never_shown() {
         assert!(error.message.contains(&site), "{}", error.message);
         let exchange = error.message.contains("the token service");
         assert!(exchange, "{}", error.message);
-        assert_eq!(
-            stand.google.faults.asked()[before..],
-            [Asked::Challenge, Asked::RegistryToken]
+        let asked = stand.google.faults.asked().split_off(before);
+        assert!(
+            asked.ends_with(&[Asked::Challenge, Asked::RegistryToken]),
+            "{asked:?}"
         );
+        let exchanges = asked.iter().filter(|a| **a == Asked::RegistryToken);
+        assert_eq!(exchanges.count(), 1, "{asked:?}");
         let full = opened(&serve, &error.links[0]).await;
         assert!(full.contains("the token service"), "{full}");
         let shown = serde_json::to_string(&result).unwrap() + &full;

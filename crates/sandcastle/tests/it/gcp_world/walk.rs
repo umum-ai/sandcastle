@@ -3,6 +3,8 @@
 //! both to `ready`, a destroy; a pass of `sandcastle reconcile`; the bot's
 //! comments.
 
+use std::time::Duration;
+
 use axum::body::Body;
 use http_body_util::BodyExt;
 use sandcastle_core::staging::{ResultBlock, Status};
@@ -10,6 +12,32 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::{AGENT, APPROVER, Serve, Stand, exchange, rest};
+
+/// What `run` gives, the clock moved on after each fault the double's
+/// requests meet, until the next request: over the pause of a read that is
+/// asked again, and never past a limit of something else.
+pub async fn repeating<T>(stand: &Stand, run: impl Future<Output = T>) -> T {
+    let (faults, clock) = (&stand.google.faults, &stand.clock);
+    let pauses = async {
+        loop {
+            faults.met().await;
+            let asked = faults.asked().len();
+            // the pause, beside the renewal of the lease
+            while tokio::select! {
+                biased;
+                () = faults.more(asked) => false,
+                () = clock.until_sleeping(2) => true,
+            } {
+                clock.advance(Duration::from_secs(1));
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        done = run => done,
+        () = pauses => unreachable!("it has no end"),
+    }
+}
 
 /// The create of `name` with `overrides`: the result its execution ended
 /// with.

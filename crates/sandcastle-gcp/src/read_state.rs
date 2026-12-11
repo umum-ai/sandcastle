@@ -10,15 +10,19 @@
 //! first asks Google, with `buckets.testIamPermissions`, for its own write
 //! permissions on the bucket and refuses on any, or on no answer;
 //! `sandcastle import` reads with its operator's credentials, unchecked.
+//! In a staging's run that question, then the download, are asked again
+//! after a fault that may pass ([`sandcastle_core::again`]).
 
 use std::{sync::Arc, time::Duration};
 
-use anyhow::{Context, bail};
+use anyhow::bail;
 use async_trait::async_trait;
-use reqwest::{Method, StatusCode};
+use reqwest::StatusCode;
 use sandcastle_core::{
+    again::{self, heard},
+    answer::{Answer, unanswered, whole},
     clock::Clock,
-    providers::{Result, SharedStates},
+    providers::{Passing, Result, SharedStates, refused},
 };
 use serde::Deserialize;
 
@@ -35,8 +39,8 @@ pub const WRITES: [&str; 6] = [
     "storage.buckets.setIamPolicy",
 ];
 
-/// How long a read waits on the injected clock for Google's answer to its
-/// `buckets.testIamPermissions`: past it, no answer.
+/// How long one attempt of a read's `buckets.testIamPermissions` waits on
+/// the injected clock for Google's whole answer.
 pub const PERMISSIONS_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The object of a `gcs` backend's state under `prefix`.
@@ -74,13 +78,10 @@ fn parts(source: &str) -> Option<(&str, String)> {
 }
 
 impl GcsStates {
-    /// A `GET` of `url` with this process's token: the status and body.
-    async fn get(&self, url: &str) -> Result<(StatusCode, Vec<u8>)> {
-        let token = self.credentials.token().await?;
-        let request = reqwest::Client::new().request(Method::GET, url);
-        let answer = request.bearer_auth(token).send().await?;
-        let status = answer.status();
-        Ok((status, answer.bytes().await?.to_vec()))
+    /// One `GET` of `url` with this process's token.
+    async fn get(&self, url: &str) -> Result<Answer> {
+        let token = heard(self.credentials.token()).await??;
+        whole(reqwest::Client::new().get(url).bearer_auth(token)).await
     }
 
     /// The object's URL of `source`, refused when it is not listed or its
@@ -111,6 +112,21 @@ impl GcsStates {
         ))
     }
 
+    /// One attempt of the `buckets.testIamPermissions` at `url`, its silence
+    /// left to [`PERMISSIONS_DEADLINE`].
+    async fn tested(&self, url: &str) -> Result<Tested> {
+        let token = self.credentials.token().await?;
+        let answer = reqwest::Client::new().get(url).bearer_auth(token).send();
+        let answer = answer.await.map_err(unanswered)?;
+        let status = answer.status();
+        let body = answer.bytes().await.map_err(unanswered)?;
+        if !status.is_success() {
+            let said = format!("Cloud Storage answered {status}");
+            return Err(refused(status.as_u16(), said));
+        }
+        Ok(serde_json::from_slice(&body)?)
+    }
+
     /// Refuses when this identity holds a write permission on `bucket`, or
     /// Google gives no answer.
     async fn no_writes(&self, bucket: &str) -> Result<()> {
@@ -120,20 +136,19 @@ impl GcsStates {
             "{base}/storage/v1/b/{bucket}/iam/testPermissions?{}",
             asked.join("&")
         );
-        let unanswered = || format!("no answer to this identity's permissions on gs://{bucket}");
-        let (status, body) = tokio::select! {
-            biased;
-            answer = self.get(&url) => answer.with_context(unanswered)?,
-            () = self.clock.sleep(PERMISSIONS_DEADLINE) => bail!(
-                "{} within {}s",
-                unanswered(),
-                PERMISSIONS_DEADLINE.as_secs()
-            ),
-        };
-        if !status.is_success() {
-            bail!("{}: Cloud Storage answered {status}", unanswered());
-        }
-        let tested: Tested = serde_json::from_slice(&body).with_context(unanswered)?;
+        let what = format!("no answer to this identity's permissions on gs://{bucket}");
+        let tested = again::read(&what, || async {
+            tokio::select! {
+                biased;
+                tested = self.tested(&url) => tested,
+                () = self.clock.limit(PERMISSIONS_DEADLINE) => Err(Passing(format!(
+                    "none within {}s",
+                    PERMISSIONS_DEADLINE.as_secs()
+                ))
+                .into()),
+            }
+        })
+        .await?;
         if !tested.permissions.is_empty() {
             bail!(
                 "this identity holds a write on gs://{bucket}: {}",
@@ -152,11 +167,13 @@ impl SharedStates for GcsStates {
             Err(problem) => return vec![problem],
         };
         match self.get(&url).await {
-            Ok((status, _)) if status.is_success() => Vec::new(),
-            Ok((StatusCode::NOT_FOUND, _)) => vec![format!("{source} does not exist")],
-            Ok((status, _)) => vec![format!(
-                "{source} cannot be judged: Cloud Storage answered {status}"
-            )],
+            Ok(answer) => match answer.status {
+                s if s.is_success() => Vec::new(),
+                StatusCode::NOT_FOUND => vec![format!("{source} does not exist")],
+                s => vec![format!(
+                    "{source} cannot be judged: Cloud Storage answered {s}"
+                )],
+            },
             Err(e) => vec![format!("{source} cannot be judged: {e:#}")],
         }
     }
@@ -168,15 +185,13 @@ impl SharedStates for GcsStates {
         if self.check {
             self.no_writes(&bucket).await?;
         }
-        let (status, body) = self.get(&format!("{url}?alt=media")).await?;
-        match status {
-            s if s.is_success() => Ok(body),
+        let (what, url) = (format!("downloading {source}"), format!("{url}?alt=media"));
+        let answer = again::download(&what, || self.get(&url)).await?;
+        match answer.status {
+            s if s.is_success() => Ok(answer.body),
             StatusCode::NOT_FOUND => bail!("it does not exist"),
             // an error's body holds nothing of the object
-            s => bail!(
-                "Cloud Storage answered {s}: {}",
-                String::from_utf8_lossy(&body).trim()
-            ),
+            s => bail!("Cloud Storage answered {s}: {}", answer.text()),
         }
     }
 }

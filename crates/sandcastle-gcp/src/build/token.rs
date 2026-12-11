@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use base64::Engine as _;
-use reqwest::Method;
 use sandcastle_core::{
     config::BUILDER_ACCESS_TOKEN,
     providers::{BuildRequest, Result},
@@ -75,7 +74,7 @@ impl CloudBuild {
     /// Destroys the token secret's version `version`.
     pub(super) async fn destroy(&self, version: &str) -> Result<()> {
         let url = format!("{}/versions/{version}:destroy", self.token_secret()?);
-        self.ok(Method::POST, &url, Some(&json!({}))).await?;
+        self.ok(&url, &json!({})).await?;
         Ok(())
     }
 
@@ -85,7 +84,7 @@ impl CloudBuild {
         let data = base64::engine::general_purpose::STANDARD.encode(token);
         let body = json!({"payload": {"data": data}});
         let url = format!("{}:addVersion", self.token_secret()?);
-        let added = self.ok(Method::POST, &url, Some(&body)).await?;
+        let added = self.ok(&url, &body).await?;
         let added: Version = serde_json::from_str(&added)
             .with_context(|| format!("POST {url}: no secret version: {added}"))?;
         // the name holds the project's number: its last segment is the version
@@ -111,7 +110,7 @@ impl CloudBuild {
         );
         let lifetime = format!("{}s", LIFETIME.as_secs());
         let body = json!({"scope": [SCOPE], "lifetime": lifetime});
-        let answer = self.ok(Method::POST, &url, Some(&body)).await?;
+        let answer = self.ok(&url, &body).await?;
         // the answer holds the token: no error quotes it
         let Ok(minted) = serde_json::from_str::<Minted>(&answer) else {
             bail!("POST {url}: the answer is no access token");
@@ -121,10 +120,11 @@ impl CloudBuild {
 
     /// Destroys the token secret's enabled versions older than
     /// [`LIFETIME`]: their tokens are dead, their builds ended. Every page
-    /// is listed before the first destroy, which would move the filtered
-    /// list under its pages.
+    /// is listed, a read of its own, before the first destroy, which would
+    /// move the filtered list under its pages.
     async fn sweep(&self) -> Result<()> {
         let secret = self.token_secret()?;
+        let what = "listing the versions of the token secret";
         let filter: String = byte_serialize(b"state:ENABLED").collect();
         let now = self.clock.now();
         let (mut dead, mut page) = (Vec::new(), String::new());
@@ -133,9 +133,7 @@ impl CloudBuild {
             if !page.is_empty() {
                 url = format!("{url}&pageToken={page}");
             }
-            let listed = self.ok(Method::GET, &url, None).await?;
-            let listed: Listed = serde_json::from_str(&listed)
-                .with_context(|| format!("GET {url}: no list of versions: {listed}"))?;
+            let listed: Listed = self.read(what, &url).await?;
             dead.extend(listed.versions.into_iter().filter(|v| {
                 let created = parse_rfc3339(&v.create_time);
                 created.is_some_and(|c| c + LIFETIME < now)
@@ -152,13 +150,12 @@ impl CloudBuild {
         Ok(())
     }
 
-    /// `method` of `url` with `body`: the answer of a success, else an
-    /// error naming the request and the answer (an error's body holds no
-    /// token).
-    async fn ok(&self, method: Method, url: &str, body: Option<&Value>) -> Result<String> {
-        let (status, text) = self.send(method.clone(), url, body).await?;
+    /// `POST` of `body` to `url`: the answer of a success, else an error
+    /// naming the request and the answer (an error's body holds no token).
+    async fn ok(&self, url: &str, body: &Value) -> Result<String> {
+        let (status, text) = self.post(url, body).await?;
         if !status.is_success() {
-            bail!("{method} {url}: {status}: {}", text.trim());
+            bail!("POST {url}: {status}: {}", text.trim());
         }
         Ok(text)
     }

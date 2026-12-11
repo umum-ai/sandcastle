@@ -36,7 +36,7 @@ use sandcastle_core::{
 };
 use serde_json::{Value, json};
 
-use super::{Google, Shared, error};
+use super::{Google, Shared, error, faults::Asked};
 
 /// The double's secrets.
 #[derive(Default)]
@@ -212,6 +212,14 @@ async fn version(
     Path((project, secret, version)): Path<(String, String, String)>,
     headers: HeaderMap,
 ) -> Response {
+    let asked = if version == "latest:access" {
+        Asked::SecretValue
+    } else {
+        Asked::Secret
+    };
+    if let Some(met) = google.faults.answer(asked).await {
+        return met;
+    }
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }

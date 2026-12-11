@@ -123,8 +123,11 @@ pub struct FakeRegistry {
     /// presence check or manifest put that a stop overtook fails as a reset
     /// connection.
     pub stops: Arc<Mutex<u64>>,
-    /// The presence checks, and what they meet.
+    /// The presence checks, the reads of a tag and the pulls, each with what
+    /// it meets.
     pub checks: Checks,
+    pub finds: Checks,
+    pub downloads: Checks,
 }
 
 /// A trapped call's wait for its answer, if it is trapped.
@@ -174,7 +177,6 @@ pub enum Call {
     Delete,
     DeleteBlob,
     Contains,
-    Pull,
 }
 
 #[allow(
@@ -221,6 +223,8 @@ impl FakeRegistry {
             free_paused: Arc::default(),
             stops: Arc::default(),
             checks: Checks::default(),
+            finds: Checks::default(),
+            downloads: Checks::default(),
         }
     }
 

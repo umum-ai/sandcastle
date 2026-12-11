@@ -18,13 +18,19 @@
 //! answered, which Cloud Run refuses (`409 ABORTED`) once it changed or
 //! another took its name; the long-running `Operation` the delete answers
 //! is read every [`POLL`] on the clock until it is done.
+//!
+//! In a staging's run each of these reads, a list's every page, is asked
+//! again after a fault that may pass ([`sandcastle_core::again`]); the
+//! `DELETE` is sent once, whatever becomes of its answer.
 
 use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
-use reqwest::{Method, StatusCode};
+use reqwest::StatusCode;
 use sandcastle_core::{
+    again::{heard, read},
+    answer::{Answer, whole},
     clock::Clock,
     ops::POLL,
     providers::{Labelled, Remnants},
@@ -102,56 +108,46 @@ impl CloudRunServices {
         }
     }
 
-    /// A call on `path` (under `/v2/`) with `query`: its status and body.
-    async fn send(
-        &self,
-        method: Method,
-        path: &str,
-        query: &[(&str, &str)],
-    ) -> anyhow::Result<(StatusCode, Vec<u8>)> {
+    /// The answer of a `GET` of `path` (under `/v2/`), the read `what`,
+    /// asked again after a fault that may pass.
+    async fn get(&self, what: &str, path: &str, page: Option<&str>) -> anyhow::Result<Answer> {
         let url = format!("{}/v2/{path}", self.base);
-        let answer = (self.http.request(method.clone(), &url))
-            .query(query)
+        let asked = || async {
+            let token = heard(self.credentials.token()).await??;
+            let mut request = self.http.get(&url).bearer_auth(token);
+            if let Some(page) = page {
+                request = request.query(&[("pageToken", page)]);
+            }
+            whole(request).await.with_context(|| format!("GET {url}"))
+        };
+        read(what, asked).await
+    }
+
+    /// The answer of the one `DELETE` of `path` while its `etag` is still
+    /// this one, never sent again: its status and body.
+    async fn delete(&self, path: &str, etag: &str) -> anyhow::Result<(StatusCode, Vec<u8>)> {
+        let url = format!("{}/v2/{path}", self.base);
+        let answer = (self.http.delete(&url))
+            .query(&[("etag", etag)])
             .bearer_auth(self.credentials.token().await?)
             .send()
             .await
-            .with_context(|| format!("{method} {url}"))?;
+            .with_context(|| format!("DELETE {url}"))?;
         let status = answer.status();
         Ok((status, answer.bytes().await?.to_vec()))
     }
 
-    /// The JSON of a successful answer, else an error naming the call.
+    /// The JSON of a successful answer, else an error naming `path` and
+    /// showing `text`.
     fn parse<T: DeserializeOwned>(
         path: &str,
-        status: StatusCode,
-        body: &[u8],
+        (status, body): (StatusCode, &[u8]),
+        text: &str,
     ) -> anyhow::Result<T> {
         if !status.is_success() {
-            bail!("{path}: {status}: {}", String::from_utf8_lossy(body).trim());
+            bail!("{path}: {status}: {}", text.trim());
         }
         serde_json::from_slice(body).with_context(|| format!("{path}: the answer"))
-    }
-
-    /// One page of the list of `kind` (`services`, `jobs`).
-    async fn page(&self, kind: &str, token: Option<&str>) -> anyhow::Result<Listed> {
-        let url = format!("{}/v2/{}/{kind}", self.base, self.parent);
-        let mut request = self.http.get(&url);
-        if let Some(token) = token {
-            request = request.query(&[("pageToken", token)]);
-        }
-        let answer = request
-            .bearer_auth(self.credentials.token().await?)
-            .send()
-            .await
-            .with_context(|| format!("GET {url}"))?;
-        let status = answer.status();
-        let body = answer.bytes().await?;
-        anyhow::ensure!(
-            status.is_success(),
-            "GET {url}: {status}: {}",
-            String::from_utf8_lossy(&body).trim()
-        );
-        serde_json::from_slice(&body).with_context(|| format!("GET {url}: the answer"))
     }
 }
 
@@ -162,7 +158,11 @@ impl Remnants for CloudRunServices {
         for kind in ["services", "jobs"] {
             let mut token: Option<String> = None;
             loop {
-                let page = self.page(kind, token.as_deref()).await?;
+                let path = format!("{}/{kind}", self.parent);
+                let what = format!("listing the Cloud Run {kind} of {}", self.parent);
+                let answer = self.get(&what, &path, token.as_deref()).await?;
+                let page: Listed =
+                    Self::parse(&path, (answer.status, &answer.body), &answer.text())?;
                 let all = page.services.into_iter().chain(page.jobs);
                 found.extend(
                     all.filter(|s| {
@@ -188,28 +188,31 @@ impl Remnants for CloudRunServices {
         Ok(found)
     }
     async fn remove(&self, found: &Labelled) -> anyhow::Result<bool> {
-        let (status, body) = self.send(Method::GET, &found.name, &[]).await?;
-        if status == StatusCode::NOT_FOUND {
+        let path = &found.name;
+        let what = format!("reading {path} before its removal");
+        let answer = self.get(&what, path, None).await?;
+        if answer.status == StatusCode::NOT_FOUND {
             return Ok(false);
         }
-        let service: Service = Self::parse(&found.name, status, &body)?;
+        let service: Service = Self::parse(path, (answer.status, &answer.body), &answer.text())?;
         if service.uid != found.id || service.delete_time.is_some() {
             return Ok(false);
         }
-        let path = &found.name;
-        let etag = [("etag", service.etag.as_str())];
-        let (status, body) = self.send(Method::DELETE, path, &etag).await?;
+        let (status, body) = self.delete(path, &service.etag).await?;
         if matches!(
             status,
             StatusCode::NOT_FOUND | StatusCode::CONFLICT | StatusCode::PRECONDITION_FAILED
         ) {
             return Ok(false);
         }
-        let mut operation: Operation = Self::parse(path, status, &body)?;
+        let text = String::from_utf8_lossy(&body);
+        let mut operation: Operation = Self::parse(path, (status, &body), &text)?;
+        let what = format!("reading the operation of the removal of {path}");
         while !operation.done {
             self.clock.sleep(POLL).await;
-            let (status, body) = self.send(Method::GET, &operation.name, &[]).await?;
-            operation = Self::parse(&operation.name, status, &body)?;
+            let path = operation.name;
+            let answer = self.get(&what, &path, None).await?;
+            operation = Self::parse(&path, (answer.status, &answer.body), &answer.text())?;
         }
         if let Some(error) = operation.error {
             bail!("DELETE {}: the operation failed: {error}", found.name);

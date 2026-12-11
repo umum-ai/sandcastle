@@ -76,6 +76,23 @@ pub async fn read<T, F: Future<Output = Result<T>>>(
     asked(what, Repeats::default(), attempt).await
 }
 
+/// [`read`] that repeats nothing after `end` on the run's clock either.
+///
+/// # Errors
+///
+/// As [`read`].
+pub async fn read_until<T, F: Future<Output = Result<T>>>(
+    what: &str,
+    end: Duration,
+    attempt: impl Fn() -> F,
+) -> Result<T> {
+    let repeats = Repeats {
+        end: Some(end),
+        ..Repeats::default()
+    };
+    asked(what, repeats, attempt).await
+}
+
 /// [`read`] of a download, whose time counts from its first fault: until
 /// then it may take as long as it keeps coming.
 ///
@@ -118,6 +135,8 @@ pub(crate) struct Repeats {
     used: Duration,
     pause: Duration,
     asked: u32,
+    /// No attempt begins after it, if given.
+    end: Option<Duration>,
 }
 
 impl Default for Repeats {
@@ -127,6 +146,7 @@ impl Default for Repeats {
             used: Duration::ZERO,
             pause: FIRST_PAUSE,
             asked: 0,
+            end: None,
         }
     }
 }
@@ -150,14 +170,15 @@ impl Repeats {
             began
         };
         let since = || clock.now().saturating_sub(began);
-        if self.used + since() + self.pause >= WHOLE {
+        let ended = |at| self.end.is_some_and(|end| at > end);
+        if self.used + since() + self.pause >= WHOLE || ended(clock.now() + self.pause) {
             return false;
         }
         clock.sleep(self.pause).await;
         self.used += since();
         self.pause *= 2;
         // a sleep may end late
-        self.used < WHOLE
+        self.used < WHOLE && self.end.is_none_or(|end| clock.now() <= end)
     }
 
     /// The error of the read `what` whose repeats are used up, `last` the
@@ -167,5 +188,96 @@ impl Repeats {
             "{what}: asked {} times, the last time: {last:#}",
             self.asked
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::clock::ManualClock;
+
+    /// The end of `read`, the clock moved a second on whenever it sleeps.
+    async fn driven<T>(clock: &ManualClock, read: impl Future<Output = T>) -> T {
+        let mut read = std::pin::pin!(read);
+        loop {
+            tokio::select! {
+                biased;
+                end = &mut read => return end,
+                () = clock.until_sleeping(1) => clock.advance(Duration::from_secs(1)),
+            }
+        }
+    }
+
+    /// When each attempt of a read that never succeeds began, its first
+    /// taking `takes` seconds, and its error.
+    async fn failing(by_download: bool, takes: u64) -> (Vec<u64>, anyhow::Error) {
+        let clock = Arc::new(ManualClock::new(Duration::ZERO));
+        let began = Mutex::new(Vec::new());
+        let attempt = || async {
+            began.lock().unwrap().push(clock.now().as_secs());
+            if began.lock().unwrap().len() == 1 {
+                clock.sleep(Duration::from_secs(takes)).await;
+            }
+            Err::<(), _>(Passing("answered 503".into()).into())
+        };
+        let read = async {
+            if by_download {
+                download("reading x", attempt).await
+            } else {
+                read("reading x", attempt).await
+            }
+        };
+        let end = driven(&clock, reading(clock.clone(), read)).await;
+        (began.into_inner().unwrap(), end.unwrap_err())
+    }
+
+    #[tokio::test]
+    async fn a_fault_is_asked_again_at_growing_pauses_for_three_minutes() {
+        let (began, e) = failing(false, 0).await;
+        assert_eq!(began, [0, 5, 15, 35, 75, 155]);
+        let said = "reading x: asked 6 times, the last time: answered 503";
+        assert_eq!(format!("{e:#}"), said);
+        assert!(!e.is::<Passing>(), "used up");
+        // the time of a long attempt is the read's, but not a download's
+        assert_eq!(failing(false, 170).await.0, [0, 175]);
+        let (began, _) = failing(true, 600).await;
+        assert_eq!(began, [0, 605, 615, 635, 675, 755]);
+    }
+
+    #[tokio::test]
+    async fn a_settled_error_and_a_read_outside_a_run_are_one_attempt() {
+        let clock = Arc::new(ManualClock::new(Duration::ZERO));
+        let asked = Mutex::new(0);
+        let meets = |e: fn() -> anyhow::Error| {
+            *asked.lock().unwrap() += 1;
+            async move { Err::<(), _>(e()) }
+        };
+        let settled = read("x", || meets(|| anyhow::anyhow!("answered 404")));
+        let e = reading(clock.clone(), settled).await.unwrap_err();
+        assert_eq!(
+            (format!("{e:#}"), *asked.lock().unwrap()),
+            ("x: answered 404".into(), 1)
+        );
+        let e = read("x", || meets(|| Passing("answered 503".into()).into())).await;
+        let e = format!("{:#}", e.unwrap_err());
+        assert_eq!((e, *asked.lock().unwrap()), ("x: answered 503".into(), 2));
+    }
+
+    #[tokio::test]
+    async fn twenty_seconds_without_a_piece_are_a_fault_of_a_run_alone() {
+        let clock = Arc::new(ManualClock::new(Duration::ZERO));
+        let silent = async {
+            let silent = heard(std::future::pending::<()>());
+            tokio::select! {
+                biased;
+                () = async { clock.until_limited().await; clock.advance(SILENCE); std::future::pending().await } => unreachable!(),
+                end = silent => end.unwrap_err().to_string(),
+            }
+        };
+        assert_eq!(reading(clock.clone(), silent).await, "nothing came for 20s");
+        let hour = heard(clock.sleep(Duration::from_hours(1)));
+        driven(&clock, hour).await.unwrap();
     }
 }

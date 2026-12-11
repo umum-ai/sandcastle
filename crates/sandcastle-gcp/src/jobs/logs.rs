@@ -10,17 +10,26 @@
 //! Lines may arrive after the execution's end. A succeeded execution is read
 //! once; a failed or cancelled one is read again every [`REREAD`] until two
 //! reads [`SETTLE`] apart give the same entries, at most [`SETTLE_MAX`] after
-//! its end (its `completionTime`), on the clock: no read after that. The output kept ends with a line naming the
-//! execution's `logUri`, where lines that arrived later are found.
+//! its end (its `completionTime`), on the clock: after that only the first
+//! read of an end seen late, and no repeat after a fault. The output kept
+//! ends with a line naming the execution's `logUri`, where lines that arrived
+//! later are found.
+//!
+//! A page of a succeeded execution's output that cannot be read fails the
+//! migration. A failed one's ends the reading: the output keeps the lines read
+//! until then and says what was not read, and the failure stays the
+//! migration's own.
 
-use std::fmt::Write as _;
+use std::{fmt::Write as _, time::Duration};
 
-use reqwest::Method;
-use sandcastle_core::staging::parse_rfc3339;
+use sandcastle_core::{
+    again::{read, read_until},
+    staging::parse_rfc3339,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{CloudRunJobs, Execution, REREAD, SETTLE, SETTLE_MAX};
+use super::{CloudRunJobs, Execution, REREAD, SETTLE, SETTLE_MAX, parsed};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,9 +48,31 @@ fn line(entry: &Value) -> String {
     }
 }
 
+/// `lines` and the line naming where the whole output of `execution` is.
+fn kept(lines: &[String], execution: &Execution) -> String {
+    let mut output = String::new();
+    for line in lines {
+        let _ = writeln!(output, "{line}");
+    }
+    let _ = writeln!(
+        output,
+        "The whole output of the execution {}, with lines that arrived later: {}",
+        execution.id(),
+        execution.log_uri
+    );
+    output
+}
+
 impl CloudRunJobs {
-    /// Every line Cloud Logging holds now of `execution` of `job`.
-    async fn entries(&self, job: &str, execution: &Execution) -> anyhow::Result<Vec<String>> {
+    /// Adds to `lines` every line Cloud Logging holds now of `execution` of
+    /// `job`, each page a read of its own, none repeated past `end`.
+    async fn entries(
+        &self,
+        job: &str,
+        execution: &Execution,
+        end: Option<Duration>,
+        lines: &mut Vec<String>,
+    ) -> anyhow::Result<()> {
         let mut filter = format!(
             "resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"{job}\" AND labels.\"run.googleapis.com/execution_name\"=\"{}\"",
             execution.id()
@@ -49,6 +80,7 @@ impl CloudRunJobs {
         if let Some(created) = &execution.create_time {
             let _ = write!(filter, " AND timestamp>=\"{created}\"");
         }
+        let what = format!("reading the output of the execution {}", execution.id());
         let url = format!("{}/v2/entries:list", self.logging);
         let mut body = json!({
             "resourceNames": [self.view],
@@ -56,58 +88,76 @@ impl CloudRunJobs {
             "orderBy": "timestamp asc",
             "pageSize": 1000,
         });
-        let mut lines = Vec::new();
         loop {
-            let page: Entries = self.call(Method::POST, &url, Some(&body)).await?;
+            let page = || async { parsed::<Entries>(&url, &self.ask(&url, Some(&body)).await?) };
+            let page = match end {
+                Some(end) => read_until(&what, end, page).await?,
+                None => read(&what, page).await?,
+            };
             lines.extend(page.entries.iter().map(line));
             match page.next_page_token.filter(|t| !t.is_empty()) {
                 Some(token) => body["pageToken"] = json!(token),
-                None => return Ok(lines),
+                None => return Ok(()),
             }
         }
     }
 
-    /// The output kept of the completed `execution` of `job`, read again
-    /// while it may still grow when it `failed`.
-    pub(super) async fn output(
+    /// The output of the succeeded `execution` of `job`.
+    pub(super) async fn output(&self, job: &str, execution: &Execution) -> anyhow::Result<String> {
+        let mut lines = Vec::new();
+        self.entries(job, execution, None, &mut lines).await?;
+        Ok(kept(&lines, execution))
+    }
+
+    /// The output kept of the failed `execution` of `job`, read again while
+    /// it may still grow; what of it could not be read is said in it, and
+    /// `unread` too.
+    pub(super) async fn failed_output(
         &self,
         job: &str,
         execution: &Execution,
-        failed: bool,
-    ) -> anyhow::Result<String> {
+        unread: Option<String>,
+    ) -> String {
         // The window counts from the execution's end as Cloud Run stamped
         // it, not from when it was seen to end.
         let completed = execution.completion_time.as_deref().and_then(parse_rfc3339);
         let deadline = completed.unwrap_or_else(|| self.clock.now()) + SETTLE_MAX;
-        let mut reads = vec![(self.clock.now(), self.entries(job, execution).await?)];
-        while failed && self.clock.now() < deadline {
-            self.clock
-                .sleep(REREAD.min(deadline.saturating_sub(self.clock.now())))
-                .await;
-            let now = self.clock.now();
-            if now > deadline {
+        // each whole reading: when it ended, and its lines
+        let mut reads: Vec<(Duration, Vec<String>)> = Vec::new();
+        let mut notes: Vec<String> = unread.into_iter().collect();
+        loop {
+            let (now, mut lines) = (self.clock.now(), Vec::new());
+            let read = self.entries(job, execution, Some(deadline), &mut lines);
+            if let Err(e) = read.await {
+                let most = reads.pop().map_or_else(Vec::new, |(_, lines)| lines);
+                let lines = if lines.len() > most.len() {
+                    lines
+                } else {
+                    most
+                };
+                notes.push(if lines.is_empty() {
+                    format!("None of its output could be read: {e:#}")
+                } else {
+                    format!("Not all of its output could be read: {e:#}")
+                });
+                reads.push((now, lines));
+                break;
+            }
+            let before = reads.iter().rev().find(|(at, _)| *at + SETTLE <= now);
+            let settled = before.is_some_and(|(_, earlier)| *earlier == lines);
+            reads.push((self.clock.now(), lines));
+            if settled || self.clock.now() >= deadline {
+                break;
+            }
+            let wait = REREAD.min(deadline.saturating_sub(self.clock.now()));
+            self.clock.sleep(wait).await;
+            if self.clock.now() > deadline {
                 // A wake late past the window reads nothing more.
                 break;
             }
-            let lines = self.entries(job, execution).await?;
-            let before = reads.iter().rev().find(|(at, _)| *at + SETTLE <= now);
-            let settled = before.is_some_and(|(_, earlier)| *earlier == lines);
-            reads.push((now, lines));
-            if settled {
-                break;
-            }
         }
-        let (_, lines) = reads.pop().expect("one read at least");
-        let mut output = String::new();
-        for line in lines {
-            let _ = writeln!(output, "{line}");
-        }
-        let _ = writeln!(
-            output,
-            "The whole output of the execution {}, with lines that arrived later: {}",
-            execution.id(),
-            execution.log_uri
-        );
-        Ok(output)
+        let (_, mut lines) = reads.pop().unwrap_or_default();
+        lines.extend(notes);
+        kept(&lines, execution)
     }
 }

@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use sandcastle_core::providers::{Attempt, Builder};
+use sandcastle_gcp::double::faults::{Asked, Fault};
 
 use super::build::stand_with;
 
@@ -19,7 +20,7 @@ async fn a_lost_end_keeps_the_version_until_find_sees_the_build_end() {
     s.google.secrets.clock(s.clock.clone());
     s.google.iam.clock(s.clock.clone());
     s.google.build.hold_builds();
-    s.google.build.unavailable(1);
+    s.google.faults.meet(Asked::Build, Fault::Status(503), 1);
     let mut request = s.request("a1");
     request.secrets = BTreeMap::from([("pkg".into(), "builder-access-token".into())]);
 

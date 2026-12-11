@@ -111,6 +111,18 @@ impl ManualClock {
             .await;
     }
 
+    /// [`ManualClock::until_limited`], every limit counted from now: what
+    /// the test let move since it last advanced the time arrived.
+    pub async fn until_limited_anew(&self, limit: Duration) {
+        let mut sleepers = self.sleepers.subscribe();
+        let _ = sleepers
+            .wait_for(|all| {
+                let anew = self.now() + limit;
+                all.iter().any(|s| s.limit) && all.iter().all(|s| !s.limit || s.end == anew)
+            })
+            .await;
+    }
+
     /// Returns once a task sleeps on this clock until no later than `within`
     /// from now: a test sees which of two intervals a loop waits out.
     pub async fn until_sleeping_within(&self, within: Duration) {

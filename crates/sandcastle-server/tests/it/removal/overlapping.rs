@@ -114,7 +114,9 @@ async fn overlapping_passes_name_once_an_unindexed_images_tag_untagged_by_the_pa
             .hold(|k, v| k.starts_with("logs/aa/1/") && v.starts_with(b"#1 building")),
     );
     h.create("aa", json!({})).await.unwrap();
-    assert_eq!(h.run("aa", 1).await.status, Status::Failed);
+    let dead = h.executor.last("aa");
+    h.converge_as(&dead).run("aa", 1).await.unwrap_err();
+    h.executor.kill(&dead);
     // the discarded write left a permit on `entered`: take it, or the wait
     // for A below returns before A reaches its gate
     h.store.entered.notified().await;

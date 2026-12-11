@@ -8,7 +8,7 @@ use crate::{
     events::{self, Event, What},
     reclaim,
     staging::{JOURNALS, Live, Op, Status, rfc3339},
-    store::StoreError,
+    store::{StoreError, faulted},
     sweep,
 };
 
@@ -28,14 +28,8 @@ pub struct Pass {
     pub failed: Option<String>,
 }
 
-/// Whether `e` is a failure of the Store to answer, not a conflict.
-fn on_store(e: &anyhow::Error) -> bool {
-    e.chain()
-        .any(|c| matches!(c.downcast_ref::<StoreError>(), Some(StoreError::Io(_))))
-}
-
-/// The same of an operation's error: a [`StoreError::Io`] it was made from
-/// (`internal`, its text `store: …`).
+/// Whether a fault of the Store ([`faulted`]) is what an operation's error
+/// was made from (`internal`, its text `store: …`).
 fn op_on_store(e: &OpError) -> bool {
     e.code == "internal" && e.message.starts_with("store: ")
 }
@@ -169,10 +163,10 @@ impl Ops {
         .await
         {
             Ok(line) => done.extend(line),
-            Err(e) => fail("the control repository's config", &e, on_store(&e)),
+            Err(e) => fail("the control repository's config", &e, faulted(&e).is_some()),
         }
         if let Err(e) = self.redeliver(&mut done).await {
-            fail("the App's delivery log", &e, on_store(&e));
+            fail("the App's delivery log", &e, faulted(&e).is_some());
         }
         if let Err(e) = self.resume(by, &mut done).await {
             fail("receipts", &e, op_on_store(&e));
@@ -223,7 +217,7 @@ impl Ops {
                 if let Some(remover) = &self.remover {
                     match self.launch_remover(&**remover).await {
                         Ok(line) => swept.extend(line),
-                        Err(e) => fail("the remover", &e, on_store(&e)),
+                        Err(e) => fail("the remover", &e, faulted(&e).is_some()),
                     }
                 }
             }

@@ -43,6 +43,18 @@ pub struct GatedStore {
     /// While set, every call on a key it accepts fails, as a Store that
     /// cannot be reached (or whose credentials are refused) answers.
     pub failing: Mutex<Option<KeyFilter>>,
+    /// While set, every call is noted, and one of them meets a fault
+    /// ([`Watched`]).
+    pub watched: Mutex<Option<Watched>>,
+}
+
+/// The calls of a Store since a test began to watch them (`put builds/…`),
+/// in order, and the one that fails once: its place among them, and whether
+/// it was done and only its answer lost.
+#[derive(Default)]
+pub struct Watched {
+    pub calls: Vec<String>,
+    pub fault: Option<(usize, bool)>,
 }
 
 pub type KeyFilter = Box<dyn Fn(&str) -> bool + Send + Sync>;
@@ -64,6 +76,7 @@ impl GatedStore {
             list_gate: Mutex::default(),
             entered: Notify::default(),
             failing: Mutex::default(),
+            watched: Mutex::default(),
         }
     }
 
@@ -78,6 +91,31 @@ impl GatedStore {
         match &*self.failing.lock().unwrap() {
             Some(when) if when(key) => Err(StoreError::Io(format!("{key}: unreachable"))),
             _ => Ok(()),
+        }
+    }
+
+    /// Does the call `op` on `key`, unless it is to fail.
+    fn call<T>(
+        &self,
+        op: &str,
+        key: &str,
+        run: impl FnOnce() -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        self.down(key)?;
+        let call = format!("{op} {key}");
+        let fault = self.watched.lock().unwrap().as_mut().and_then(|watched| {
+            watched.calls.push(call.clone());
+            let nth = watched.calls.len() - 1;
+            watched.fault.filter(|(at, _)| *at == nth)
+        });
+        match fault {
+            None => run(),
+            Some((_, done)) => {
+                if done {
+                    let _ = run();
+                }
+                Err(StoreError::Io(format!("{call}: connection reset by peer")))
+            }
         }
     }
 
@@ -103,38 +141,46 @@ impl GatedStore {
             return true;
         };
         self.entered.notify_one();
-        wait.recv().is_ok()
+        match wait.try_recv() {
+            Ok(()) => return true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return false,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        // the runtime's other tasks run on, as beside Cloud Storage's Store
+        tokio::task::block_in_place(|| wait.recv().is_ok())
     }
 }
 
 impl Store for GatedStore {
     fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError> {
-        self.down(key)?;
-        self.inner.get(key)
+        self.call("get", key, || self.inner.get(key))
     }
 
     fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError> {
-        self.down(key)?;
-        if !self.pass(&self.gate, key, value) {
-            return Err(StoreError::Io(format!("{key}: the write was discarded")));
-        }
-        self.inner.put(key, value, if_generation)
+        self.call("put", key, || {
+            if !self.pass(&self.gate, key, value) {
+                return Err(StoreError::Io(format!("{key}: the write was discarded")));
+            }
+            self.inner.put(key, value, if_generation)
+        })
     }
 
     fn delete(&self, key: &str, if_generation: u64) -> Result<(), StoreError> {
-        self.down(key)?;
-        if !self.pass(&self.delete_gate, key, &[]) {
-            return Err(StoreError::Io(format!("{key}: the delete was discarded")));
-        }
-        self.inner.delete(key, if_generation)
+        self.call("delete", key, || {
+            if !self.pass(&self.delete_gate, key, &[]) {
+                return Err(StoreError::Io(format!("{key}: the delete was discarded")));
+            }
+            self.inner.delete(key, if_generation)
+        })
     }
 
     fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
-        self.down(prefix)?;
-        if !self.pass(&self.list_gate, prefix, &[]) {
-            return Err(StoreError::Io(format!("{prefix}: the list was discarded")));
-        }
-        self.inner.list(prefix)
+        self.call("list", prefix, || {
+            if !self.pass(&self.list_gate, prefix, &[]) {
+                return Err(StoreError::Io(format!("{prefix}: the list was discarded")));
+            }
+            self.inner.list(prefix)
+        })
     }
 
     fn changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {

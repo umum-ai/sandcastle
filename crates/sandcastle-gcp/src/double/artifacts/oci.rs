@@ -178,10 +178,12 @@ async fn manifest(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    if method == Method::HEAD
-        && p.reference.starts_with("sha256:")
-        && let Some(met) = google.faults.answer(Asked::Digest).await
-    {
+    let asked = match (method, p.reference.starts_with("sha256:")) {
+        (Method::HEAD, true) => Asked::Digest,
+        (Method::HEAD, false) => Asked::Tag,
+        _ => Asked::Manifest,
+    };
+    if let Some(met) = google.faults.answer(asked).await {
         return met;
     }
     if !registered(&google, &headers, &p.package) {
@@ -224,6 +226,9 @@ struct BlobPath {
 
 /// A blob that a manifest of the package names.
 async fn blob(State(google): Shared, Path(p): Path<BlobPath>, headers: HeaderMap) -> Response {
+    if let Some(met) = google.faults.answer(Asked::Blob).await {
+        return met;
+    }
     if !registered(&google, &headers, &p.package) {
         return unauthorized(&p.package.host, &headers);
     }

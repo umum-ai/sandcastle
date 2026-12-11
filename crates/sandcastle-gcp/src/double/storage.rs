@@ -19,7 +19,8 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{Google, Inner, Shared, error};
+use super::{Google, Inner, Shared, error, faults::Asked};
+use crate::{read_state::STATE_OBJECT, state::LOCK_OBJECT};
 
 /// One call of Cloud Storage's objects: its method (`GET` of metadata,
 /// `MEDIA` a download, `LIST`, `POST` an upload, `DELETE`), bucket, object (empty for
@@ -169,26 +170,14 @@ impl Google {
             .extend(permissions);
     }
 
-    /// Makes `buckets.testIamPermissions` on `bucket` answer 503 (no answer).
-    ///
-    /// # Panics
-    ///
-    /// When the lock on the double's state is poisoned.
-    pub fn silence_bucket(&self, bucket: &str) {
-        self.state.lock().unwrap().silent.insert(bucket.into());
-    }
-
-    /// Holds every `buckets.testIamPermissions` on `bucket`: the
-    /// connection stays open and no response comes.
-    ///
-    /// # Panics
-    ///
-    /// When the lock on the double's state is poisoned.
-    pub fn hold_bucket(&self, bucket: &str) {
-        self.state.lock().unwrap().held.insert(bucket.into());
-    }
-
-    fn record(&self, method: &str, bucket: &str, object: &str, headers: &HeaderMap) {
+    /// Notes the call: what it meets instead of its answer, if anything.
+    async fn called(
+        &self,
+        method: &str,
+        bucket: &str,
+        object: &str,
+        headers: &HeaderMap,
+    ) -> Option<Response> {
         let caller = self.caller(headers).unwrap_or_default();
         self.state.lock().unwrap().calls.push(StorageCall {
             method: method.into(),
@@ -196,6 +185,19 @@ impl Google {
             object: object.into(),
             caller,
         });
+        let lock = object.ends_with(LOCK_OBJECT);
+        let context = object.starts_with("contexts/");
+        let asked = match method {
+            "MEDIA" if object.ends_with(STATE_OBJECT) => Asked::State,
+            "MEDIA" if lock => Asked::Lock,
+            "POST" if lock => Asked::TakeLock,
+            "POST" if context => Asked::Stage,
+            "DELETE" if lock => Asked::Unlock,
+            "DELETE" if context => Asked::Unstage,
+            "LIST" => Asked::Names,
+            _ => return None,
+        };
+        self.faults.answer(asked).await
     }
 
     /// Deletes the object `name` of `bucket`, if it is there.
@@ -235,12 +237,10 @@ async fn download(
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
     let media = q.alt.as_deref() == Some("media");
-    google.record(
-        if media { "MEDIA" } else { "GET" },
-        &bucket,
-        &object,
-        &headers,
-    );
+    let method = if media { "MEDIA" } else { "GET" };
+    if let Some(met) = google.called(method, &bucket, &object, &headers).await {
+        return met;
+    }
     let found = google
         .state
         .lock()
@@ -277,7 +277,9 @@ async fn upload(
     let Some(name) = q.name else {
         return error(StatusCode::BAD_REQUEST, "Required parameter: name");
     };
-    google.record("POST", &bucket, &name, &headers);
+    if let Some(met) = google.called("POST", &bucket, &name, &headers).await {
+        return met;
+    }
     let store = google.state.lock().unwrap().store.clone();
     if store.as_ref() == Some(&bucket) && sandcastle_core::kinds::of(&name).is_none() {
         let refused = format!("sandcastle-core/src/kinds.rs names no kind of the record {name}");
@@ -289,8 +291,20 @@ async fn upload(
             "At least one of the pre-conditions you specified did not hold.",
         );
     };
+    // written: its answer may be lost, or slow
+    let written = if name.ends_with(LOCK_OBJECT) {
+        Some(Asked::TookLock)
+    } else {
+        name.starts_with("contexts/").then_some(Asked::Staged)
+    };
     let body = json!({"bucket": bucket, "name": name, "generation": generation.to_string()});
-    Json(body).into_response()
+    match written {
+        Some(asked) => match google.faults.answer(asked).await {
+            Some(met) => met,
+            None => google.faults.paced(asked, &body),
+        },
+        None => Json(body).into_response(),
+    }
 }
 
 async fn delete(
@@ -302,7 +316,9 @@ async fn delete(
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
-    google.record("DELETE", &bucket, &object, &headers);
+    if let Some(met) = google.called("DELETE", &bucket, &object, &headers).await {
+        return met;
+    }
     let mut state = google.state.lock().unwrap();
     let key = (bucket, object);
     let Some((generation, _)) = state.objects.get(&key) else {
@@ -332,7 +348,9 @@ async fn list(
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
-    google.record("LIST", &bucket, "", &headers);
+    if let Some(met) = google.called("LIST", &bucket, "", &headers).await {
+        return met;
+    }
     let state = google.state.lock().unwrap();
     let prefix = q.prefix.unwrap_or_default();
     let after = q.page_token.unwrap_or_default();
@@ -357,7 +375,7 @@ async fn list(
     if let Some(next) = next {
         body["nextPageToken"] = json!(next);
     }
-    Json(body).into_response()
+    google.faults.paced(Asked::Names, &body)
 }
 
 /// `buckets.list`: the buckets whose name begins with `prefix`, in one page
@@ -421,14 +439,10 @@ async fn test_permissions(
     let Some(caller) = google.caller(&headers) else {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     };
-    let held = google.state.lock().unwrap().held.contains(&bucket);
-    if held {
-        return std::future::pending().await;
+    if let Some(met) = google.faults.answer(Asked::Permissions).await {
+        return met;
     }
     let state = google.state.lock().unwrap();
-    if state.silent.contains(&bucket) {
-        return error(StatusCode::SERVICE_UNAVAILABLE, "Backend Error");
-    }
     let held = state
         .grants
         .get(&(bucket, caller))

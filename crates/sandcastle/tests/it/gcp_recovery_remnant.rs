@@ -48,9 +48,10 @@ fn services_of(stand: &Stand) -> Vec<(String, String)> {
 /// 49's sequence: `NAME`'s seq 1 approved, its execution reported
 /// cancelled, its container run late, stopped mid-apply after it created
 /// the service, before the state records it; `during` runs while it is
-/// stopped there. Then its renewals stop for the liveness window, and a
-/// pass counts it dead and launches start 2: what that start ended with.
-async fn late_apply_then_recovery(stand: &Arc<Stand>, during: impl FnOnce(&Stand)) -> ResultBlock {
+/// stopped there. Then its renewals stop for the liveness window: a pass
+/// counts it dead and launches start 2, whose execution does what `then`
+/// says, until the `Serve` given is dropped.
+pub async fn late_apply(stand: &Arc<Stand>, during: impl FnOnce(&Stand), then: Runs) -> Serve {
     // the first start mid-second: a service created earlier in that second
     // is not the dead start's
     stand.clock.advance(Duration::from_millis(750));
@@ -78,9 +79,15 @@ async fn late_apply_then_recovery(stand: &Arc<Stand>, during: impl FnOnce(&Stand
     drop(apply);
 
     stand.clock.advance(LEASE_LIVENESS);
-    stand.runs(Runs::Converge);
+    stand.runs(then);
     let lines = pass(stand).await;
     assert!(restarted(&lines, NAME, 1, &first.name, 2), "{lines:#?}");
+    serve
+}
+
+/// [`late_apply`]: what start 2 ended with.
+async fn late_apply_then_recovery(stand: &Arc<Stand>, during: impl FnOnce(&Stand)) -> ResultBlock {
+    let _serve = late_apply(stand, during, Runs::Converge).await;
     stand.finished().await.result.unwrap()
 }
 

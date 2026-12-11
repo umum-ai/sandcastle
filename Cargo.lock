@@ -993,6 +993,7 @@ dependencies = [
  "http",
  "http-body",
  "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]
@@ -2119,8 +2120,11 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "bytes",
  "flate2",
  "getrandom 0.4.3",
+ "http-body",
+ "http-body-util",
  "reqwest",
  "sandcastle-core",
  "sandcastle-gcp",

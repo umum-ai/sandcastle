@@ -39,7 +39,8 @@ const MARGIN: Duration = Duration::from_mins(1);
 pub struct Credentials {
     source: Source,
     http: reqwest::Client,
-    clock: Arc<dyn Clock>,
+    /// The process's, which also limits the calls made with these.
+    pub(crate) clock: Arc<dyn Clock>,
     /// The metadata server's last token and when it expires.
     cached: Mutex<Option<(String, Duration)>>,
 }

@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Pause, model::Execution};
-use crate::double::{Google, Shared, error};
+use crate::double::{Google, Shared, error, faults::Asked};
 
 pub(in crate::double) fn routes() -> Router<Arc<Google>> {
     const JOB: &str = "/v2/projects/{project}/locations/{location}/jobs/{job}";
@@ -93,6 +93,9 @@ async fn job(
     Path((project, location, job)): Path<(String, String, String)>,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(met) = google.faults.answer(Asked::Job).await {
+        return met;
+    }
     let job = job_name(&project, &location, &job);
     if let Some(refused) = google.run.admit(&headers, &google, &job) {
         return refused;
@@ -123,6 +126,9 @@ async fn run(
     let Some(job) = segment.strip_suffix(":run") else {
         return error(StatusCode::NOT_FOUND, "no such method");
     };
+    if let Some(met) = google.faults.answer(Asked::RunJob).await {
+        return met;
+    }
     let job = job_name(&project, &location, job);
     if let Some(refused) = google.run.admit(&headers, &google, &job) {
         return refused;
@@ -212,6 +218,9 @@ async fn execution(
     Path((project, location, job, name)): Path<(String, String, String, String)>,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(met) = google.faults.answer(Asked::Execution).await {
+        return met;
+    }
     let job = job_name(&project, &location, &job);
     if let Some(refused) = google.run.admit(&headers, &google, &job) {
         return refused;
@@ -247,6 +256,9 @@ async fn tasks(
     Path((project, location, job, name)): Path<(String, String, String, String)>,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(met) = google.faults.answer(Asked::Tasks).await {
+        return met;
+    }
     let job = job_name(&project, &location, &job);
     if let Some(refused) = google.run.admit(&headers, &google, &job) {
         return refused;
@@ -267,6 +279,17 @@ async fn list(
     Query(q): Query<Listing>,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(met) = google
+        .faults
+        .answer(if q.page_token.is_none() {
+            Asked::Executions
+        } else {
+            Asked::MoreExecutions
+        })
+        .await
+    {
+        return met;
+    }
     let job = job_name(&project, &location, &job);
     if let Some(refused) = google.run.admit(&headers, &google, &job) {
         return refused;
@@ -287,6 +310,9 @@ async fn jobs(
     Query(q): Query<Listing>,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(met) = google.faults.answer(Asked::Jobs).await {
+        return met;
+    }
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
@@ -307,6 +333,9 @@ async fn delete_job(
     Query(q): Query<Deleting>,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(met) = google.faults.answer(Asked::Delete).await {
+        return met;
+    }
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }

@@ -202,7 +202,7 @@ async fn an_execution_lives_until_it_ends_whichever_way() {
 
     let id = w.google.run.executions()[0].name.clone();
     w.google.run.fail_runs(StatusCode::INTERNAL_SERVER_ERROR);
-    let error = w.run.alive(&id).await.unwrap_err().to_string();
+    let error = format!("{:#}", w.run.alive(&id).await.unwrap_err());
     assert!(error.contains("500"), "{error}");
 }
 

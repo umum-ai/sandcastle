@@ -12,7 +12,7 @@ use crate::common;
 use std::{collections::BTreeMap, sync::Arc};
 
 use common::{
-    BASE, Call, FakeDocker, Harness, PushError, REGISTRY, Trap, assets_config, block, empty_config,
+    BASE, FakeDocker, Fault, Harness, PushError, REGISTRY, assets_config, block, empty_config,
 };
 use sandcastle_core::{
     builds::Entry,

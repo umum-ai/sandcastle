@@ -14,7 +14,8 @@
 //! no deleted service, so no `deleteTime`. A `DELETE` whose `etag` is not
 //! the service's is refused `409 ABORTED`, an unknown service `404`; a
 //! delete answers its long-running `Operation`, done at once here (the
-//! service gone).
+//! service gone), or with [`Services::slow`] only when `operations.get` reads
+//! it.
 
 use std::{
     collections::BTreeMap,
@@ -33,7 +34,7 @@ use sandcastle_core::staging::rfc3339;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Google, Shared, error};
+use super::{Google, Shared, error, faults::Asked};
 
 /// The double's services.
 #[derive(Default)]
@@ -51,6 +52,8 @@ struct Inner {
     /// right after a `GET` of it answers: another writer between a client's
     /// read and its next call.
     replace: Option<(String, String, Duration)>,
+    /// A delete's operation is not done yet when it is answered.
+    slow: bool,
 }
 
 struct Service {
@@ -134,6 +137,16 @@ impl Services {
         self.0.lock().unwrap().replace = Some((name.into(), creator.into(), at));
     }
 
+    /// A delete is answered from now on before its operation is done: the
+    /// next read of the operation finds it so.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn slow(&self) {
+        self.0.lock().unwrap().slow = true;
+    }
+
     /// Lists at most `page` services per answer.
     ///
     /// # Panics
@@ -154,6 +167,10 @@ pub(super) fn routes() -> Router<Arc<Google>> {
             "/v2/projects/{project}/locations/{location}/services/{id}",
             get(one).delete(delete),
         )
+        .route(
+            "/v2/projects/{project}/locations/{location}/operations/{id}",
+            get(operation),
+        )
 }
 
 #[derive(Deserialize)]
@@ -170,6 +187,17 @@ async fn list(
     Query(q): Query<Listing>,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(met) = google
+        .faults
+        .answer(if q.page_token.is_none() {
+            Asked::Services
+        } else {
+            Asked::MoreServices
+        })
+        .await
+    {
+        return met;
+    }
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
@@ -209,6 +237,9 @@ async fn one(
     Path((project, location, id)): Path<(String, String, String)>,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(met) = google.faults.answer(Asked::Service).await {
+        return met;
+    }
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
@@ -246,6 +277,9 @@ async fn delete(
     Query(q): Query<Deleting>,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(met) = google.faults.answer(Asked::Delete).await {
+        return met;
+    }
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
@@ -258,7 +292,27 @@ async fn delete(
         return error(StatusCode::CONFLICT, "etag mismatch");
     }
     let gone = inner.services.remove(&name).unwrap().resource(&name);
+    let slow = inner.slow;
     drop(inner);
     let operation = format!("projects/{project}/locations/{location}/operations/delete-{id}");
+    if slow {
+        return Json(json!({ "name": operation })).into_response();
+    }
     Json(json!({"name": operation, "done": true, "response": gone})).into_response()
+}
+
+/// `operations.get` of a delete's operation: done.
+async fn operation(
+    State(google): Shared,
+    Path((project, location, id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(met) = google.faults.answer(Asked::Operation).await {
+        return met;
+    }
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    let name = format!("projects/{project}/locations/{location}/operations/{id}");
+    Json(json!({"name": name, "done": true, "response": {}})).into_response()
 }

@@ -5,15 +5,33 @@ use std::{path::Path, time::Duration};
 
 use async_trait::async_trait;
 use sandcastle_core::{
+    again::SILENCE,
     clock::Clock,
     providers::{Collected, Recorder, Registry, Scan, refused},
 };
 use sha2::Digest as _;
 
 use super::{
-    Call, FakeRegistry, Files, PushError, REGISTRY, Trap, empty_config, files, hex,
-    registry_checks::unanswered,
+    Call, FakeRegistry, Files, PushError, REGISTRY, empty_config, files, hex,
+    registry_checks::{Checks, unanswered},
 };
+
+impl FakeRegistry {
+    /// A read of a tag or a bundle, `at` naming it, that just came and meets
+    /// what `reads` says: its silence ends after [`SILENCE`], as the adapter
+    /// drops it in a staging's run.
+    async fn read(&self, reads: &Checks, at: &str) -> anyhow::Result<()> {
+        let _read = reads.begin(&self.clock);
+        if *self.down.lock().unwrap() || *self.stopped.lock().unwrap() {
+            return Err(unanswered(at, "Connection refused (os error 111)"));
+        }
+        tokio::select! {
+            biased;
+            met = reads.fault(at) => met,
+            () = self.clock.sleep(SILENCE) => Err(unanswered(at, "nothing came for 20s")),
+        }
+    }
+}
 
 #[async_trait]
 impl Registry for FakeRegistry {
@@ -125,21 +143,22 @@ impl Registry for FakeRegistry {
     }
 
     async fn find(&self, inc: &str, tag: &str) -> anyhow::Result<Option<String>> {
-        self.refused(&format!("finding the tag {tag} in"))?;
+        let at = format!("finding the tag {tag} in the registry {REGISTRY}");
+        self.read(&self.finds, &at).await?;
         Ok(self.tagged(inc, tag))
     }
 
     async fn pull(&self, inc: &str, digest: &str) -> anyhow::Result<Vec<u8>> {
-        let at = format!("pulling {} from", self.reference(inc, digest));
-        self.refused(&at)?;
-        if matches!(self.trapped(Call::Pull), Some(Trap::Fail)) {
-            anyhow::bail!("{at} the registry {REGISTRY}: 500 Internal Server Error");
-        }
+        let at = format!(
+            "pulling {} from the registry {REGISTRY}",
+            self.reference(inc, digest)
+        );
+        self.read(&self.downloads, &at).await?;
         self.pulls.lock().unwrap().push(digest.into());
         if !self.holds(inc, digest) {
-            anyhow::bail!("{at} the registry {REGISTRY}: MANIFEST_UNKNOWN");
+            anyhow::bail!("{at}: MANIFEST_UNKNOWN");
         }
-        let unknown = || anyhow::anyhow!("{at} the registry {REGISTRY}: BLOB_UNKNOWN");
+        let unknown = || anyhow::anyhow!("{at}: BLOB_UNKNOWN");
         // both blobs linked: the files it holds, as the adapter packed them
         self.files(inc, digest).ok_or_else(unknown)?;
         let layer = self.layer_of(inc, digest).ok_or_else(unknown)?;

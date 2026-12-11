@@ -19,6 +19,10 @@
 //! A build's build secrets ([`secrets`]) are fetched by steps of its own,
 //! as the builder; `builder-access-token` is minted for the build alone
 //! ([`token`]).
+//!
+//! The reads (a build polled or searched by its tag, the digest at a tag,
+//! the metadata of a secret) are asked again after a fault that may pass
+//! ([`sandcastle_core::again`]); what makes or removes something is sent once.
 
 mod body;
 mod secrets;
@@ -28,8 +32,10 @@ use std::{path::Path, sync::Arc};
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
-use reqwest::{Method, StatusCode};
+use reqwest::StatusCode;
 use sandcastle_core::{
+    again::{heard, read},
+    answer::whole,
     builds::{Unpublished, Unread},
     clock::Clock,
     config::Output,
@@ -167,45 +173,40 @@ fn pack(dir: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 impl CloudBuild {
-    /// Calls Cloud Build with the token: the answer of a success, else an
-    /// error naming the request and Cloud Build's answer.
-    async fn call<T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&Value>,
-    ) -> Result<T> {
-        let url = format!("{}/v1/{path}", self.base.trim_end_matches('/'));
-        let (status, text) = self.send(method.clone(), &url, body).await?;
-        if !status.is_success() {
-            bail!("{method} {url}: {status}: {}", text.trim());
-        }
-        serde_json::from_str(&text).with_context(|| format!("{method} {url}: {text}"))
+    /// The JSON of a successful answer to the read `what`, a `GET` of `url`.
+    async fn read<T: DeserializeOwned>(&self, what: &str, url: &str) -> Result<T> {
+        read(what, || async {
+            let token = heard(self.credentials.token()).await??;
+            let request = reqwest::Client::new().get(url).bearer_auth(token);
+            let answer = whole(request).await?;
+            let (status, text) = (answer.status, answer.text());
+            anyhow::ensure!(status.is_success(), "answered {status}: {text}");
+            serde_json::from_slice(&answer.body)
+                .with_context(|| format!("its answer cannot be read: {text}"))
+        })
+        .await
     }
 
-    /// `method` of `url` with the process's token and `body`: the answer's
-    /// status and body, an error of the send naming the request.
-    async fn send(
-        &self,
-        method: Method,
-        url: &str,
-        body: Option<&Value>,
-    ) -> Result<(StatusCode, String)> {
+    /// `POST` of `body` to `url` with the process's token, sent once: the
+    /// answer's status and body, an error of the send naming the request.
+    async fn post(&self, url: &str, body: &Value) -> Result<(StatusCode, String)> {
         let token = self.credentials.token().await?;
-        let mut request = reqwest::Client::new()
-            .request(method.clone(), url)
-            .bearer_auth(token);
-        if let Some(body) = body {
-            request = request
-                .header("Content-Type", "application/json")
-                .body(body.to_string());
-        }
-        let answer = request
+        let answer = reqwest::Client::new()
+            .post(url)
+            .bearer_auth(token)
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
             .send()
             .await
-            .with_context(|| format!("{method} {url}"))?;
+            .with_context(|| format!("POST {url}"))?;
         let status = answer.status();
         Ok((status, answer.text().await?))
+    }
+
+    /// The URL of the builds.
+    fn builds(&self) -> String {
+        let base = self.base.trim_end_matches('/');
+        format!("{base}/v1/{}/builds", self.parent)
     }
 
     /// Creates the build: its id, or `Ok(Err(_))` when Cloud Build refused
@@ -218,12 +219,8 @@ impl CloudBuild {
         token: Option<&str>,
     ) -> Result<Result<String>> {
         let body = self.create_body(request, generation, token);
-        let url = format!(
-            "{}/v1/{}/builds",
-            self.base.trim_end_matches('/'),
-            self.parent
-        );
-        let (status, text) = self.send(Method::POST, &url, Some(&body)).await?;
+        let url = self.builds();
+        let (status, text) = self.post(&url, &body).await?;
         let failed = || anyhow::anyhow!("POST {url}: {status}: {}", text.trim());
         if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT {
             return Ok(Err(failed()));
@@ -239,9 +236,12 @@ impl CloudBuild {
     /// Polls the build `id`, every [`POLL`] on the clock, to its end. An
     /// error leaves its end unknown.
     async fn poll(&self, id: &str) -> Result<Build> {
-        let path = format!("{}/builds/{id}", self.parent);
+        let (what, url) = (
+            format!("reading the Cloud Build build {id}"),
+            format!("{}/{id}", self.builds()),
+        );
         loop {
-            let build: Build = self.call(Method::GET, &path, None).await?;
+            let build: Build = self.read(&what, &url).await?;
             if !RUNNING.contains(&build.status.as_str()) {
                 return Ok(build);
             }
@@ -283,7 +283,10 @@ impl CloudBuild {
     async fn made(&self, build: &Build, attempt: &str) -> Result<Option<String>> {
         let package = build.tags.iter().find_map(|t| t.strip_prefix(PACKAGE_TAG));
         match package {
-            Some(inc) => self.assets.find(inc, attempt).await,
+            Some(inc) => {
+                let what = format!("reading the tag {}", self.assets.destination(inc, attempt));
+                read(&what, || self.assets.find(inc, attempt)).await
+            }
             None => digest(build).map(Some),
         }
     }
@@ -358,11 +361,12 @@ impl Builder for CloudBuild {
     /// once more after [`POLL`].
     async fn find(&self, attempt: &str) -> Result<Attempt> {
         let filter: String = byte_serialize(format!("tags=\"{attempt}\"").as_bytes()).collect();
-        let path = format!("{}/builds?filter={filter}", self.parent);
-        let mut listed: Listed = self.call(Method::GET, &path, None).await?;
+        let url = format!("{}?filter={filter}", self.builds());
+        let what = format!("looking for the Cloud Build build of {attempt}");
+        let mut listed: Listed = self.read(&what, &url).await?;
         if listed.builds.is_empty() {
             self.clock.sleep(POLL).await;
-            listed = self.call(Method::GET, &path, None).await?;
+            listed = self.read(&what, &url).await?;
         }
         // shortcut: the first is taken as the newest (Cloud Build lists newest first, as `gcloud
         // builds list` shows; the REST reference does not say), one build per attempt anyway
@@ -378,8 +382,11 @@ impl Builder for CloudBuild {
         if RUNNING.contains(&build.status.as_str()) {
             return Ok(Attempt::Running);
         }
-        // ended: its context, kept while its end was unknown, goes
-        self.unstage(attempt)?;
+        // ended: its context, kept while its end was unknown, goes; one left
+        // behind costs only storage
+        if let Err(e) = self.unstage(attempt) {
+            eprintln!("removing the staged context of {attempt}: {e:#}");
+        }
         Ok(match build.status.as_str() {
             "SUCCESS" => {
                 // none: its asset bundle is gone from its tag

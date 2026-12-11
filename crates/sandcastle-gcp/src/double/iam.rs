@@ -29,7 +29,7 @@ use sandcastle_core::{
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{Google, Shared, error};
+use super::{Google, Shared, error, faults::Asked};
 
 /// The double's minted tokens.
 #[derive(Default)]
@@ -112,6 +112,9 @@ async fn generate(
     headers: HeaderMap,
     Json(request): Json<Request>,
 ) -> Response {
+    if let Some(met) = google.faults.answer(Asked::Mint).await {
+        return met;
+    }
     let Some(caller) = google.caller(&headers) else {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     };

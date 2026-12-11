@@ -12,14 +12,18 @@
 //! `versions.access` of `latest` (`:access`), with the process's token:
 //! the converge job's identity, the deployer, holds `secretAccessor` on
 //! each granted secret; `sandcastle import` reads with its operator's.
+//! In a staging's run both are asked again after a fault that may pass
+//! ([`sandcastle_core::again`]).
 
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 use base64::Engine as _;
-use reqwest::{Method, StatusCode};
+use reqwest::StatusCode;
 use sandcastle_core::{
+    again::{self, heard},
+    answer::{Answer, whole},
     config::BUILDER_ACCESS_TOKEN,
     providers::{Result, Secrets},
 };
@@ -59,9 +63,9 @@ struct Payload {
 
 impl SecretManager {
     /// `GET` of `latest` of `name` (`suffix` `""` its metadata, `:access`
-    /// its value), refused for a secret not granted: the answer's status
-    /// and body. A secret's name is one path segment ([`sandcastle_core::config::secret_name`]).
-    async fn latest(&self, name: &str, suffix: &str) -> Result<(StatusCode, String)> {
+    /// its value), refused for a secret not granted. A secret's name is one
+    /// path segment ([`sandcastle_core::config::secret_name`]).
+    async fn latest(&self, name: &str, suffix: &str) -> Result<Answer> {
         if !self.granted.iter().any(|g| g == name) {
             bail!(
                 "the secret {name} is not among the Secret Manager secrets bootstrap/gcp granted this instance"
@@ -72,7 +76,7 @@ impl SecretManager {
 
     /// `GET` of `latest` of `name` (`suffix` as [`SecretManager::latest`]),
     /// whichever list granted it.
-    async fn get(&self, name: &str, suffix: &str) -> Result<(StatusCode, String)> {
+    async fn get(&self, name: &str, suffix: &str) -> Result<Answer> {
         anyhow::ensure!(
             sandcastle_core::config::secret_name(name),
             "{name:?} is not a secret's name"
@@ -82,23 +86,27 @@ impl SecretManager {
             self.base.trim_end_matches('/'),
             self.project
         );
-        let token = self.credentials.token().await?;
-        let request = reqwest::Client::new().request(Method::GET, &url);
-        // the URL names no value; an error of the send names the secret
-        let answer = (request.bearer_auth(token).send().await)
-            .with_context(|| format!("asking Secret Manager for the secret {name}"))?;
-        let status = answer.status();
-        Ok((status, answer.text().await?))
+        // an error's body holds no value, and no error shows a success's
+        again::read(
+            &format!("asking Secret Manager for the secret {name}"),
+            || async {
+                let token = heard(self.credentials.token()).await??;
+                whole(reqwest::Client::new().get(&url).bearer_auth(token)).await
+            },
+        )
+        .await
     }
 
     /// The answer of `versions.get` of `latest` of `name` judged: its
     /// version is `ENABLED`.
-    fn enabled(&self, name: &str, (status, body): (StatusCode, String)) -> Result<()> {
-        if !status.is_success() {
-            return Err(self.refused(name, status, &body));
+    fn enabled(&self, name: &str, answer: &Answer) -> Result<()> {
+        if !answer.status.is_success() {
+            return Err(self.refused(name, answer));
         }
-        let version: Version = serde_json::from_str(&body)
-            .with_context(|| format!("the latest version of the secret {name}: {body}"))?;
+        let version: Version = serde_json::from_slice(&answer.body).with_context(|| {
+            let body = answer.text();
+            format!("the latest version of the secret {name}: {body}")
+        })?;
         if version.state != "ENABLED" {
             bail!(
                 "the latest version of the secret {name} is {}, not enabled",
@@ -110,20 +118,18 @@ impl SecretManager {
 
     /// What a refusal of Secret Manager means for `name`, its answer kept
     /// (an error's body holds no value).
-    fn refused(&self, name: &str, status: StatusCode, body: &str) -> anyhow::Error {
-        let project = &self.project;
-        match status {
+    fn refused(&self, name: &str, answer: &Answer) -> anyhow::Error {
+        let (project, body) = (&self.project, answer.text());
+        match answer.status {
             StatusCode::NOT_FOUND => anyhow::anyhow!(
                 "the secret {name} does not exist in the project {project}, or has no version"
             ),
             StatusCode::FORBIDDEN => anyhow::anyhow!(
-                "the secret {name} of the project {project} is denied to this identity: {}",
-                body.trim()
+                "the secret {name} of the project {project} is denied to this identity: {body}"
             ),
-            _ => anyhow::anyhow!(
-                "Secret Manager answered {status} for the secret {name}: {}",
-                body.trim()
-            ),
+            status => {
+                anyhow::anyhow!("Secret Manager answered {status} for the secret {name}: {body}")
+            }
         }
     }
 }
@@ -132,7 +138,7 @@ impl SecretManager {
 impl Secrets for SecretManager {
     async fn reach(&self, name: &str) -> Result<()> {
         let answer = self.latest(name, "").await?;
-        self.enabled(name, answer)
+        self.enabled(name, &answer)
     }
 
     async fn reach_build(&self, source: &str) -> Result<()> {
@@ -145,16 +151,16 @@ impl Secrets for SecretManager {
             );
         }
         let answer = self.get(source, "").await?;
-        self.enabled(source, answer)
+        self.enabled(source, &answer)
     }
 
     async fn read(&self, name: &str) -> Result<String> {
-        let (status, body) = self.latest(name, ":access").await?;
-        if !status.is_success() {
-            return Err(self.refused(name, status, &body));
+        let answer = self.latest(name, ":access").await?;
+        if !answer.status.is_success() {
+            return Err(self.refused(name, &answer));
         }
         // the body holds the value: no error quotes it
-        let Ok(accessed) = serde_json::from_str::<Accessed>(&body) else {
+        let Ok(accessed) = serde_json::from_slice::<Accessed>(&answer.body) else {
             bail!("Secret Manager's answer for the secret {name} is not a secret version");
         };
         let bytes = base64::engine::general_purpose::STANDARD.decode(accessed.payload.data);

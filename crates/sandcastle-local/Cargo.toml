@@ -28,7 +28,7 @@ tar.workspace = true
 tokio = { workspace = true, features = ["process", "sync"] }
 
 [dev-dependencies]
-http-body-util.workspace = true
+http-body-util = { workspace = true, features = ["channel"] }
 tempfile.workspace = true
 tower.workspace = true
 

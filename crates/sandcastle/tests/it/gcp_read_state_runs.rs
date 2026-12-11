@@ -11,7 +11,11 @@ use sandcastle_core::{
     faults::Faults,
     staging::{ResultBlock, Status},
 };
-use sandcastle_gcp::{credentials::Credentials, read_state::PERMISSIONS_DEADLINE};
+use sandcastle_gcp::{
+    credentials::Credentials,
+    double::faults::{Asked, Fault},
+    read_state::PERMISSIONS_DEADLINE,
+};
 use serde_json::{Value, json};
 
 use crate::gcp_world::{
@@ -19,7 +23,7 @@ use crate::gcp_world::{
     read_state::{DISTINCT, FOUNDATION, NETWORK, SHARED, SPACED, object, reading},
     rest,
     tofu::DEPLOYER,
-    walk::{create, destroyed, last_execution, pass, ready, restarted},
+    walk::{create, destroyed, last_execution, pass, ready, repeating, restarted},
 };
 
 const NAME: &str = "first";
@@ -216,8 +220,8 @@ async fn a_read_state_prefix_with_a_space() {
 }
 
 /// Criterion 9: the converge identity's own write on the listed bucket, or
-/// no answer to its question, fails the step `iac` naming the source, as a
-/// state that cannot be read does; another identity's write does not;
+/// no answer to its question or its download however often it asks, fails
+/// the step `iac` naming the source, as a state that cannot be read does; another identity's write does not;
 /// `import` makes no such check, reads the state with the operator's
 /// credential and stops, naming it, before the binary runs when it cannot;
 /// no value of a state is in anything Sandcastle writes.
@@ -274,28 +278,43 @@ async fn read_state_run_failure_gcp() {
     stand.share(FOUNDATION, DISTINCT);
     let serve = stand.serve(Faults::default());
     ready(&stand, &serve, NAME, json!({})).await;
-    stand.google.silence_bucket(SHARED);
-    let failed = create(&stand, &serve, "second", json!({})).await;
+    let asked = stand.google.faults.asked().len();
+    (stand.google.faults).meet(Asked::Permissions, Fault::Status(503), usize::MAX);
+    let failed = repeating(&stand, create(&stand, &serve, "second", json!({}))).await;
     failed_at_iac(
         &failed,
         FOUNDATION,
-        "no answer to this identity's permissions on gs://shared-states",
+        "no answer to this identity's permissions on gs://shared-states: asked ",
     );
+    // the state is never read before that question is answered
+    assert!(!stand.google.faults.asked()[asked..].contains(&Asked::State));
+    let faults = &stand.google.faults;
+    faults.meet(Asked::Permissions, Fault::Status(503), 0);
+    faults.meet(Asked::State, Fault::Cut, usize::MAX);
+    let failed = repeating(&stand, create(&stand, &serve, "second", json!({}))).await;
+    failed_at_iac(
+        &failed,
+        FOUNDATION,
+        "downloading gs://shared-states/foundation: asked ",
+    );
+    faults.meet(Asked::State, Fault::Cut, 0);
+    faults.meet(Asked::Permissions, Fault::Status(503), usize::MAX);
     let (bucket, name) = object(FOUNDATION);
     stand.google.remove(&bucket, &name);
     let agent = exchange(&serve.router, AGENT).await;
     let path = format!("/v1/stagings/{NAME}");
     let (status, handle) = rest(&serve.router, "DELETE", &path, &agent, Value::Null).await;
     assert_eq!(status, 200, "{handle}");
-    let failed = stand.finished().await.result.unwrap();
+    let failed = repeating(&stand, stand.finished()).await.result.unwrap();
     failed_at_iac(&failed, FOUNDATION, "no answer");
     assert_eq!(ran(&stand, "destroy"), 0);
     assert_eq!(stand.holding(DISTINCT), [] as [String; 0]);
 }
 
 /// No response at all to the permissions question, the connection held
-/// open: the step `iac` fails on the injected clock's deadline, naming the
-/// source, before any media read of it and any apply.
+/// open: each attempt ends on the injected clock's deadline, and the last
+/// one fails the step `iac`, naming the source, before any media read of it
+/// and any apply.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn read_state_run_failure_gcp_unanswered() {
     let stand = Stand::new(&reading(&[FOUNDATION])).await;
@@ -310,21 +329,31 @@ async fn read_state_run_failure_gcp_unanswered() {
         read.count()
     };
     let (applies, reads) = (ran(&stand, "apply"), media(&stand));
-    stand.google.hold_bucket(SHARED);
+    let faults = &stand.google.faults;
+    let asked = || {
+        let all = faults.asked().into_iter();
+        all.filter(|a| *a == Asked::Permissions).count()
+    };
+    let before = asked();
+    faults.meet(Asked::Permissions, Fault::Silent, usize::MAX);
     let agent = exchange(&serve.router, AGENT).await;
     let body = json!({"name": "second", "overrides": {}});
     let (status, handle) = rest(&serve.router, "POST", "/v1/stagings", &agent, body).await;
     assert_eq!(status, 200, "{handle}");
-    let failed = loop {
-        tokio::select! {
-            biased;
-            ended = stand.finished() => break ended.result.unwrap(),
-            () = stand.clock.until_sleeping_within(PERMISSIONS_DEADLINE) => {
-                stand.clock.advance(Duration::from_secs(1));
-            }
+    for (attempt, pause) in [5, 10, 20, 0].into_iter().enumerate() {
+        let sent = before + attempt + 1;
+        faults.until(Asked::Permissions, sent).await;
+        stand.clock.until_limited().await;
+        stand.clock.advance(PERMISSIONS_DEADLINE);
+        if pause > 0 {
+            let pause = Duration::from_secs(pause);
+            stand.clock.until_sleeping_for(pause).await;
+            stand.clock.advance(pause);
         }
-    };
-    let why = "no answer to this identity's permissions on gs://shared-states within 30s";
+    }
+    let failed = stand.finished().await.result.unwrap();
+    assert_eq!(asked(), before + 4);
+    let why = "no answer to this identity's permissions on gs://shared-states: asked 4 times, the last time: none within 30s";
     failed_at_iac(&failed, FOUNDATION, why);
     assert_eq!((ran(&stand, "apply"), media(&stand)), (applies, reads));
     assert_eq!(stand.holding(DISTINCT), [] as [String; 0]);

@@ -30,10 +30,15 @@ use axum::{
 use sandcastle_core::providers::Registry;
 use sandcastle_local::registry::{ARTIFACT_TYPE, OciRegistry};
 use sha2::{Digest, Sha256};
+use tokio::sync::Notify;
 
 mod check;
+mod faults;
 mod push;
+mod reads;
 mod removal;
+
+use faults::{Fault, Trigger, no_answer};
 
 /// One repository: what is linked in it.
 #[derive(Default)]
@@ -43,25 +48,6 @@ struct Repo {
     manifests: BTreeMap<String, (String, Vec<u8>)>,
     /// tag → digest
     tags: BTreeMap<String, String>,
-}
-
-/// How the request made to fail fails; either way it does nothing.
-#[derive(Clone, Copy, Debug)]
-enum Fault {
-    /// 500 `UNKNOWN`
-    Error,
-    /// this status
-    Status(u16),
-    /// the connection closed with no answer
-    Silence,
-}
-
-/// Which request fails, once.
-enum Trigger {
-    /// the request of this index in the log
-    Nth(usize),
-    /// the next one of this method whose path contains this
-    Matches(Method, &'static str),
 }
 
 #[derive(Default)]
@@ -80,6 +66,8 @@ struct Double {
     refuse_delete: Option<StatusCode>,
     /// The one request to fail, and how.
     fail: Option<(Trigger, Fault)>,
+    /// Told of a request met by [`Fault::Hang`].
+    hung: Arc<Notify>,
 }
 
 type Shared = Arc<Mutex<Double>>;
@@ -97,11 +85,6 @@ fn sha256(bytes: &[u8]) -> String {
 fn error(status: StatusCode, code: &str) -> Response {
     let body = format!(r#"{{"errors":[{{"code":"{code}","message":"{code}"}}]}}"#);
     (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
-}
-
-/// Ends the connection's task with no answer, and prints nothing.
-fn no_answer() -> ! {
-    std::panic::resume_unwind(Box::new("no answer"))
 }
 
 /// The end of a blob upload (`PUT`): the body stored and linked in `name` under its digest.
@@ -176,24 +159,12 @@ async fn v2(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Some((fault, hung)) = faults::meets(&double, &method, uri.path()) {
+        return fault.answer(&hung).await;
+    }
     let path = uri.path().strip_prefix("/v2/").unwrap_or_default();
     let mut guard = double.lock().unwrap();
     let d = &mut *guard;
-    d.requests.push((method.to_string(), uri.path().to_owned()));
-    let fires = match &d.fail {
-        Some((Trigger::Nth(n), _)) => *n == d.requests.len() - 1,
-        Some((Trigger::Matches(m, part), _)) => *m == method && uri.path().contains(part),
-        None => false,
-    };
-    if fires {
-        let (_, fault) = d.fail.take().unwrap();
-        drop(guard);
-        match fault {
-            Fault::Error => return error(StatusCode::INTERNAL_SERVER_ERROR, "UNKNOWN"),
-            Fault::Status(s) => return error(StatusCode::from_u16(s).unwrap(), "UNKNOWN"),
-            Fault::Silence => no_answer(),
-        }
-    }
     if path.is_empty() {
         return (StatusCode::OK, "{}").into_response();
     }

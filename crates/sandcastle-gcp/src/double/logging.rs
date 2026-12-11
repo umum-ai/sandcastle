@@ -33,7 +33,7 @@ use sandcastle_core::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Google, Shared, error};
+use super::{Google, Shared, error, faults::Asked};
 
 /// The double's log entries.
 #[derive(Default)]
@@ -152,8 +152,19 @@ async fn list(State(google): Shared, headers: HeaderMap, Json(body): Json<Value>
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
     let request: Request = serde_json::from_value(body.clone()).unwrap_or_default();
-    let mut inner = google.logging.0.lock().unwrap();
-    inner.requests.push(body);
+    google.logging.0.lock().unwrap().requests.push(body);
+    if let Some(met) = google
+        .faults
+        .answer(if request.page_token.is_none() {
+            Asked::Entries
+        } else {
+            Asked::MoreEntries
+        })
+        .await
+    {
+        return met;
+    }
+    let inner = google.logging.0.lock().unwrap();
     if let Some(view) = &inner.view
         && request.resource_names != [view.clone()]
     {

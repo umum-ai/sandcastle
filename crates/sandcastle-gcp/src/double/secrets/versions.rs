@@ -20,7 +20,7 @@ use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{super::Shared, error, resource};
+use super::{super::Shared, Asked, error, resource};
 
 /// The largest page the double answers when the request names none.
 const PAGE: usize = 2;
@@ -42,6 +42,9 @@ pub(super) async fn add(
     headers: HeaderMap,
     Json(added): Json<Added>,
 ) -> Response {
+    if let Some(met) = google.faults.answer(Asked::AddVersion).await {
+        return met;
+    }
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
@@ -82,6 +85,14 @@ pub(super) async fn list(
     Query(q): Query<Listing>,
     headers: HeaderMap,
 ) -> Response {
+    let asked = if q.page_token.is_none() {
+        Asked::Versions
+    } else {
+        Asked::MoreVersions
+    };
+    if let Some(met) = google.faults.answer(asked).await {
+        return met;
+    }
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
@@ -129,6 +140,9 @@ pub(super) async fn destroy(
     Path((project, secret, version)): Path<(String, String, String)>,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(met) = google.faults.answer(Asked::DestroyVersion).await {
+        return met;
+    }
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }

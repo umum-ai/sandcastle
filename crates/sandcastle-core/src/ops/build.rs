@@ -329,7 +329,11 @@ impl Run<'_> {
                         attempt: request.attempt.clone(),
                         from: self.me(),
                     };
-                    builds::write(&*self.c.store, key, &failed, generation)?;
+                    // the build's failure decides: an entry not written leaves
+                    // the claim, which the next command takes over
+                    if let Err(w) = builds::write(&*self.c.store, key, &failed, generation) {
+                        eprintln!("recording the failed build of {svc}: {w}");
+                    }
                     return Err(e);
                 }
             }

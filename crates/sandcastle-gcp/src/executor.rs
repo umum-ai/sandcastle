@@ -22,7 +22,9 @@
 //! --launch <key>`, with no token and no environment.
 //! Liveness: a `process.` id is a `serve`'s or `reconcile`'s
 //! ([`crate::process`]); any other is an execution, of the job its name
-//! begins with (`<job>-<suffix>`), alive until it completes.
+//! begins with (`<job>-<suffix>`), alive until it completes. A staging's run
+//! asks Cloud Run again after a fault that may pass
+//! ([`sandcastle_core::again`]); a launch is never repeated so.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -30,6 +32,8 @@ use anyhow::{Context, bail};
 use async_trait::async_trait;
 use reqwest::{Method, StatusCode};
 use sandcastle_core::{
+    again::{heard, read},
+    answer::whole,
     clock::Clock,
     providers::{Executor, Launch, Passes, Remover, RepoTokens},
     roots::{LaunchMark, Run, keys::LAUNCHES},
@@ -367,18 +371,25 @@ impl Executor for CloudRun {
             return process::alive(&*self.store, &*self.clock, id);
         }
         let url = self.url(self.job_of(id), &format!("/executions/{id}"));
-        let (status, answer) = self.send(Method::GET, &url, None).await?;
-        match status {
+        let asked = || async {
+            let token = heard(self.credentials.token()).await??;
+            // A client per call: a pool would hold connections of another runtime.
+            let request = reqwest::Client::new().get(&url).bearer_auth(token);
+            whole(request).await
+        };
+        let answer = read(
+            &format!("whether the execution {id} lives: GET {url}"),
+            asked,
+        )
+        .await?;
+        match answer.status {
             StatusCode::NOT_FOUND => Ok(false),
             StatusCode::OK => {
-                let execution: Execution = serde_json::from_slice(&answer)
+                let execution: Execution = serde_json::from_slice(&answer.body)
                     .with_context(|| format!("the answer of GET {url}"))?;
                 Ok(!execution.ended())
             }
-            s => bail!(
-                "GET {url}: {s}: {}",
-                String::from_utf8_lossy(&answer).trim()
-            ),
+            s => bail!("GET {url}: {s}: {}", answer.text()),
         }
     }
 

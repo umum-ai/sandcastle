@@ -23,6 +23,7 @@ async-trait = "0.1"
 aws-lc-rs = "1"
 axum = "0.8"
 base64 = "0.22"
+bytes = "1"
 clap = { version = "4", features = ["derive"] }
 flate2 = "1"
 getrandom = "0.4"
@@ -30,6 +31,7 @@ getrandom = "0.4"
 hcl-rs = "0.20"
 # GitHub's webhook signature, HMAC-SHA256 (PRD §13).
 hmac = "0.13"
+http-body = "1"
 http-body-util = "0.1"
 # HS256, and the GitHub App's RS256 with its PEM keys, over the aws-lc-rs
 # that rustls already brings.

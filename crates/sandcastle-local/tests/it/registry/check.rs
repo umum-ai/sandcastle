@@ -6,7 +6,7 @@ use sandcastle_core::providers::Passing;
 use super::*;
 
 /// A bundle of [`INC`] pushed to a double, and the adapter reading it.
-async fn pushed() -> (OciRegistry, Shared, String) {
+pub(super) async fn pushed() -> (OciRegistry, Shared, String) {
     let (address, double) = registry().await;
     let registry = OciRegistry::new(Some(address), "epic-a");
     let (dir, record) = (assets(), no_record());

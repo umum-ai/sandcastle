@@ -24,7 +24,7 @@ const BUILDER: &str = "projects/p/serviceAccounts/builder@p.iam.gserviceaccount.
 
 pub struct Stand {
     pub google: Arc<Google>,
-    base: String,
+    pub base: String,
     pub clock: Arc<ManualClock>,
     pub builder: Arc<CloudBuild>,
     dir: tempfile::TempDir,
@@ -58,8 +58,8 @@ pub async fn stand_with(token_secret: Option<&str>) -> Stand {
         secrets: Arc::new(sandcastle_gcp::secrets::SecretManager {
             base: base.clone(),
             project: "p".into(),
-            granted: Vec::new(),
-            build_granted: Vec::new(),
+            granted: vec!["demo-key".into()],
+            build_granted: vec!["demo-pkg".into()],
             credentials: credentials.clone(),
         }),
         iam: base.clone(),

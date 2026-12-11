@@ -15,9 +15,7 @@
 //! failing step `FAILURE` (the step whose `id` the test fails with
 //! [`Builds::fail_step`], which ends the build `FAILURE` at its next get,
 //! else its last step), those before it `SUCCESS`, those after it none.
-//! A get answers `503 UNAVAILABLE` while the test makes the service so
-//! ([`Builds::unavailable`]), as Google answers any call it cannot serve
-//! for now; the build goes on meanwhile. A create answers
+//! A create answers
 //! `403 PERMISSION_DENIED` while the test denies it ([`Builds::deny`]), as
 //! Google answers a caller without `cloudbuild.builds.create`: no build is
 //! made.
@@ -48,7 +46,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Google, Shared, artifacts::Artifacts, error};
+use super::{Google, Shared, artifacts::Artifacts, error, faults::Asked};
 
 /// The double's builds.
 pub struct Builds {
@@ -67,8 +65,6 @@ struct Inner {
     pushed: BTreeMap<String, String>,
     /// The ids of the steps that fail ([`Builds::fail_step`]).
     failing: BTreeSet<String>,
-    /// How many gets from now on answer 503 ([`Builds::unavailable`]).
-    unavailable: usize,
     /// Whether creates answer 403 ([`Builds::deny`]).
     denied: bool,
     /// What a stage exports, by its name: its files and its symbolic links
@@ -228,15 +224,6 @@ impl Builds {
         self.state.lock().unwrap().failing.insert(id.into());
     }
 
-    /// The next `gets` gets of a build answer `503 UNAVAILABLE`.
-    ///
-    /// # Panics
-    ///
-    /// When the lock on the double's state is poisoned.
-    pub fn unavailable(&self, gets: usize) {
-        self.state.lock().unwrap().unavailable = gets;
-    }
-
     /// Creates from now on answer `403 PERMISSION_DENIED`, making nothing.
     ///
     /// # Panics
@@ -310,6 +297,9 @@ async fn create(
     headers: HeaderMap,
     Json(mut build): Json<Value>,
 ) -> Response {
+    if let Some(met) = google.faults.answer(Asked::CreateBuild).await {
+        return met;
+    }
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
@@ -372,18 +362,14 @@ async fn read(
     Path((project, location, id)): Path<(String, String, String)>,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(met) = google.faults.answer(Asked::Build).await {
+        return met;
+    }
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
     let name = format!("projects/{project}/locations/{location}/builds/{id}");
     let mut state = google.build.state.lock().unwrap();
-    if state.unavailable > 0 {
-        state.unavailable -= 1;
-        return error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "The service is currently unavailable.",
-        );
-    }
     let Some(at) = state.builds.iter().position(|(b, _, _)| b["name"] == name) else {
         return error(StatusCode::NOT_FOUND, "Requested entity was not found.");
     };
@@ -418,6 +404,9 @@ async fn list(
     Query(q): Query<Filter>,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(met) = google.faults.answer(Asked::Builds).await {
+        return met;
+    }
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }

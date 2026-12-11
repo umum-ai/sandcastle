@@ -456,7 +456,9 @@ async fn an_image_whose_build_output_was_not_kept_still_has_its_tag_removed_with
             .hold(|k, v| k.starts_with("logs/aa/1/") && v.starts_with(b"#1 building")),
     );
     h.create("aa", json!({})).await.unwrap();
-    assert_eq!(h.run("aa", 1).await.status, Status::Failed);
+    let dead = h.executor.last("aa");
+    h.converge_as(&dead).run("aa", 1).await.unwrap_err();
+    h.executor.kill(&dead);
     let (key, attempt) = claim(&h, "aa-1");
     let tag = format!("sandcastle/test-i/build:{attempt}");
     assert!(tags(&h).contains(&tag));

@@ -1,22 +1,28 @@
-//! The check of an execution that the registry holds an asset bundle
-//! (`docs/builds.md`, "The registry's check"): a passing fault is asked
-//! again at growing pauses for three minutes, an answer that settles it is
-//! acted on at once, a reclamation is waited out beside that time, and
-//! nobody but the execution repeats.
+//! The reads of an execution at the registry (`docs/builds.md`, "The reads
+//! of a run"), first its check that the registry holds an asset bundle: a
+//! passing fault is asked again at growing pauses for three minutes, an
+//! answer that settles it is acted on at once, a reclamation is waited out
+//! beside that time, and nobody but the execution repeats.
 
 use crate::common;
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use common::{Call, FakeDocker, Fault, Harness, REGISTRY, Trap, assets_config};
+use common::{
+    Call, FakeDocker, Fault, Harness, PushError, REGISTRY, Trap, assets_config,
+    registry_checks::Checks,
+};
 use sandcastle_core::{
     builds::Entry,
     staging::{ResultBlock, Status},
 };
 use serde_json::json;
 
+mod reads;
 mod reclaimed;
 mod waiters;
+
+use reads::Read;
 
 /// The same artifact whatever the staging's name or seq.
 const FIXED: &str = "{STAGING: everyone}";
@@ -41,9 +47,9 @@ fn harness() -> Harness {
     Harness::with_config("test", Arc::<FakeDocker>::default(), &assets_config(FIXED))
 }
 
-/// When the checks from the `n`th on began, in seconds since that one.
-fn began(h: &Harness, n: usize) -> Vec<u64> {
-    let times = h.registry.checks.times(n).into_iter();
+/// When the `reads` from the `n`th on began, in seconds since that one.
+fn began(reads: &Checks, n: usize) -> Vec<u64> {
+    let times = reads.times(n).into_iter();
     times.map(|(began, _)| began).collect()
 }
 
@@ -80,12 +86,12 @@ async fn create(h: &Harness) -> ResultBlock {
     Box::pin(h.driven(h.run("aa", 1))).await
 }
 
-/// Moves the clock until `n` checks came and the run sleeps after the last
-/// (its fault came at once).
-async fn until_paused(h: &Harness, n: usize) {
+/// Moves the clock until `n` of `reads` came and the run sleeps after the
+/// last (its fault came at once).
+async fn until_paused(h: &Harness, reads: &Checks, n: usize) {
     loop {
         h.clock.until_sleeping(1).await;
-        if h.registry.checks.count() >= n {
+        if reads.count() >= n {
             return;
         }
         h.advance(1);
@@ -94,14 +100,7 @@ async fn until_paused(h: &Harness, n: usize) {
 
 /// The check failed `result` at `build`: what its message says.
 fn failed(result: ResultBlock, digest: &str) -> String {
-    assert_eq!(result.status, Status::Failed);
-    let error = result.error.unwrap();
-    assert_eq!(error.step, "build");
-    let checking = format!("checking {} in the registry", reference(digest));
-    let silent = format!("checking {}: asked ", reference(digest));
-    let named = error.message.contains(&checking) || error.message.contains(&silent);
-    assert!(named, "{}", error.message);
-    error.message
+    Read::Check.failed(result, digest)
 }
 
 #[tokio::test]
@@ -192,7 +191,7 @@ async fn a_registry_that_goes_on_failing_fails_the_build_naming_the_last_answer(
     let h = harness();
     h.registry.checks.always(Fault::Status(503));
     failed(create(&h).await, &pushed(&h));
-    assert_eq!(began(&h, 0), FAULTY);
+    assert_eq!(began(&h.registry.checks, 0), FAULTY);
 }
 
 #[tokio::test]
@@ -230,7 +229,7 @@ async fn a_bundle_absent_after_a_fault_is_pushed_again_and_checked_anew() {
     h.registry.checks.meet(&[Fault::Status(503); 5]);
     h.create("aa", json!({})).await.unwrap();
     let (_, run) = h.spawn_run("aa", 1);
-    until_paused(&h, 5).await;
+    until_paused(&h, &h.registry.checks, 5).await;
     let digest = pushed(&h);
     h.registry.change("aa-1", |r| r.manifests.remove(&digest));
     let absent = h.registry.pause(Call::Contains);
@@ -241,7 +240,7 @@ async fn a_bundle_absent_after_a_fault_is_pushed_again_and_checked_anew() {
     let result = h.driven(run).await.unwrap().unwrap();
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);
     // the fault of the second check is its first: 5 s, not 160
-    let began = began(&h, 5);
+    let began = began(&h.registry.checks, 5);
     assert_eq!((began.len(), began[2] - began[1]), (3, 5), "{began:?}");
     assert_eq!(made(&h), (1, 2));
 }

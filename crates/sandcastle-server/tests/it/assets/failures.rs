@@ -33,7 +33,7 @@ async fn a_push_to_a_registry_that_is_down_fails_the_build_naming_the_digest_and
     let h = harness(STAGED);
     *h.registry.down.lock().unwrap() = true;
     h.create("aa", json!({})).await.unwrap();
-    let result = h.run("aa", 1).await;
+    let result = Box::pin(h.driven(h.run("aa", 1))).await;
     assert_eq!(result.status, Status::Failed);
     let error = result.error.unwrap();
     assert_eq!(error.step, "build");
@@ -125,8 +125,8 @@ async fn a_failed_pull_fails_its_run_before_the_apply_or_its_destroy_naming_the_
     let h = harness(FIXED);
     let ready = h.ready("aa", json!({})).await;
     let digest = ready.builds["site"].digest.clone();
-    // the registry fails the pull alone: the build's presence check is answered
-    let pull_fails = || h.registry.trap(Call::Pull, Trap::Fail);
+    // the registry refuses the pull alone: the build's presence check is answered
+    let pull_fails = || h.registry.downloads.meet(&[Fault::Status(403)]);
     let named = |message: &str| {
         assert!(
             message.contains(&reference(&h, "aa-1", &digest)),

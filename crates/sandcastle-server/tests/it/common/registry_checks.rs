@@ -1,5 +1,5 @@
-//! The presence checks the registry double is asked: what each meets, and
-//! when each began and ended.
+//! The reads of one kind the registry double is asked (the presence checks,
+//! the tags, the pulls): what each meets, and when each began and ended.
 
 #![allow(
     dead_code,
@@ -13,7 +13,7 @@ use sandcastle_core::{
     providers::{Passing, refused},
 };
 
-/// What a presence check meets instead of its answer, as `registry:3` behind
+/// What a read meets instead of its answer, as `registry:3` behind
 /// a network gives it.
 #[derive(Clone, Copy, Debug)]
 pub enum Fault {
@@ -35,7 +35,7 @@ pub struct Checks {
     seen: Mutex<Vec<(Duration, Option<Duration>)>>,
 }
 
-/// One check under way; its drop is its end.
+/// One read under way; its drop is its end.
 pub struct Check<'a>(&'a Checks, &'a ManualClock, usize);
 
 impl Drop for Check<'_> {
@@ -45,12 +45,12 @@ impl Drop for Check<'_> {
 }
 
 impl Checks {
-    /// The next checks meet `faults`, one each; those after them as usual.
+    /// The next ones meet `faults`, one each; those after them as usual.
     pub fn meet(&self, faults: &[Fault]) {
         self.next.lock().unwrap().extend(faults);
     }
 
-    /// Every check from now on meets `fault`, once those scripted are over.
+    /// Each from now on meets `fault`, once those scripted are over.
     pub fn always(&self, fault: Fault) {
         *self.always.lock().unwrap() = Some(fault);
     }
@@ -60,7 +60,7 @@ impl Checks {
         self.seen.lock().unwrap().len()
     }
 
-    /// When the checks from the `n`th on began and ended, in seconds since
+    /// When those from the `n`th on began and ended, in seconds since
     /// the beginning of that one.
     pub fn times(&self, n: usize) -> Vec<(u64, u64)> {
         let seen = self.seen.lock().unwrap()[n..].to_vec();
@@ -69,14 +69,14 @@ impl Checks {
         times.collect()
     }
 
-    /// A check that begins now.
+    /// One that begins now.
     pub fn begin<'a>(&'a self, clock: &'a ManualClock) -> Check<'a> {
         let mut seen = self.seen.lock().unwrap();
         seen.push((clock.now(), None));
         Check(self, clock, seen.len() - 1)
     }
 
-    /// What the check that just came meets, `at` naming it and the registry.
+    /// What the one that just came meets, `at` naming it and the registry.
     pub async fn fault(&self, at: &str) -> anyhow::Result<()> {
         let next = self.next.lock().unwrap().pop_front();
         let fault = next.or_else(|| *self.always.lock().unwrap());
@@ -90,7 +90,7 @@ impl Checks {
     }
 }
 
-/// A check that ended without an answer, as the adapter tells the core.
+/// A read that ended without an answer, as the adapter tells the core.
 pub fn unanswered(at: &str, why: &str) -> anyhow::Error {
     Passing(format!("{at}: error sending request: {why}")).into()
 }

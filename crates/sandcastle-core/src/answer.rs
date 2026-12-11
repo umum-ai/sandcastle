@@ -58,7 +58,11 @@ pub async fn whole(request: RequestBuilder) -> anyhow::Result<Answer> {
     if matches!(status.as_u16(), 408 | 429 | 500..=599) {
         let said = match answer.text().as_str() {
             "" => format!("answered {status}"),
-            text => format!("answered {status}: {text}"),
+            // a gateway answers with a whole page
+            text => {
+                let shown: String = text.chars().take(500).collect();
+                format!("answered {status}: {shown}")
+            }
         };
         return Err(refused(status.as_u16(), said));
     }

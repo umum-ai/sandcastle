@@ -5,19 +5,67 @@
 //!
 //! The `Store` trait is synchronous: each call blocks its thread on the
 //! request with `block_in_place`, so the Store needs a multi-threaded Tokio
-//! runtime (`serve`'s, `reconcile`'s, `converge`'s).
+//! runtime (`serve`'s, `reconcile`'s, `converge`'s). One in which nothing
+//! moves for [`SILENCE`] fails, like any other fault of the Store.
 
-use std::sync::Arc;
+use std::{
+    convert::Infallible,
+    pin::{Pin, pin},
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 
-use reqwest::{Method, StatusCode};
+use bytes::Bytes;
+use http_body::{Body, Frame, SizeHint};
+use reqwest::{Method, StatusCode, header::HeaderMap};
 use sandcastle_core::store::{Store, StoreError, Versioned, check_key};
 use serde::Deserialize;
+use tokio::sync::Notify;
 use url::form_urlencoded::byte_serialize;
 
 use crate::credentials::Credentials;
 
 /// Cloud Storage's JSON API.
 pub const STORAGE: &str = "https://storage.googleapis.com";
+
+/// How long a call may go with no further part of what it sends taken and
+/// nothing of its answer come.
+pub const SILENCE: Duration = Duration::from_mins(1);
+
+/// The most of a record given to the connection at once.
+const PART: usize = 64 << 10;
+
+/// A record being sent, part by part: the connection asks for the next one
+/// once it took the last, which `moved` then tells.
+struct Parts {
+    left: Bytes,
+    moved: Arc<Notify>,
+}
+
+impl Body for Parts {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.moved.notify_one();
+        let part = self.left.len().min(PART);
+        let part = self.left.split_to(part);
+        Poll::Ready((!part.is_empty()).then(|| Ok(Frame::data(part))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.left.is_empty()
+    }
+
+    /// Exact: sent as the `Content-Length`.
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.left.len() as u64)
+    }
+}
 
 pub struct GcsStore {
     http: reqwest::Client,
@@ -125,31 +173,53 @@ impl GcsStore {
         })
     }
 
-    /// Sends a request with the token, answering its status and body.
+    /// Sends a request with the token, answering its status and body, unless
+    /// nothing of it moves for [`SILENCE`].
     async fn send(
         &self,
         method: Method,
         url: &str,
         body: Option<Vec<u8>>,
-    ) -> Result<(StatusCode, reqwest::header::HeaderMap, Vec<u8>), StoreError> {
-        let token = self
-            .credentials
-            .token()
-            .await
-            .map_err(|e| io(format!("{e:#}")))?;
+    ) -> Result<(StatusCode, HeaderMap, Vec<u8>), StoreError> {
+        let failed = |e: anyhow::Error| io(format!("{method} {url}: {e:#}"));
+        let broken = |e: reqwest::Error| failed(e.without_url().into());
+        let moved = Arc::new(Notify::new());
+        let token = self.moving(&moved, self.credentials.token()).await;
+        let token = token.map_err(failed)?.map_err(failed)?;
         let mut request = self.http.request(method.clone(), url).bearer_auth(token);
         if let Some(body) = body {
+            let (left, moved) = (body.into(), moved.clone());
             request = request
                 .header("Content-Type", "application/octet-stream")
-                .body(body);
+                .body(reqwest::Body::wrap(Parts { left, moved }));
         }
-        let answer = request
-            .send()
-            .await
-            .map_err(|e| io(format!("{method} {url}: {e}")))?;
+        let answer = self.moving(&moved, request.send()).await;
+        let mut answer = answer.map_err(failed)?.map_err(broken)?;
         let (status, headers) = (answer.status(), answer.headers().clone());
-        let body = answer.bytes().await.map_err(io)?.to_vec();
-        Ok((status, headers, body))
+        let mut body = Vec::new();
+        loop {
+            let piece = self.moving(&moved, answer.chunk()).await;
+            match piece.map_err(failed)?.map_err(broken)? {
+                Some(piece) => body.extend_from_slice(&piece),
+                None => return Ok((status, headers, body)),
+            }
+        }
+    }
+
+    /// What `next` comes to, unless [`SILENCE`] passes on the clock with
+    /// neither it nor anything `moved`.
+    async fn moving<T>(&self, moved: &Notify, next: impl Future<Output = T>) -> anyhow::Result<T> {
+        let mut next = pin!(next);
+        loop {
+            tokio::select! {
+                biased;
+                next = &mut next => return Ok(next),
+                () = moved.notified() => {}
+                () = self.credentials.clock.limit(SILENCE) => {
+                    anyhow::bail!("nothing moved for {}s", SILENCE.as_secs())
+                }
+            }
+        }
     }
 
     /// A failure's error, naming the request and Cloud Storage's answer.

@@ -59,7 +59,7 @@ pub struct Google {
     pub secrets: secrets::Secrets,
     /// IAM Credentials' minted tokens.
     pub iam: iam::Iam,
-    /// What the requests of a presence check meet, and which came.
+    /// What the requests meet, and which came.
     pub faults: faults::Faults,
 }
 
@@ -106,10 +106,6 @@ struct Inner {
     /// The permissions each identity holds on each bucket, by (bucket,
     /// identity): what `buckets.testIamPermissions` answers its caller.
     grants: BTreeMap<(String, String), BTreeSet<String>>,
-    /// The buckets whose `testIamPermissions` gets no answer (503).
-    silent: BTreeSet<String>,
-    /// The buckets whose `testIamPermissions` is held: no response at all.
-    held: BTreeSet<String>,
 }
 
 type Shared = State<Arc<Google>>;
