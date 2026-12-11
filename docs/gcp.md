@@ -397,7 +397,8 @@ kept) makes an instance in a project, in two steps of its variable `image`:
    (`.github/workflows/image.yml`, decision 20), tagged by its inputs
    (`scripts/image-tag.sh`: the product's code, the manifests and the lock
    file, the skills, the stand's repositories, the recipe and its workflow,
-   not the tests and examples of the crates), the same for every stand.
+   not the tests and examples of the crates nor what a manifest says for them
+   alone), the same for every stand.
 2. `image` by digest (`…@sha256:…`, the variable refuses another form):
    `serve`'s Cloud Run service (from zero to one instance, CPU only during
    requests: it runs no reconciler of its own on `gcp`; public with the

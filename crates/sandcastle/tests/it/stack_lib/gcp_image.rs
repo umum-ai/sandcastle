@@ -1,8 +1,9 @@
 //! The tag of the stand's image (`scripts/image-tag.sh`), on a git
 //! repository of the test's own ([`Repo`]): named after what can change the
-//! image, never after the crates' tests and examples; and the image asked
-//! for ahead of a start (`scripts/stack-build.sh`) and taken by one
-//! (`scripts/gcp-up.sh`), with the shims of `gcp_shims`.
+//! image, never after the crates' tests and examples or what a manifest says
+//! for them alone; and the image asked for ahead of a start
+//! (`scripts/stack-build.sh`) and taken by one (`scripts/gcp-up.sh`), with
+//! the shims of `gcp_shims`.
 
 use super::ROOT;
 use super::gcp::A;
@@ -168,6 +169,175 @@ fn the_image_tag_leaves_out_tests_and_examples() {
         repo.write("crates/a/src/lib.rs", "with a test\n");
         repo.refused("crates/a/src/lib.rs");
         repo.sh("git checkout -q .");
+    }
+}
+
+/// A crate's manifest: what the product is built from between what its
+/// tests, examples and benches alone use, in every form a header takes.
+const MANIFEST: &str = r#"[package]
+name = "a"
+
+[[example]]
+name = "e2e"
+
+[features]
+double = []
+
+[dev-dependencies]
+tempfile = "3"
+# the harness
+tower = { version = "0.5", features = [
+  "util",
+] }
+
+# what it calls
+[dependencies]
+anyhow = "1"
+
+[ dev-dependencies . "tokio" ] # by its features
+version = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = "0.30"
+
+[target."cfg(target_os = \"macos\")".dev-dependencies.mach]
+version = "0.3"
+
+[target.x86_64-unknown-linux-musl.dev_dependencies]
+caps = "0.5"
+
+[[ test ]]
+name = "it"
+
+[lib]
+doctest = false
+
+[[bench]]
+name = "speed"
+  [bench.more]
+  harness = false
+
+[lints]
+workspace = true
+"#;
+
+/// `text` with `from`, which it holds once, made `to`.
+fn changed(text: &str, from: &str, to: &str) -> String {
+    assert_eq!(text.matches(from).count(), 1, "{from}");
+    text.replace(from, to)
+}
+
+/// A [`Repo`] whose tag is found with a `PATH` of git, bash, sha256sum and
+/// POSIX tools alone, as GitHub's runner surely has them: no toolchain.
+struct Bare(Repo, tempfile::TempDir);
+
+impl Bare {
+    fn new() -> Self {
+        let bin = tempfile::tempdir().unwrap();
+        let path = std::env::var_os("PATH").unwrap();
+        for tool in [
+            "git",
+            "bash",
+            "sha256sum",
+            "env",
+            "dirname",
+            "cut",
+            "tr",
+            "sed",
+        ] {
+            let mut dirs = std::env::split_paths(&path);
+            let found = dirs.find_map(|dir| dir.join(tool).canonicalize().ok());
+            std::os::unix::fs::symlink(found.expect(tool), bin.path().join(tool)).unwrap();
+        }
+        Self(Repo::new(), bin)
+    }
+
+    /// The tag of the commit that has `text` in `file`.
+    fn tag(&self, file: &str, text: &str) -> String {
+        let Self(repo, bin) = self;
+        repo.write(file, text);
+        repo.sh(&format!(
+            "git add -A
+            git -c user.name=t -c user.email=t@t commit -qm x --allow-empty
+            PATH='{}' scripts/image-tag.sh",
+            bin.path().display()
+        ))
+    }
+}
+
+/// A commit that changes, in the manifest of a crate or of `xtask`, all that
+/// its tests, examples and benches alone use keeps the tag.
+#[test]
+fn the_image_tag_leaves_out_what_a_manifest_says_for_tests_alone() {
+    let other = [
+        ("\"e2e\"", "\"contract\""),
+        ("tempfile = \"3\"\n", ""),
+        ("# the harness", "# the stand's harness"),
+        ("  \"util\",\n", "  \"util\",\n  \"make\",\n"),
+        (" # by its features\nversion = \"1\"", "\nversion = \"2\""),
+        ("nix = \"0.30\"", "nix = \"0.31\""),
+        ("version = \"0.3\"", "version = \"0.4\""),
+        ("caps = \"0.5\"", "caps = \"0.6\""),
+        ("\"it\"", "\"all\""),
+        ("harness = false", "harness = true"),
+        // a table gone, one in the middle and one at the end
+        ("[[bench]]\nname = \"speed\"\n", ""),
+        ("[lints]", "# it runs\n[[example]]\nname = \"b\"\n\n[lints]"),
+        ("workspace = true\n", "workspace = true\n\n[[test]]\n"),
+    ]
+    .into_iter()
+    .fold(MANIFEST.to_owned(), |text, (from, to)| {
+        changed(&text, from, to)
+    });
+    let repo = Bare::new();
+    for file in ["crates/a/Cargo.toml", "xtask/Cargo.toml"] {
+        assert_eq!(repo.tag(file, MANIFEST), repo.tag(file, &other), "{file}");
+    }
+}
+
+/// A commit that changes anything else of a manifest gives another tag, and
+/// so does any change of the workspace's own or of the lock file.
+#[test]
+fn the_image_tag_is_everything_else_of_a_manifest() {
+    let mut texts = vec![MANIFEST.to_owned()];
+    texts.extend(
+        [
+            ("name = \"a\"", "name = \"b\""),
+            ("double = []", "double = [\"anyhow\"]"),
+            ("anyhow = \"1\"", "anyhow = \"2\""),
+            ("# what it calls", "# what it is built from"),
+            ("libc = \"0.2\"", "libc = \"0.3\""),
+            ("doctest = false", "doctest = true"),
+            ("workspace = true", "workspace = false"),
+            // a dependency of the tests that the build takes too
+            ("[dev-dependencies]", "[build-dependencies]"),
+        ]
+        .map(|(from, to)| changed(MANIFEST, from, to)),
+    );
+    // what looks like a header is none in a string or an array
+    for value in [
+        "\"\"\"\n[dev-dependencies]\n\"\"\"",
+        "'''\n[dev-dependencies]\n'''",
+        "[\n[\"dev-dependencies\"]\n]",
+    ] {
+        texts.extend([1, 2].map(|n| format!("[package.metadata]\na = {value}\nb = {n}\n")));
+    }
+    let repo = Bare::new();
+    let tag = |text: &String| repo.tag("crates/a/Cargo.toml", text);
+    let tags: std::collections::BTreeSet<_> = texts.iter().map(tag).collect();
+    assert_eq!(tags.len(), texts.len(), "{tags:?}");
+
+    let product = changed(MANIFEST, "anyhow = \"1\"", "anyhow = \"2\"");
+    let tests = changed(MANIFEST, "nix = \"0.30\"", "nix = \"0.31\"");
+    for (file, text) in [
+        ("xtask/Cargo.toml", product),
+        ("Cargo.toml", tests.clone()),
+        ("Cargo.lock", tests),
+    ] {
+        assert_ne!(repo.tag(file, MANIFEST), repo.tag(file, &text), "{file}");
     }
 }
 

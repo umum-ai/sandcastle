@@ -5,9 +5,9 @@
 # set that is the instance's image of the committed inputs
 # (scripts/image-tag.sh): one ghcr lacks is asked of GitHub Actions
 # (gcp_image_ask), one it holds is asked of nobody, as after a commit that
-# changes only tests or examples of the crates, which are no inputs. Without
-# the project there is nothing to ask for: the local stand builds on this
-# machine.
+# changes only tests or examples of the crates or what a manifest says for
+# them alone, which are no inputs. Without the project there is nothing to ask
+# for: the local stand builds on this machine.
 # gcp-up.sh does not rely on it: it asks itself for an image ghcr lacks, and
 # waits. Exits 1 when the inputs have uncommitted changes, ghcr refuses the
 # read or the push fails.

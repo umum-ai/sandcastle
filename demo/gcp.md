@@ -214,7 +214,13 @@ crate and `xtask` (the manifest, all of `src`) but for its directories
 them), the recipe and its workflow. Tests and examples are none, as the
 recipe builds the product's binary alone, which reads no file of them: a
 commit that changes only those (the end-to-end and the contract tests are
-examples) keeps the image's name, and uncommitted they stop no start.
+examples) keeps the image's name, and uncommitted they stop no start. A commit
+keeps it too that changes, in the manifest of a crate or of `xtask`, only what
+is for them: the development dependencies (under a `target` too) and the tables
+`[[example]]`, `[[test]]` and `[[bench]]`, unless it changes the lock file;
+uncommitted, any change of a manifest stops a start. The name takes git, bash,
+`sha256sum` and POSIX tools, no toolchain: GitHub's runner finds it right after
+the checkout.
 `gcp-up.sh` reads the image there anonymously (`crane`), so the package must be
 public: a refused read stops the start and names the package's settings.
 Only a stand asks for a build: no push of a work branch runs the workflow.
