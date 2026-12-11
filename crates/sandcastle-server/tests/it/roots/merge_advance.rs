@@ -184,6 +184,9 @@ async fn roots_merge_unrecorded_is_recorded_merged() {
     };
     reached.await.unwrap();
     pass.abort();
+    // its claim's release written: one written inside the next pass would
+    // leave the merge to the pass after it
+    assert!(pass.await.unwrap_err().is_cancelled());
     assert!(!w.record(n).approved.unwrap().merged);
     w.pass().await;
     merged(&w, n, &id, 1).await;
