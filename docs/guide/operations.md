@@ -65,6 +65,7 @@ to connect again.
 | `serve` restarts | nothing is lost: commands, executions and replies are in the Store | reconnect MCP clients; repeat a command that got no answer with the same request id |
 | An execution dies | the next pass starts another, which goes on from the start of the command; a lock it left is released, an unfinished apply is repeated | nothing |
 | It dies three times | the command ends `failed` at step `start` | read `sandcastle logs <name>`, then create or destroy again |
+| The registry does not answer whether it holds an asset bundle, or answers with a passing error | it is asked again for up to three minutes, the staging `converging` meanwhile; then the staging is `failed` at `build` (at `iac` when an unfinished apply is repeated), naming the bundle and the last answer | nothing; once it `failed`, see that the registry answers, then `sandcastle create <name>` again |
 | A build, apply, migration or probe fails | the staging is `failed`, with the step, the end of the output and links to all of it | fix the cause, then `sandcastle create <name>` again |
 | GitHub is down | failed deliveries are asked for again, owed replies are posted by a later pass | nothing |
 | A destroy fails | it ends `failed`, naming what remains | remove the cause, `sandcastle destroy <name>` again |

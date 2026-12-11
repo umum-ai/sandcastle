@@ -233,7 +233,8 @@ converge and the remover, the operator's own in `sandcastle import`).
 Pulling reads the manifest, checks its artifact type and its one layer,
 and checks each digest against the bytes; the files are unpacked as on the
 local adapter, a link leading outside their directory refused
-(`sandcastle_core::assets`). The remover deletes an asset bundle with its
+(`sandcastle_core::assets`). A check that meets a passing fault is asked
+again ([builds](builds.md#the-registrys-check)). The remover deletes an asset bundle with its
 tags through the REST API (`versions.delete` with `force`, which only that
 incarnation's package holds; a version already gone is done), which frees
 its bytes: it deletes a destroyed incarnation's asset versions with its

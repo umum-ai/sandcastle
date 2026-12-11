@@ -30,6 +30,13 @@ tests run `serve` and `converge` on them, with a double of `tofu` on the
 `gcs` backend whose native lock is the storage double's object. No test
 talks to Google.
 
+What the requests of an asset bundle's presence check meet is scripted on the
+double (`double/faults.rs`: a status, no answer, or a success that cannot be
+read, a number of times, for the challenge, the token service, the digest and
+the metadata server's token). A connection that breaks, an answer cut short and
+an address where nothing listens are held on a server of bytes
+(`tests/it/asset_check.rs`).
+
 ## The contract tests
 
 What the adapter assumes of Google's APIs is checked against a real

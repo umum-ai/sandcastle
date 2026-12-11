@@ -113,3 +113,38 @@ where it is checked and on the way of every other link. A failed push fails the 
 refused archive fails the step `iac`, so no IaC command runs (a destroy's
 fails its step `destroy` before that bundle's destroy runs), naming the
 artifact's full reference with its digest.
+
+## The registry's check
+
+An execution asks the registry whether it holds a bundle's digest before it
+goes on with it: after the bundle was pushed or published, at a reuse of an
+earlier build, and before a dead start's pending bundle is applied again. The
+rule is the core's (`ops/check.rs`), the same on both adapters. One attempt is
+everything the adapter needs for the answer: on the local adapter one `HEAD`
+of the digest; on Google Cloud the registry's challenge, its token service and
+the `HEAD` of the digest, with the process's own Google token fetched between
+the first two when none is kept.
+
+- **An answer settles it**, and no further attempt is made: the digest is
+  there; a 404 to the request for the digest, the only answer that means
+  absent; or a failure that will not pass (any other 4xx, a 404 of the
+  challenge or of the token service, an answer that cannot be understood, an
+  error of the Google token's fetch), which fails the step.
+- **A passing fault is asked again**: no answer within 20 s (the attempt is
+  dropped, whichever part was silent), a request to the registry or its token
+  service that ended without a whole HTTP answer, whatever the transport said,
+  or the status 408, 429 or any 5xx. The adapter tells it to the core
+  (`providers::Passing`); the silence the core sees itself.
+- The first repeat comes 5 s after the fault, each later pause is twice as
+  long, and no attempt begins once 3 minutes are used up, counted from the
+  beginning of the first. A reclamation's hold is waited out and uses up none
+  of them ([reclaim](reclaim.md#registry-calls-during-a-collection)).
+- Used up, the step fails, naming the full reference, how often it was asked
+  and the last thing that came. The digest is not taken as absent: nothing is
+  built or pushed again, and the build's record and claim stay.
+
+The limits are constants. The execution renews its lease meanwhile where it
+renews one. Nobody else repeats: a reconciler pass that asks about a digest
+makes one attempt and leaves a fault to a later pass. An answer of the token
+service that was a success is never quoted, also when it cannot be read: it
+holds a credential.

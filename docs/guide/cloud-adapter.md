@@ -60,6 +60,11 @@ your state backend beside `gcs.rs`, on the same `Tofu`.
   it meanwhile.
 - **Absent is not unknown.** A registry or a job service that does not answer
   is an error, never `false` or "gone".
+- **A passing fault is told apart.** `Registry::contains` asks once and puts a
+  `providers::Passing` in its error when the fault may be over the next time:
+  a request that ended without a whole answer, or the status 408, 429 or any
+  5xx (`providers::refused`). The core asks again for that error alone, for up
+  to three minutes ([builds](../builds.md#the-registrys-check)).
 - **No secret in an error.** Name the secret, never its value.
 - **All time is the injected `Clock`'s.** No `tokio::time::sleep`, no
   `SystemTime::now` in an adapter.
