@@ -52,7 +52,6 @@ product. Each is in force until what ends it, and its line goes then.
 - 2026-12-05: every note to the owner gives a forecast of how many milestones remain, rough («в следующих ответах дай прогноз сколько вех осталось до завершения»). Ends with the program.
 - 2026-12-09: an epic's task is sized to about 12,000 changed lines per repository, so that one epic builds the milestone whole in a loop of a few rounds; an epic that builds a part while the stand shows the task not done goes straight to the owner as a plan that did not fit, not built again (the owner, on the workflow: «An epic's task is sized to about 12,000 changed lines per repository. Size a milestone so that one epic builds it whole, in a loop of a few rounds.»). Replaces 2026-12-07's 13,000. Ends with the program.
 - 2026-12-11: every message to the owner is written as numbered lists, one numbering through the whole message, no number twice, so that they answer by number; the note and the `decisions` of a plan come to the owner as one message («в сообщениях владельцу все писать как нумерованные списки, чтобы я мог комментить чисто ссылаясь на номер. в 1 твоем сообщении нумерация сквозная, те пункта `1` два раза быть не может»). Ends with the program.
-- 2026-12-11: the release comes last, right before the program's end, in a milestone of its own if need be, once everything is ready for certain («релизить перед самым финалом, можно даже отдельной вехой, когда все точно готово»): milestone 64. Ends with that release.
 - 2026-12-09: no check against a real GitHub App («тест на реальной gh app - нет»). Ends with the program.
 
 ## Done
@@ -120,6 +119,7 @@ product. Each is in force until what ends it, and its line goes then.
 61. The check that the registry holds an asset bundle asked again after a passing fault, no token of the registry in an error; the end-to-end tests repaired — passed (10/10), the owner's whole set green in one run on a stand (12 of 12), #122.
 62. A staging's reads asked again after a short fault, a Store fault recovered by the next start (decisions 29 and 30), the gate naming every kind of finding in one run, the map of a staging's tests — the loops passed (1,634 tests); its stand could not start, the end-to-end set green on 63's, #123.
 63. The runs of long-lived roots bear short outside and Store faults, the IaC binary's download asked again (decisions 31 and 32), a build looked for over every page, a stand's tag that tests do not change — passed (10/10, 1,696 tests), the owner's whole end-to-end set green (13 of 13) and QA green on its stand, #124.
+64. The release `v0.1.1` published and checked (decision 26), the product as 63's stand ran it, the last contract verdict, the PRD told as built, the version raised to 0.1.2 — passed (10/10, 1,696 tests), #125.
 
 ## What still holds
 
@@ -153,13 +153,14 @@ The product's known limits (those an operator meets are in [Operations](guide/op
 - Unproven against Google: the Scheduler's retries. Cloud Run's `jobs.run` ignores the `etag` (2026-12-10): no call of Google's keeps a job changed since it was read from running. The other points have their verdicts ([the points](gcp-tests.md#the-contract-tests)); the last one, a job's delete with a stale `etag`, is refused 409 and the job stays (63's stand).
 - The recorded data, the assets and the image of a published version never change: a fault found after its release is repaired in a next version. `v0.1.0`'s archived install guide has wrong checksum instructions, repaired in 0.1.1. The links to the guides in the adoption skill name the version it comes with and open only once that is released.
 - The commits tagged `v0.1.0` and `v0.1.1` are in this branch's history: the branch goes into `main` by a merge commit, never a rebase or a squash.
+- GitHub's release immutability is off in the repository's settings, which are the owner's: a maintainer can replace a published file.
 - Not checked: the checksum command on macOS. A browser's download of the unsigned macOS binary may be blocked.
 
 ## Ahead
 
-Forecast of 2026-12-11: one milestone, the last.
-
-64. The release `v0.1.1` (decision 26), after the last verdict and the documents that had fallen behind are put right, the product as the end-to-end set ran on it (`38fe93ec`): should it have to change before the tag, nothing is tagged, and the end-to-end set runs on the changed one first. Then the version raised to 0.1.2. With it the goal is reached, unless the owner's answers below ask for work.
+Nothing is left to build: the goal is reached with 64. What remains is the
+owner's: the merge of the branch into `main` by a merge commit, and the answers
+below, each of which may ask for work.
 
 Open, asked and unanswered; the assumption stands until the owner says otherwise:
 
@@ -170,4 +171,5 @@ Open, asked and unanswered; the assumption stands until the owner says otherwise
 - Whether a root on Google Cloud gets credentials of providers other than Google (asked with 57; assumed not: a root run has its Google identity alone).
 - Whether the roots' status over REST and the CLI names the cause when a pull request cannot be merged onto its base (from 60; assumed not: it reads `waiting_for_plan`, and the pull request's reply alone says why).
 - What another allowed account gets that sends a used request id with the same command ([PRD §6.1](PRD.md#61-core-operations) leaves it open; built so that it gets the same answer, and nothing new is admitted).
+- What the field `digest: 95700604398d` of the result block's example ([PRD §6.6](PRD.md#66-result-block)) stands for, or whether it goes (asked with 64's end; no other line of the PRD names it and the product answers no such field: assumed not needed and the PRD left as it is: `composition` gives every commit and `builds` every image's digest).
 - Whether the published `v0.1.1` is installed on Google Cloud, and an instance of `v0.1.0` upgraded to it, once on a stand by end-to-end tests (asked with 64; assumed not: the owner asked for one run before the release, which 63 made).
