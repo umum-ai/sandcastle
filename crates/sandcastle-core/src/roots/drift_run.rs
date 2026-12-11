@@ -42,7 +42,8 @@ impl DriftExecution {
     ///
     /// When the Store fails.
     pub async fn run(&self, id: &str) -> Result<bool, StoreError> {
-        again::bearing(self.me.clock.clone(), self.running(id)).await
+        // boxed: deep in its callers' futures
+        again::bearing(self.me.clock.clone(), Box::pin(self.running(id))).await
     }
 
     async fn running(&self, id: &str) -> Result<bool, StoreError> {

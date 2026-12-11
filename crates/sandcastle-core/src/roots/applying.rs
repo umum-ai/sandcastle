@@ -52,7 +52,8 @@ impl RootRun {
     ///
     /// When the Store fails, or the set's records are missing.
     pub async fn apply(&self, set: &str) -> Result<bool, StoreError> {
-        again::bearing(self.me.clock.clone(), self.running_apply(set)).await
+        // boxed: deep in its callers' futures
+        again::bearing(self.me.clock.clone(), Box::pin(self.running_apply(set))).await
     }
 
     async fn running_apply(&self, set: &str) -> Result<bool, StoreError> {

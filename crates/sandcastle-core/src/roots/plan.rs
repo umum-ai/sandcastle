@@ -67,7 +67,8 @@ impl RootRun {
     ///
     /// When the Store fails.
     pub async fn run(&self, id: &str) -> Result<Option<String>, StoreError> {
-        again::reading(self.me.clock.clone(), self.running(id)).await
+        // boxed: deep in its callers' futures
+        again::reading(self.me.clock.clone(), Box::pin(self.running(id))).await
     }
 
     async fn running(&self, id: &str) -> Result<Option<String>, StoreError> {
