@@ -24,7 +24,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [features]
-# The named fault-injection points (PRD §13): test builds only. The binary
+# Only test builds expose the named fault-injection points. The binary
 # stack-up builds (`cargo build -p sandcastle`) never enables it.
 fault-injection = []
 

@@ -183,7 +183,7 @@ impl Ops {
         Ok(())
     }
 
-    /// Each service's ref resolved to a SHA (PRD §6.1), `overrides` first,
+    /// Resolve each service's ref to a SHA at admission, `overrides` first,
     /// else the newest open PR of its repository linked to `basis`
     /// ([`Ops::linked`]), else the branch named as `head` (a pull request
     /// basis's head branch), else its default branch; and the stack at its

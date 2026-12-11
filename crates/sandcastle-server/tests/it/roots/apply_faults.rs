@@ -1,7 +1,6 @@
-//! A failed apply and an interrupted one (PRD §14, docs/roots.md): a root
-//! whose apply failed shows its failure, and its set applies no more; an
-//! apply run the `Executor` reports dead is started again by no pass, its
-//! roots without an outcome waiting for an approver.
+//! A failed apply records the error and invalidates the set. A pass cannot
+//! rerun an interrupted apply safely. Roots with no recorded outcome must
+//! wait for an approver (`docs/root-applies.md`).
 
 use crate::common::{
     root_plans::FakePlans,

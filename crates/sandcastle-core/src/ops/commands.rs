@@ -119,8 +119,8 @@ impl Ops {
         };
         let store = &*self.store;
         if !receipts::put(store, &id, &receipt, 0)? {
-            // shortcut: another actor's retry with the same command gets the
-            // answer too (PRD §6.1 leaves it open); refuse it once it is settled.
+            // An identical command currently gets the first answer even if
+            // another actor sent it. Whether to reject such retries is open.
             let first = receipts::read(store, &id)?.map(|(_, r)| r.command);
             if !first.is_some_and(|c| c.same(&receipt.command)) {
                 return Err(err(
@@ -177,7 +177,7 @@ impl Ops {
         };
         let name = receipt.command.name.clone();
         // the seq the journal admitted for `id`, and whether a newer seq
-        // superseded it while it waited (PRD §7.4)
+        // superseded it while it waited
         let evidence = || -> Result<Option<(u64, bool)>, StoreError> {
             if !valid_name(&name) {
                 return Ok(None);
@@ -297,7 +297,7 @@ impl Ops {
 
     /// Refuses `issued`, a command older than the journal's watermark
     /// ([`Watermark::stale`]): it ends superseded, naming the newest seq,
-    /// and nothing is admitted (PRD §7.4).
+    /// and nothing is admitted.
     pub(super) fn newest(journal: &Journal, issued: &Watermark) -> Result<(), OpError> {
         if !journal.watermark.stale(issued) {
             return Ok(());
@@ -369,7 +369,7 @@ impl Ops {
 impl Ops {
     /// Ends superseded the admitted receipt `id` when the journal of its
     /// name superseded its seq: the newer admission's write of it
-    /// ([`receipts::supersede`]) was lost with its process (PRD §7.4). Its
+    /// ([`receipts::supersede`]) was lost with its process. Its
     /// answer stays, for retries.
     fn superseded_since(
         &self,

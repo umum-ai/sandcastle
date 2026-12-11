@@ -1,5 +1,5 @@
-# The long-lived roots (PRD §14): the roots identity, its grants, the Cloud
-# Run job of their runs and the service's grants on it. The deployer gets
+# Long-lived roots have their own identity, grants and Cloud
+# Run job. The service may launch the job. The deployer gets
 # nothing here: it cannot run as this identity, run its job, write its
 # records (identities.tf) or reach a root's state.
 

@@ -1,12 +1,8 @@
-//! The reconciler's redelivery of failed GitHub deliveries (PRD §7.5),
-//! against the fake GitHub served in this process on the test's clock:
-//! `serve`'s router on a loopback port the test opens and closes, the fake
-//! delivering to it and logging each attempt, and the product reading that
-//! log as the App. A `guid` with a failed attempt and none delivered is
-//! redelivered once per pass, by `serve`'s loop and by `sandcastle
-//! reconcile`, across the log's pages and within its three days; the
-//! receipts and replies admit a redelivered create once, with its
-//! composition, and an old one after a newer is answered superseded.
+//! The fake GitHub delivers to a real router on a loopback port and logs
+//! each attempt. Both `serve` and `sandcastle reconcile` page through the
+//! three-day log as the App. Retry each failed delivery GUID once per pass
+//! until success. Admit a redelivered create once with its composition and
+//! supersede an older command that arrives after a newer one.
 
 use crate::common::{self, as_app, demo_repos as repos, installation, ops_on};
 

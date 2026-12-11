@@ -1,7 +1,6 @@
-//! The browser flow of PRD §11.2 on the real router and core, for
-//! pre-registered clients: `/authorize` with PKCE, Sandcastle's consent page,
-//! the GitHub App's user authorization (the GitHub double), the callback, and
-//! the code redeemed at `/oauth/token` for an access token of `/mcp`.
+//! The browser flow for a registered client on the real router and core.
+//! The client requests a code with PKCE, grants consent, signs in through
+//! the GitHub App double and exchanges the code for an MCP access token.
 
 use crate::common;
 

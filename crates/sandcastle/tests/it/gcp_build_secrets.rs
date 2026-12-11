@@ -1,10 +1,7 @@
-//! The config's `build_secrets` on `gcp` settings (PRD §9.3, §12): a
-//! service's build fetches each source with a step of its own, as the
-//! builder, into a volume local to the build, and its `docker build` step
-//! mounts each id from there; Sandcastle judges each source from its
-//! metadata before the build and never reads a value; a value changed alone
-//! reuses the build; a fetch that fails, a refused mint or a source lost
-//! since the approval fails `build` naming it.
+//! On Google Cloud, the service checks only metadata. Each build fetches
+//! its own secrets as the builder and mounts them from a build-local volume
+//! in the Docker step. Rotating a value alone reuses the build. A failed
+//! fetch, refused token mint or missing source fails the build by name.
 
 use sandcastle_core::{
     faults::Faults,
@@ -73,7 +70,7 @@ pub async fn kept_nowhere(stand: &Stand, serve: &Serve, value: &str, seq: u64) {
     assert_eq!(stand.holding(value), [] as [String; 0]);
 }
 
-/// Criterion 2: `hello` names `pkg_token` and `pkg_again`, both of the
+/// `hello` names `pkg_token` and `pkg_again`, both of the
 /// source `demo-pkg`: its build gets one fetch step keyed by the source,
 /// running as the builder (the build's identity), reading `latest` into
 /// the build's volume; the docker step shares the volume and mounts both
@@ -132,7 +129,7 @@ async fn build_secrets_gcp_mount_the_asset_build() {
     kept_nowhere(&stand, &serve, VALUE, result.seq).await;
 }
 
-/// Criterion 4: when only a secret's value changes, an update of the same
+/// When only a secret's value changes, an update of the same
 /// staging hits the build index: no new build, no new mint.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn build_secrets_reuse_gcp_when_only_a_value_changes() {
@@ -167,7 +164,7 @@ fn failed_naming(result: &ResultBlock, needle: &str) -> String {
     error.message
 }
 
-/// Criterion 6: with two build secrets and `builder-access-token`
+/// With two build secrets and `builder-access-token`
 /// approved, each source passing every metadata check: the second's fetch
 /// step ending `FAILURE` fails `build` naming that source; a refused mint
 /// fails it naming `builder-access-token`, with no build submitted; a

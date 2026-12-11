@@ -1,9 +1,9 @@
 # The stack of main with this comment only: its content differs, what tofu does does not (stack-change).
-# The demo stack (PRD §9.1): runs the hello and web services on the local
-# Docker. web is wired to hello inside the stack: it gets hello's published URL
-# (the one reported in urls.hello) in SANDCASTLE_HELLO_URL and shows it. hello's
-# migration is a job: a container created stopped, which sandcastle starts and
-# awaits after the apply and before the probes. site is an asset bundle, no
+# The demo stack runs hello and web on the local Docker daemon.
+# web displays hello's published URL (urls.hello), which the stack passes
+# in SANDCASTLE_HELLO_URL. The stack creates hello's migration container
+# stopped. Sandcastle starts it after apply and waits for it to finish
+# before probing the services. site is an asset bundle, no
 # image: sandcastle pulls its files into a local directory, assets.site, which
 # the apply copies into a static web server's container (the stand's Docker
 # daemon may not see the host's directories, so nothing is bind-mounted).

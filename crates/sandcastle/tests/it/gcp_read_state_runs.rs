@@ -1,8 +1,6 @@
-//! The shared states on `gcp` settings (PRD §12): each run of the converge
-//! identity asks Google for its own write permissions on a listed bucket
-//! and reads the listed objects into run-local files of their outputs only
-//! (criteria 5, 8, 9); `sandcastle import` reads them with the operator's
-//! credential, unchecked.
+//! Before copying shared state outputs into run-local files, the deployer
+//! checks its own write permissions on each listed bucket. Operator-driven
+//! `sandcastle import` uses the operator's credential and skips that check.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
@@ -65,7 +63,7 @@ fn snapshot(stand: &Stand) -> BTreeMap<String, (u64, Vec<u8>)> {
         .collect()
 }
 
-/// Criteria 5 and 8: create, update, the replay of a dead apply, destroy
+/// Create, update, the replay of a dead apply, destroy
 /// and expiry each give the runner the outputs of both listed states as
 /// they are then; no command names a listed state, no call writes, deletes
 /// or locks one, and every object of their bucket (a lock among them) is
@@ -219,7 +217,7 @@ async fn a_read_state_prefix_with_a_space() {
     outputs_of(&stand, &given(&stand, "import"), &[SPACED, FOUNDATION]);
 }
 
-/// Criterion 9: the converge identity's own write on the listed bucket, or
+/// The converge identity's own write on the listed bucket, or
 /// no answer to its question or its download however often it asks, fails
 /// the step `iac` naming the source, as a state that cannot be read does; another identity's write does not;
 /// `import` makes no such check, reads the state with the operator's

@@ -25,7 +25,7 @@
 //! Not Google's documented behaviour but the test's: a build holding the
 //! asset publishing step (its `id` is `build::PUBLISH`, its last arg the
 //! destination) that ends `SUCCESS` publishes into the Artifact Registry
-//! double, at that destination, an asset bundle (PRD §9.3's layout: the
+//! double, at that destination, an asset bundle matching `publish.sh` (an
 //! empty config, one gzipped tar, `application/vnd.sandcastle.assets.v1`)
 //! of the files the test gave for the build's `--target` stage
 //! ([`Builds::export`]; none: no files). The double knows nothing else of

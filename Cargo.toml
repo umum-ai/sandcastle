@@ -29,7 +29,7 @@ flate2 = "1"
 getrandom = "0.4"
 # The stack's module calls (trust of its local module closure).
 hcl-rs = "0.20"
-# GitHub's webhook signature, HMAC-SHA256 (PRD §13).
+# Verify GitHub's HMAC-SHA256 over the original request bytes.
 hmac = "0.13"
 http-body = "1"
 http-body-util = "0.1"

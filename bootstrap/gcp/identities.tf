@@ -1,6 +1,5 @@
-# The identities of PRD §11.3 but the roots' (roots.tf) and their rights:
-# exactly what they need now and for the stagings of the next steps, each
-# grant on the narrowest resource that holds it.
+# Grant the service, deployer, builder and runtime access at the narrowest
+# resource that supports each role. The roots identity has its own grants in roots.tf.
 
 resource "google_service_account" "service" {
   account_id   = "${var.prefix}-service"
@@ -201,8 +200,8 @@ resource "google_project_iam_member" "deployer" {
 # Deploys the stagings' Cloud Run services, but never touches the instance's
 # own service and jobs: it cannot update them, run them with overrides (the
 # reconcile job runs with the App key, the roots job as the roots
-# identity, PRD §11.3), delete them or change their IAM. The condition excludes what carries the instance's tag
-# (tags.tf); a staging's service carries none.
+# identity), delete them or change their IAM. The condition excludes resources
+# carrying the instance's tag (tags.tf). Staging services have no such tag.
 resource "google_project_iam_member" "deployer_run" {
   project = var.project
   role    = "roles/run.admin"

@@ -91,6 +91,12 @@ anything. Alternatively, implement `Builder::publishes` and publish to
 `BuildRequest::destination` as part of the build. Return the manifest digest
 and support recovery through `Builder::find`.
 
+Use the layout defined in `crates/sandcastle-core/src/assets.rs` for both
+paths. The artifact type is `application/vnd.sandcastle.assets.v1`. The
+manifest refers to an empty OCI config and one gzipped tar layer. Tag the
+manifest with the attempt ID for recovery. Pull it by digest for apply,
+replay and destroy.
+
 If deleting a manifest leaves stored bytes behind, implement `eligible` and
 `free` to reclaim only unlinked data. Treat unreadable links as unresolved.
 Check again while writes are excluded and record what was freed before
@@ -164,7 +170,9 @@ other mutation in those helpers.
 4. Create `bootstrap/<cloud>` with service deployment, storage, registry,
    secrets, jobs, short-lived credentials and a reconciliation schedule
    every five minutes. Follow the [identity boundaries](../concepts/security.md).
-   In particular, the deployer must never write trust or config records.
+   Keep short-lived credentials in the adapter. Give the service access
+   to the App signing key and pass scoped read tokens to cloud executions.
+   The deployer must never write trust or config records.
    The roots identity must have separate state and cannot grant approval.
 5. If `serve` has no background loop, implement `Passes` in `providers.rs`
    to launch reconciliation on demand. If the service lacks deletion rights,

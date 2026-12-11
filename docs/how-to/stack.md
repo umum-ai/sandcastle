@@ -223,7 +223,8 @@ If a probe times out, check its last status and body in the
 Have the stack create the job and leave it stopped. Set both staging
 labels. Sandcastle refuses to run a job without them. Make the migration
 safe to repeat because it runs after every successful apply and may run
-again during recovery.
+again during recovery. Use a migration history table to skip completed
+changes and a lock to prevent concurrent writers.
 
 - On Docker, use a `docker_container` with `start = false` and
   `must_run = false`. Return its name.

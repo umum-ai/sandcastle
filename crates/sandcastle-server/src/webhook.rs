@@ -1,29 +1,22 @@
-//! GitHub's webhook endpoint, [`WEBHOOK_PATH`] (PRD §6.5, §11.2): a delivery
-//! is taken only when its `X-Hub-Signature-256` verifies over the exact
-//! bytes received under the instance's webhook secret; a missing or wrong
-//! signature, or an instance without a secret, is refused with 401
-//! `{"code": "unauthorized", "message": …}` and nothing is recorded.
+//! Verify `X-Hub-Signature-256` over the original bytes at [`WEBHOOK_PATH`].
+//! A missing secret, missing signature or mismatch returns 401
+//! `unauthorized` before recording anything.
 //!
-//! A taken `pull_request` delivery selects the PR's long-lived roots
-//! ([`sandcastle_core::roots`]): 202 when it recorded a new selection, 204
-//! when it changed nothing, 502 `github_unavailable` when GitHub could not
-//! be read. A taken delivery is a command by comment only when it is an
-//! `issue_comment` `created` on an issue or a pull request, sent by the
-//! comment's author, who is no bot, whose body starts with the word
-//! `sandcastle`, whose author is in `allow` (or, for an approver's command,
-//! an approver; for `unlock-root`, anyone, who is refused `not_approver`
-//! unless one) and may write to the issue's
-//! repository (GitHub's collaborator permission `admin` or `write`). Any
-//! other is ignored (204), nothing recorded, as is one whose `created_at`
-//! is no RFC 3339 UTC time: that time is the command's `issued_at`, which
-//! its receipt keeps and the journal's watermark orders (PRD §7.4). A permission that cannot be
-//! read is answered 502 `github_unavailable`, nothing recorded. On a pull
-//! request, the PR is read next: a fork's answers every command `fork_pr`
-//! and admits nothing; one that cannot be read is answered 502 as a
-//! permission is. A command is recorded with its reply
-//! ([`sandcastle_core::replies`]) and answered 202; the reply is posted
-//! then, or later by `serve`'s pass. An `approve`, `approve-config` or
-//! `unlock` runs only after its record is written, once.
+//! A `pull_request` event selects the PR's long-lived roots
+//! ([`sandcastle_core::roots`]). For commands, accept only new
+//! `issue_comment` events sent by their human author. The first word must
+//! be `sandcastle`. Require repository write access and `allow`, except
+//! that approvers may issue privileged commands outside `allow` and any
+//! writer may ask for `unlock-root` (only approvers can succeed).
+//!
+//! Require a UTC `created_at` in RFC 3339 format. The receipt keeps it as
+//! `issued_at` so a delayed delivery cannot outrank a newer command in the
+//! journal. A fork gets a `fork_pr` reply without admission. A failed PR or
+//! permission lookup returns 502 `github_unavailable` without recording anything.
+//!
+//! New work returns 202, ignored or duplicate deliveries 204. Recording the
+//! reply before running an approval or unlock prevents duplicate actions.
+//! The server can publish the reply immediately or retry on a later pass.
 
 use std::sync::Arc;
 

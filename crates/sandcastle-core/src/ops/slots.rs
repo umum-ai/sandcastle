@@ -141,9 +141,9 @@ impl Ops {
         }
     }
 
-    /// Starts an execution of `name` when its latest seq converges and no
-    /// live execution holds its lease (PRD §7.4, §7.5): the admission's and
-    /// the reconciler's. The lease is claimed by this process with the
+    /// Admission and reconciliation both start work here when the latest
+    /// seq is converging and no live execution holds its lease.
+    /// The lease is claimed by this process with the
     /// start's number and a launch key before the launch, so that launchers
     /// meeting on it launch one execution; the launch then records the
     /// execution's id in it, unless the execution took it first. A claim

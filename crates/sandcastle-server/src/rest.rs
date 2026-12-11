@@ -1,8 +1,8 @@
-//! REST under `/v1` (PRD §6.2): the six core operations over the same `Ops`
-//! as the MCP tools, answering the same content as JSON. Every route but
-//! `/v1/health` sits behind the bearer check, which runs first, also for an
-//! unknown path or method. Every refusal is `{"code": …, "message": …}` under
-//! the status of [`status`]; HEAD answers carry no body.
+//! REST and MCP use the same `Ops` for the six staging operations. The REST
+//! routes under `/v1` also expose config, approvals and long-lived roots.
+//! The bearer check precedes routing except at `/v1/health`, even for unknown
+//! paths and methods. Refusals return `{"code": …, "message": …}` with the
+//! HTTP status from [`status`]. HEAD responses carry no body.
 //!
 //! - `POST /v1/stagings` `{"name"?, "overrides"?, "basis"?}` → handle
 //!   (create; the name may be left out when a basis `owner/repo#N` is given)

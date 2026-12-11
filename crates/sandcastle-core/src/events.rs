@@ -1,8 +1,8 @@
-//! The events log of one run of a seq, `events/<name>/<seq>` (PRD §7.2).
+//! The event log for one staging request lives at `events/<name>/<seq>`.
 //!
-//! It holds each step's start and end with its duration and the links to its
-//! tool runs, the failure with its excerpt and links, and the end of the run;
-//! at most 256 KiB (PRD §6.6).
+//! It records step timings, links to tool output, failure excerpts and the
+//! outcome. Above 256 KiB, mark the cut and retain the failure and final
+//! status even if those events alone exceed the limit.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -129,15 +129,14 @@ pub enum What {
         version: String,
         checksum: String,
     },
-    /// The stack content of this seq is untrusted (PRD §11.1): nothing was
-    /// built or applied, and the seq waits for an approver to approve the
-    /// manifest `id`, its components named.
+    /// The stack or a service module needs approval. The seq waits before
+    /// build or apply, naming the pending manifest and its components.
     AwaitingApproval(Approval),
     /// The components the seq waited on are trusted now (approval `id`): it
     /// goes on, on the same seq.
     Trusted { id: String },
-    /// Sandcastle cannot settle the seq by itself: nothing was applied, and
-    /// it waits for a human on what `attention` names (PRD §10).
+    /// Work stopped before the next apply or destroy. The event carries
+    /// the same cause and recovery information as the result's `attention`.
     NeedsAttention(Attention),
     /// An approver released the lock `lock` (at `generation`) the seq waited
     /// on: it goes on, on the same seq.
@@ -181,9 +180,10 @@ impl EventLog {
         serde_json::to_vec(self).expect("an events log serializes")
     }
 
-    /// Drops the oldest step events after the first one, behind one mark,
-    /// until the log fits in `limit`; failures, the end of the run and the
-    /// last two events stay.
+    /// Drops the oldest step events after the first one, leaving one mark.
+    /// Failures, the end of the run and the last two events stay. If those
+    /// and other protected events alone exceed `limit`, the log can still
+    /// be oversized. How to enforce the cap in that case remains open.
     fn bound(&mut self, limit: usize) {
         let mut total = self.to_vec().len();
         while total > limit {

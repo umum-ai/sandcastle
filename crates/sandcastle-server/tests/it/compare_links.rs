@@ -1,10 +1,7 @@
-//! The links of an untrusted component (PRD §6.5): a directory never
-//! approved links to GitHub's compare view of the component's commit
-//! against its repository's default branch,
-//! `{web}/{owner}/{repo}/compare/{default}...{sha}`; one approved before is
-//! listed only when its content changed, from the commit approved
-//! ([`approved`]); the same over MCP, REST and in the reply of a create by
-//! comment.
+//! A directory's first review compares the component's commit to the default
+//! branch at `{web}/{owner}/{repo}/compare/{default}...{sha}`. Later reviews
+//! show only changed directories, relative to their approved commits
+//! ([`approved`]). MCP, REST and comment replies must agree.
 
 use crate::common;
 

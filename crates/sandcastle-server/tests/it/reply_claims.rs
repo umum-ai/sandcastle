@@ -1,11 +1,7 @@
-//! The claim of a reply in the Store (PRD §6.5, §7.5): `serve` and
-//! `sandcastle reconcile` on one Store, two publishers each with a process
-//! identity of its own, never write the same reply at once nor post a
-//! second reply for one comment within the grace; a dead holder's claim is
-//! taken over; a POST is settled before another is made; `sandcastle
-//! reconcile` posts and edits the replies owed. On the real router and core,
-//! the in-memory Store, the clock the test moves and the GitHub double of
-//! the bot's comments.
+//! `serve` and `sandcastle reconcile` compete for a reply on one Store.
+//! Only the claim holder writes. A successor settles any outstanding POST
+//! before retrying, avoiding duplicates during the grace period. A pass
+//! can take over a dead holder's claim, post replies and edit them.
 
 use crate::common;
 

@@ -1,14 +1,13 @@
 # The CLI
 
-The client commands of the `sandcastle` binary (PRD §6.4): the REST call
-behind each, their output and exit codes, the instance, `login` and the token
-store; `create-app`, which creates an instance's GitHub App; and `validate`,
-which checks a config and the code it points to offline.
+`sandcastle login` uses the instance's OAuth endpoints. Staging, config and
+root commands use [REST](rest.md) under `/v1` with the same authorization,
+answers and refusals as direct calls. Two client commands work without an
+instance. [`create-app`](#create-app) registers a GitHub App and
+[`validate`](#validate) checks local files offline.
 
-The client commands talk to an instance only over [REST](rest.md) under `/v1`
-and its OAuth endpoints. Each is the REST call of the same operation, with its
-authorization, answer and refusals. A `ref` of `create` is a branch, a
-commit SHA or `#N`, a pull request of the service's repository at its head
+A `ref` of `create` is a branch, a commit SHA or `#N`, the head of a pull
+request in the service's repository
 ([GitHub](github.md#pull-request-refs)): `sandcastle create demo hello=#3`
 (the shell takes a word starting with `#` as a comment only at a word's
 start, so `hello=#3` needs no quotes); a fork's PR is refused `fork_pr`, a
@@ -39,9 +38,11 @@ Cloud Run, answers one with none `411` before the instance sees it.
 | `config` | `GET /v1/config` | `{current, pending}`: the current config's `{id, commit}` (null while nothing is approved), the pending one's `{id, commit, link, problems}` (null when there is none; `problems`: `validate`'s and, when none, the reach problems `env_secrets.<VAR>: <why>`, `build_secrets.<id>: <why>` and `read_state: <why, naming the source>`, judged again by every pass) |
 | `approve-config <id>` | `POST /v1/config/{id}` | the config made current, `{id, commit}` (approvers only) |
 
-- `--request-id` is sent as `Idempotency-Key`: the same command sent again
-  answers the first answer and admits nothing. `wait` and `logs` without
-  `--seq` read the staging's latest block once (`GET /v1/stagings/{name}`)
+- The CLI sends `--request-id` as [`Idempotency-Key`](rest.md#requests-and-idempotency).
+  When the same account retries the same command with that key, the
+  instance returns the first answer without admitting another command.
+- Without `--seq`, `wait` and `logs` read the staging's latest block once
+  (`GET /v1/stagings/{name}`)
   and use its seq. `--timeout` is a duration (`90s`, `10m`), at most `15m`,
   the default; the instance waits it on its clock and answers the block,
   terminal or current, or `superseded` at once.
@@ -53,11 +54,12 @@ Cloud Run, answers one with none `411` before the instance sees it.
 
 ## Output and exit codes
 
-- Output: the answer's JSON as YAML, its fields in the order the instance
-  sends them (the result block in the form of PRD §6.6 with the fields it
-  has: `basis`, the issue or pull request the staging was created with, by comment or `--basis` (`demo/hello#3`), or null, and
-  no digest), on standard output. A
-  refusal prints `<code>: <message>` (REST's code and message, any code of
+- The CLI prints the JSON response as YAML on standard output, keeping
+  the instance's field order. In a `sandcastle-result/v1` block, `basis`
+  names the issue or pull request the staging was created with (by comment
+  or `--basis`, e.g. `demo/hello#3`), or is null. Each reported build has
+  a `builds.<service>.digest`. There is no top-level `digest`.
+- A refusal prints `<code>: <message>` (REST's code and message, any code of
   [REST's table](rest.md#errors), or the OAuth error and its description for `login` and
   a renewal) on standard error and exits 1; so does anything else that
   fails, said plainly: no instance, an instance URL refused, an instance
@@ -84,8 +86,11 @@ Cloud Run, answers one with none `411` before the instance sees it.
   `wrong_lock` or `stale_lock` ([REST's table](rest.md#errors)). A `create` or
   `destroy` of a staging in `needs_attention` from an account that is no
   approver is refused `approver_required` the same way, naming the cause
-  as recorded (the lock, or the containers outside the state); what clears
-  it: PRD §10.
+  as recorded. An approver can resume the same seq with `unlock` only if
+  the [lock](bundles.md#the-state-lock) still matches, including its
+  generation. To recover resources outside the state, supply each
+  resource address in the printed `import` command or remove the resource.
+  An approver also in `allow` can then issue a new `create` or `destroy`.
 
 ## `config` and `approve-config`
 
@@ -208,8 +213,8 @@ Each command on the stand:
 
 `sandcastle validate --config <file> --checkout <owner>/<repo>=<dir> …`
 checks a config and the code a create would trust, with no instance, token,
-network or Store. `--config` is the config file, the control repository's
-(PRD §12; not the instance settings).
+network or Store. Pass the control repository's [project config](architecture.md#the-config)
+to `--config`. The local instance settings belong to `serve --settings`.
 `--checkout` is repeated: a local checkout of the stack's repository, and of
 each repository of a service that has a `module`; no other is asked for
 (one given for another repository is not read).
@@ -236,9 +241,9 @@ file not at all), else OpenTofu's:
   entry directory with its closure and on each service's module directory
   with its closure; a remote module's source is checked (its form, host,
   listed repository and full-commit pin), its content is not fetched;
-- the stack contract (PRD §9.1): the variables `name`, `images`, `assets`,
-  `refs` and the output `sandcastle` declared in the files of the stack's
-  entry directory that the closure reads (under OpenTofu `.tf`, `.tofu`,
+- the stack contract requires declarations of the variables `name`, `images`,
+  `assets`, `refs` and the output `sandcastle` in the files the closure
+  reads in the stack's entry directory (under OpenTofu `.tf`, `.tofu`,
   `.tf.json`, `.tofu.json`, a `.tofu` file shadowing its `.tf`; under
   Terraform `.tf` and `.tf.json`; HCL or JSON form; an override file
   declares nothing, as in both binaries).
@@ -259,7 +264,7 @@ The problems, in this order:
    takes the place of the component it would hold;
 3. the stack contract's, each naming the entry directory and the missing
    declaration (`stack: the stack's directory declares no output
-   "sandcastle", which the stack contract needs (PRD §9.1)`).
+   "sandcastle", which the stack contract needs`).
 
 A trust refusal has the text a create of the same content gets at `trust`
 (a service's after `the service <name> (<repo>): `); one whose subject is

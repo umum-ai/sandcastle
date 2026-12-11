@@ -1,8 +1,7 @@
-//! Trust of the stack (PRD §11.1, §7.3 step 2): a create or update whose
-//! stack content no approval trusted builds and applies nothing and waits
-//! at `awaiting_approval` with its `approval`; an approver's approval over
-//! REST records trust and restarts every staging waiting on it, on the same
-//! seq; trust stays in the Store. Never over MCP.
+//! Untrusted stack content stops a create or update at `awaiting_approval`
+//! before any build or apply. Approval over REST records durable trust and
+//! restarts every waiting staging on the same seq. Even an approver cannot
+//! grant trust through MCP.
 
 use crate::common;
 
@@ -189,6 +188,12 @@ async fn mcp_names_no_approval_tool_and_refuses_a_call_to_one_whatever_the_token
     let h = Harness::new();
     h.change_stack("infra-new");
     let id = approval(&waiting(&h, "demo").await).id;
+    mcp_refuses_approval(&h, &id).await;
+    assert_eq!(approval(&block(h.get("demo").await.unwrap())).id, id);
+}
+
+/// Even an approver's token cannot grant trust through MCP.
+pub(super) async fn mcp_refuses_approval(h: &Harness, id: &str) {
     let approver = common::token_for(common::KEY, APPROVER, common::BASE, 4_000_000_000);
     let before = h.store.dump();
     for token in [&*TOKEN, &approver] {
@@ -210,7 +215,6 @@ async fn mcp_names_no_approval_tool_and_refuses_a_call_to_one_whatever_the_token
         }
     }
     assert_eq!(h.store.dump(), before);
-    assert_eq!(approval(&block(h.get("demo").await.unwrap())).id, id);
 }
 
 #[tokio::test]

@@ -1,11 +1,7 @@
-//! The journal's watermark (PRD §7.4, criterion 9) on the real router and
-//! core: signed deliveries of comments with a chosen `created_at`, REST as
-//! the CLI sends it, the in-memory Store, the clock the test moves. A
-//! command issued before the newest admitted one for its staging ends
-//! superseded, allocating no seq: of an older second on any surface, or of
-//! the same second a comment whose id is below the greatest one admitted
-//! in it. A comment's `issued_at` is its `created_at`, through recovery
-//! too, and the decision is made in the journal's conditional write.
+//! Admission orders commands within the journal's conditional write. Older
+//! seconds lose across surfaces. In the same second a comment loses to a
+//! higher admitted comment id. The reply record preserves `created_at`
+//! through recovery so an old delivery stays superseded and gets no seq.
 
 use crate::common;
 

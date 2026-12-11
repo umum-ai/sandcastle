@@ -65,7 +65,7 @@ async fn a_pass_reads_every_page_of_three_days_and_redelivers_only_the_still_fai
     );
 }
 
-/// Criterion 4: an old create whose delivery failed, redelivered after a
+/// An old create whose delivery failed, redelivered after a
 /// newer create of the same staging was admitted, is answered superseded:
 /// no seq for it, and the staging keeps the newer composition.
 #[tokio::test]

@@ -6,8 +6,10 @@
 //! the state, also when it then fails on a lock. Only the `gcs` backend's
 //! lock is looked at, the object `default.tflock` under the prefix, in which
 //! the tool wrote who took it ([`sandcastle_core::roots::lock_owner`]), and
-//! it is deleted only at the generation read. Its read is one of the run's,
-//! asked again after a fault that may pass ([`sandcastle_core::again`]).
+//! it is deleted only at the generation read. `OpenTofu` creates the object
+//! only if absent and uses its generation as the lock ID. Matching that
+//! generation on delete protects a replacement even at the same path.
+//! Retry transient read failures ([`sandcastle_core::again`]).
 
 use std::{path::Path, sync::Arc, time::Duration};
 

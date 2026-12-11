@@ -1,7 +1,6 @@
-//! An asset bundle holding a link out of its extraction directory, on every
-//! adapter (PRD §11.1: the service's code is not trusted): its step fails
-//! naming its digest before any `IaC` command, and nothing of it reaches the
-//! stack, for a create, a replay and an import.
+//! Service code controls the asset archive, so extraction must reject links
+//! that escape its directory. On both adapters a create, replay or import
+//! must fail with the artifact digest before any `IaC` command can use it.
 
 use std::sync::Arc;
 

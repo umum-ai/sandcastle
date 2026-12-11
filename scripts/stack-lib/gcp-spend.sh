@@ -27,7 +27,7 @@ gcp_spend_limit_check() {
 # Google's billing data), `billing+estimate` (billing data, and an estimate
 # of what it does not cover yet) or `estimate` (the billing data unreadable
 # by the gcloud account: all of it the estimate of what the project ran
-# since milestone 46). Nonzero, saying why on stderr, when the spend cannot
+# since GCP_SPEND_SINCE). Nonzero, saying why on stderr, when the spend cannot
 # be measured at all.
 #
 # Each charge counted once: Cloud Run's and Cloud Build's usage since
@@ -76,8 +76,8 @@ gcp_spend() {
     }'
 }
 
-# Since when the estimate counts what the project ran: milestone 46's first
-# stand (decision 18's $10 is the program's whole spend on the project).
+# Keep a fixed start for all stands. Decision 18's $10 covers the whole
+# program's spend on this project.
 GCP_SPEND_SINCE=2026-12-07T00:00:00Z
 GCP_SPEND_FROM="$(date -u -d "$GCP_SPEND_SINCE" +%s)"
 # Google's published prices in USD (europe-west1, tier 1), the free tiers

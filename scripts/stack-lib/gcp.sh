@@ -152,7 +152,7 @@ gcp_github_args() { # serve-url state-bucket
     --state-bucket "$2"
 }
 
-# The stand's env secret (config `env_secrets`, PRD §12): the Secret Manager
+# The stand's `env_secrets` mapping names the Secret Manager
 # secret GCP_ENV_SECRET, which gcp-up.sh creates (value random, in GCP_DIR)
 # before the bootstrap and passes to it as env_secrets, so that the
 # deployer may read it and serve its metadata. It starts with GCP_PREFIX, so
@@ -173,7 +173,7 @@ GCP_ENV_SECRET="$GCP_PREFIX-env-demo-secret"
 GCP_PACKAGE=stand/package.txt
 gcp_package_url() { echo "https://storage.googleapis.com/storage/v1/b/$1/o/${GCP_PACKAGE//\//%2F}?alt=media"; } # source-bucket
 
-# The stand's shared state (the config's read_state, PRD §12): the gcs
+# The stand's `read_state` entry points to the gcs
 # backend's state under the prefix GCP_SHARED_PREFIX of a bucket of its
 # own, gcp_shared_bucket of the project's number (Cloud Storage's names are
 # global), which gcp-up.sh creates labelled GCP_LABEL from its creation,
@@ -358,7 +358,7 @@ gcp_run_env() { # reconcile-job scheduler-job image built|reused build-url waite
 # stack-up's stdout with both stands: what QA needs of the local one (its
 # URLs, the tokens of the allowed account and the approver, the fake
 # GitHub's URL and tokens, a reconciler pass, the roots example's lines) and gcp.env but its attempt commands
-# (SANDCASTLE_GCP_ATTEMPT_*, 47's walk), the identity and the key they
+# (SANDCASTLE_GCP_ATTEMPT_*), the identity and the key they
 # try and the long SANDCASTLE_GCP_CREATE_APP, all but the roots examples' lines
 # (stack-lib/roots.sh) small enough for the tail a runner
 # keeps; SANDCASTLE_STACK_ENV and SANDCASTLE_GCP_ENV name the files of all

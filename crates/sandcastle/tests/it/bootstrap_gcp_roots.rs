@@ -1,7 +1,6 @@
-//! `bootstrap/gcp` and the long-lived roots (PRD §11.3, §14), read from its
-//! `.tf` files without tofu: the roots identity, its every grant, the Cloud
-//! Run job of its runs, and what is granted to nobody. What the conditions
-//! on the buckets open and close: `conditions`.
+//! Read the `bootstrap/gcp` HCL to check the roots identity, its grants,
+//! the Cloud Run job for root runs and the permissions no identity gets.
+//! The `conditions` tests check what each bucket condition permits.
 
 mod conditions;
 

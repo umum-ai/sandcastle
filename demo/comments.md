@@ -109,10 +109,9 @@ The fake GitHub keeps each comment's last delivery, the exact bytes it
 sent: `GET $SANDCASTLE_GITHUB_URL/_stand/deliveries/<comment id>` (404 when
 none was sent), which block 21 below signs and sends again.
 
-### Each criterion on the stand
+### Creating and destroying a staging by comment
 
-The walk of commands by comment, `create` and `destroy` included, numbered
-by the criteria of milestone 32. It runs on a **freshly started** stand,
+Run the following commands on a **freshly started** stand,
 started as `stack-up` starts it (`limits.stagings` 3, the product's
 `limits.ttl` and `limits.expiry_interval`), its config unchanged. Blocks 1–4 come first: they
 use the fresh stand's one approval wait (the stack and web's module); trust
@@ -394,9 +393,8 @@ until_replied 2 "$old"; body 2 "$old"           # this command, issued at $at, i
 ## Approvals by comment on the stand
 
 The walk of [`approve`, `approve-config` and `unlock` by
-comment](../docs/github.md#approvals-and-unlock-by-comment), numbered by the
-criteria of milestone 44, with the helpers of [the walk
-above](#each-criterion-on-the-stand) (`post`, `body`, `field`,
+comment](../docs/github.md#approvals-and-unlock-by-comment) uses the helpers of [the walk
+above](#creating-and-destroying-a-staging-by-comment) (`post`, `body`, `field`,
 `until_replied`, `until_shows`, `id`). It runs on a **freshly started**
 stand, whose first create waits for the approval of the stack and web's
 module. `demo-approver` (an approver, admin of `demo/hello`) and

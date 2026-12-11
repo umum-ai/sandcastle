@@ -1,4 +1,4 @@
-//! The fetch of a client's metadata document (PRD §11.2).
+//! OAuth client identification by metadata document.
 
 use async_trait::async_trait;
 
@@ -7,8 +7,7 @@ use super::Result;
 /// The most a client's metadata document may hold, in bytes.
 pub const DOCUMENT_LIMIT: usize = 64 * 1024;
 
-/// Fetches a client's metadata document (PRD §11.2: a client whose id is
-/// the URL of its document).
+/// Fetches the metadata document whose URL identifies the OAuth client.
 #[async_trait]
 pub trait Documents: Send + Sync {
     /// The body of a `200` answer to a GET of `url`, at most

@@ -344,7 +344,7 @@ async fn a_missing_checkout_names_its_repository() {
 
 fn contract(dir: &str, kind: &str, name: &str) -> String {
     format!(
-        "{dir}: the stack's directory declares no {kind} \"{name}\", which the stack contract needs (PRD §9.1)"
+        "{dir}: the stack's directory declares no {kind} \"{name}\", which the stack contract needs"
     )
 }
 

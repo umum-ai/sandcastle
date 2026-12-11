@@ -1,8 +1,7 @@
-//! `sandcastle import` on the local adapter with a bundle's `read_state`
-//! (PRD §12, criteria 6–8): it judges and reads each state again, gives the
-//! `IaC` binary the run-local files of its outputs only, refuses a source
-//! made writable since the approval before any command, and leaves every
-//! listed state as it was.
+//! On the local adapter, `sandcastle import` rechecks every `read_state`
+//! source in the bundle before running any command. A source that became
+//! writable since approval must stop the import. The `IaC` binary sees only
+//! run-local copies of the outputs. The original files stay unchanged.
 
 use std::{
     os::unix::fs::PermissionsExt,

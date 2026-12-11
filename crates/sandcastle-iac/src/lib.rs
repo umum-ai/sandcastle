@@ -1,10 +1,9 @@
-//! Running the stack with tofu or terraform (PRD §9.2), the binary the
-//! request names, on the local backend: one state
-//! file per staging, the §9.1 inputs as variables, the config's `env` as the
-//! environment, and the `sandcastle` output read back; destroy with the same
-//! module and inputs, and the state's resources listed with `state list`;
-//! containers outside the state found by reading its file. [`gcs`] runs
-//! the same stack on the `gcs` backend.
+//! Run the stack with the requested `OpenTofu` or Terraform executable.
+//! Apply passes the stack variables and the config's `env` and reads the
+//! `sandcastle` output. Destroy uses the same module and inputs.
+//! The local backend keeps one state file per staging. We list resources
+//! with `state list` and read the file to identify containers outside the
+//! state. [`gcs`] runs the same stack on the `gcs` backend.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -191,7 +190,8 @@ pub fn line(cmd: &Cmd) -> String {
     words.chain(rest).collect::<Vec<_>>().join(" ")
 }
 
-/// The §9.1 inputs as `-var` arguments.
+/// Pass the staging name, image digests or references, unpacked asset
+/// directories and resolved commit SHAs as the stack's four `-var` arguments.
 #[must_use]
 pub fn vars(inputs: &sandcastle_core::providers::StackInputs) -> [String; 8] {
     [
@@ -393,7 +393,7 @@ impl IacRunner for Tofu {
     }
 }
 
-/// Reads the `sandcastle` output (PRD §9.1) from `output -json`.
+/// Extracts the stack's `sandcastle` output from `output -json`.
 ///
 /// `output -json` prints every root output as
 /// `{"<name>": {"sensitive", "type", "value"}}`.

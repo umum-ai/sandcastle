@@ -1,13 +1,12 @@
-//! An asset bundle as an OCI artifact (PRD §9.3).
+//! An asset bundle as an OCI artifact.
 //!
 //! The layout every adapter shares: a manifest of the artifact type [`ARTIFACT_TYPE`], the empty
 //! config and one gzipped tar layer of the stage's files. What is shared is
 //! the making and reading of that layout and the unpacking of its files, not
 //! a registry client: each adapter speaks to its registry its own way.
 //!
-//! The files are the service's, built from its code, which is not trusted
-//! (PRD §11.1): unpacking refuses an artifact holding a link that resolves
-//! outside its extraction directory, before anything is written or read.
+//! Untrusted service code produces the files. Check for links that escape
+//! the extraction directory before reading or writing through them.
 
 use std::{
     collections::BTreeMap,

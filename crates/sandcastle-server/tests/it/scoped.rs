@@ -1,7 +1,7 @@
-//! The core's side of an execution's scoped GitHub access, of a builder's own
-//! log link and of an image's reference in the adapter's registry (design 47,
-//! step 0): what an executor is given to start, the handoff an execution's
-//! access does not cover, and what the stack and the surfaces get.
+//! A create receives access to the configured repositories. A destroy
+//! needs none. A newer seq that requires broader access gets a fresh start.
+//! Keep the builder's own log URL and give the stack its image reference
+//! while storing the digest in the bundle and index.
 
 use crate::common;
 

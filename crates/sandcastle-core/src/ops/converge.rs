@@ -1,4 +1,4 @@
-//! The converge run of one staging (PRD §7.3): its entry, the hold of its
+//! The converge run of one staging: its entry, the hold of its
 //! lease, and how a step stops it; the closures it trusted and what it built.
 
 use std::{

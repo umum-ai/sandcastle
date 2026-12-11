@@ -1,5 +1,5 @@
-//! The trust check of an `up` (PRD §7.3 step 2): every component read, its
-//! digest looked up, the untrusted ones shown under one approval.
+//! Check trust before building. Infrastructure runs with deployer rights,
+//! so even code on the default branch requires an approved digest.
 
 use std::collections::BTreeMap;
 
@@ -16,7 +16,7 @@ use super::{
 };
 
 impl Run<'_> {
-    /// The trust check (PRD §7.3 step 2) of a create or update: every
+    /// The trust check of a create or update: every
     /// component read and its digest looked up in the trust records. The
     /// stack fetched at its recorded SHA into this run's `stack` directory
     /// and its entry directory's local module closure read there; then each

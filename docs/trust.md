@@ -1,9 +1,9 @@
 # Trust of the stack and the services' modules
 
-How Sandcastle decides that the infrastructure code a staging runs is approved
-(PRD §11.1, §7.3 step 2): the components, their closures and digests, what the
-check refuses, the trust records, the wait for an approval and the approval
-itself, the approvers, and the approval of the config beside it.
+An allowed caller can choose service code that runs in a build and in the
+staging. Infrastructure code runs with the deployer's privileges, so every
+component needs human approval before the first build. Changing even a
+local module can invalidate trust. A matching branch name proves nothing.
 
 ## The stack's component
 
@@ -186,7 +186,8 @@ from a create's check in three ways:
 Beside the trust rules it checks the config as [its
 approval](#config-approval) does (the stack's and every service's repository
 listed in `repos`, the `env_secrets` and `build_secrets` mappings among the
-rest, never whether the instance reaches a secret) and the stack contract (PRD §9.1), which a
+rest, never whether the instance reaches a secret) and the
+[stack contract](how-to/stack.md#2-declare-all-four-inputs), which a
 create does not check.
 
 ## Trust records
@@ -308,7 +309,7 @@ Each case on the stand:
 
 ## Config approval
 
-The config (PRD §12) is in effect only once approved, as infrastructure code
+The [config](architecture.md#the-config) is in effect only once approved, as infrastructure code
 is. Each reconciler pass first reads the config file at the head of the
 control repository's default branch through GitHub. When its bytes differ
 from the current config's, it is the pending config, in the Store's

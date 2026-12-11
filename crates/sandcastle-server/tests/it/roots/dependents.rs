@@ -1,7 +1,6 @@
-//! Dependent roots (PRD §14, docs/roots.md): once every upstream root of a
-//! selected root is applied, a pass plans it on the same merge commit in a
-//! plan set of its own, by a root run of its own, after reading the PR's
-//! live head and base.
+//! Once every selected upstream root has applied, the next pass rechecks
+//! the live head and base and plans the dependent root on the same merge
+//! commit in its own run and plan set.
 
 use crate::common::{
     root_plans::FakePlans,

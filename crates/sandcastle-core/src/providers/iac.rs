@@ -13,14 +13,16 @@ use crate::staging::Outside;
 
 use super::{EnvSecret, Labelled, Logged, Result};
 
-/// The inputs of the stack contract (PRD §9.1).
+/// The stack's required variables, stored in the bundle for replay and destroy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StackInputs {
     pub name: String,
+    /// Each service image pinned by digest.
     pub images: BTreeMap<String, String>,
     /// Each asset bundle by digest in a bundle; the local directory it was
     /// pulled into in the request that runs it.
     pub assets: BTreeMap<String, String>,
+    /// The commit SHA of each service, resolved at admission.
     pub refs: BTreeMap<String, String>,
 }
 
@@ -38,7 +40,7 @@ pub struct ApplyRequest {
     /// The stack's root module, materialised from its bundle.
     pub dir: PathBuf,
     pub inputs: StackInputs,
-    /// The config's `env` (PRD §12) at apply; the bundle's at destroy.
+    /// A new apply records the config's `env`. Replay and destroy use that copy.
     pub env: BTreeMap<String, String>,
     /// The bundle's `env_secrets`, by variable, each read again for this
     /// run: their values go to the `IaC` process's environment alone, never
@@ -52,7 +54,7 @@ pub struct ApplyRequest {
     pub bundle: String,
 }
 
-/// The stack's `sandcastle` output (PRD §9.1).
+/// The stack's `sandcastle` output drives migrations, probes and the reported URLs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StackOutput {
     pub urls: BTreeMap<String, String>,
@@ -84,20 +86,19 @@ pub trait IacRunner: Send + Sync {
     /// has no state), as the executable `binary`, of the binary `iac`
     /// (`tofu`, `terraform`), lists them.
     async fn state(&self, name: &str, binary: &str, iac: &str) -> Result<Vec<String>>;
-    /// The containers of `labelled` that the staging's state does not hold,
-    /// each with the command that imports it there as `request` would apply
-    /// (PRD §10). A container is held when a managed Docker container
-    /// resource of the state, in any module, is that container, matched by
-    /// its id; a data source or another resource carrying the id does not
-    /// hold it. It reads the state file alone: it runs no command (none
-    /// that prints sensitive values) and takes no lock.
+    /// Returns each labelled resource missing from the staging's state and
+    /// an import command that uses the same inputs as `request`. Match only
+    /// managed resources of the right type in any module, by container id
+    /// or Cloud Run service UID. A data source or a reused name proves
+    /// nothing about ownership. Read the state directly without taking a
+    /// lock or running any command that could print sensitive values.
     async fn outside(&self, request: &ApplyRequest, labelled: &[Labelled]) -> Result<Vec<Outside>>;
     /// The version the executable `binary` reports; an error when it cannot
     /// run.
     async fn version(&self, binary: &str) -> Result<String>;
     /// Removes the staging's state.
     async fn remove_state(&self, name: &str) -> Result<()>;
-    /// Plans a long-lived root (PRD §14): `init`, then `plan` saved to
+    /// Plans a long-lived root: `init`, then `plan` saved to
     /// `request.out`, in the root's own directory with the backend its own
     /// code declares, nothing overriding it; returns the run's output (a
     /// failure a [`crate::process::ToolFailed`] carrying it).

@@ -36,11 +36,11 @@ makes it a decision by saying so.
    password check on them, disabled by default, is wanted if easy.
 - **4.** 2026-12-04: the Google Cloud project `fixmate-r0` may be used for
    experiments and the paid contract tests through `gcloud`.
-- **5.** 2026-12-05: OAuth 2.1 tokens for MCP and REST (§11.2) are mandatory; only
+- **5.** 2026-12-05: OAuth 2.1 tokens for MCP and REST are mandatory; only
    the password on links to full output is optional (disabled by default).
 - **6.** 2026-12-05: nothing is shared between stagings: each staging is autonomous
-   and isolated, and reuses builds only of its own (across its updates). This
-   replaces the cross-staging reuse of §9.3 and §6.6 (`from` another staging).
+   and isolated. An update may reuse only builds of the same incarnation.
+   A result's `from` always points to that staging.
 - **7.** 2026-12-05: a destroyed staging takes with it everything of its build:
    images, asset artifacts (the registry's stored blobs included), build index
    entries and bundles. Its events and logs may stay.
@@ -55,7 +55,7 @@ makes it a decision by saying so.
 - **14.** 2026-12-07: a file holds at most 500 lines; a longer one is split by what
    it holds. Reasonable exceptions are possible where they are justified: a
    file whose length is not the author's to choose (an OpenAPI specification)
-   and a document a reader needs whole (the PRD). Code written by hand has no
+   and a document a reader needs whole. Code written by hand has no
    exception and no allow list. Documents and skills keep to the same limit.
    The gate checks it. The linters' warnings are not silenced: clippy runs
    with every group it can (`pedantic` included) and fails on a warning, and

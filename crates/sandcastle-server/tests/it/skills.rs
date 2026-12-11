@@ -1,6 +1,5 @@
-//! The skills extension of the MCP server (PRD §6.3, §15; criterion 12): an
-//! MCP client lists and reads both skills through `io.modelcontextprotocol/skills`,
-//! and the server's instructions condense the same guidance.
+//! An MCP client discovers the skills extension, lists and reads both skills
+//! and receives the condensed guidance in the server instructions.
 
 use crate::common::{Harness, TOKEN, mcp, rpc_result};
 

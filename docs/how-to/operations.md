@@ -121,6 +121,10 @@ destroy fails, take action yourself.
 | A staging execution dies or loses access to the Store mid-step | The staging stays `converging`. A pass restarts it, up to three starts in total. Restore access to the Store bucket or local directory. After the third failed start, inspect `error.step: start` and the events, then issue a new create or destroy. |
 | An execution dies during a staging apply | Its successor releases the dead execution's lock and replays the pending bundle. Migrations can run again. On Google Cloud the successor waits for outstanding executions of the same migration job first. |
 
+A job timeout can interrupt the infrastructure tool without advance
+warning. Check for partially created resources if recovery stops at
+`needs_attention`.
+
 On the local host, stopping the whole process group with Ctrl-C or a
 service manager can also kill deployments. The next pass resumes staging
 work. An interrupted [root apply](roots.md#recover-a-failed-or-interrupted-apply)
@@ -155,7 +159,8 @@ sandcastle unlock <name> <id>
 
 Expect the staging name, sequence and released lock. Follow the sequence
 with `wait`. For `wrong_lock`, compare the ID with the recorded one. For
-`stale_lock`, the lock changed or disappeared. Have an approver issue the
+`stale_lock`, the lock changed or disappeared. Even a replacement with
+the same ID has a different generation. Have an approver issue the
 intended create or destroy to check again, then inspect any new attention
 record.
 

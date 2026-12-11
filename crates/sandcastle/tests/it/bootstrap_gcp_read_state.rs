@@ -1,7 +1,6 @@
-//! `bootstrap/gcp` and the config's `read_state` (PRD §12, criterion 10),
-//! read from its `.tf` files without tofu: `serve` (the reconcile job runs as
-//! it) and the deployer read each listed state's object alone, nothing
-//! writes there, and a bucket of the instance's own is refused.
+//! The `bootstrap/gcp` grants for `read_state` allow the service (including
+//! the reconcile job) and deployer to read only the listed state objects.
+//! They grant no writes. The module rejects the instance's own buckets.
 
 use hcl::Block;
 

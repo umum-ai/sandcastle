@@ -77,7 +77,7 @@ impl Ops {
         }
     }
 
-    /// The newest open pull request of `repo` linked to `basis` (PRD §6.1),
+    /// The newest open pull request of `repo` linked to `basis`,
     /// as `#N` and its head SHA: one not a fork's whose body names `basis`
     /// after a closing keyword ([`Basis::closed_by`]); the newest is the one
     /// created last, the highest number in one repository. `None` when no
@@ -124,7 +124,7 @@ impl Ops {
     }
 
     /// The head commit of pull request `#digits` of `repo`, whatever its
-    /// state; a PR from a fork is refused `fork_pr` (PRD §6.2), a number no
+    /// state; a PR from a fork is refused `fork_pr`, a number no
     /// PR has `unresolved_ref`, as has one past `u64` (no PR's number), which
     /// GitHub is never asked about.
     pub(super) async fn pull(&self, repo: &str, digits: &str) -> Result<String, OpError> {

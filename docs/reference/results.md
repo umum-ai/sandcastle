@@ -79,6 +79,10 @@ expires_at: '2026-12-07T10:00:00Z'
 | `expires_at` | UTC time in RFC 3339 format. Each accepted create or update resets the deadline using `limits.ttl`. |
 | `error`, `approval`, `attention` | Details for `failed`, `awaiting_approval` and `needs_attention` respectively. Each is null for other statuses. |
 
+Read `composition.<service>.sha` for a source commit and
+`builds.<service>.digest` for an artifact. The result has no top-level
+`digest`. To follow the current step, read the [event log](#event-log).
+
 `built: true` means this sequence produced the build. `built: false` means
 an earlier sequence of the same live staging produced it. Reuse depends
 on build inputs, so a different commit can reuse a build. Destroying and
@@ -172,9 +176,12 @@ or retry `destroy` with a fresh request ID.
 - `awaiting_approval`, `trusted`, `needs_attention` and `unlocked` record
   pauses and decisions. `failed` carries the failure details. Look for
   `finished` or `superseded` to see how the run ended.
-- `truncated` reports how many step events Sandcastle dropped to keep the
-  log within its 256 KiB budget. For tool output above 16 MiB, Sandcastle
-  retains the beginning and end and marks the gap.
+- `truncated` counts intermediate step events dropped when the log exceeds
+  its 256 KiB budget. Sandcastle keeps failures and the end of the run.
+  The log can exceed the budget if the retained events alone are larger.
+
+For tool output above 16 MiB, Sandcastle keeps the first and last 8 MiB
+and marks the gap.
 
 Treat output links as credentials. Anyone with a Sandcastle log URL can
 read it unless the operator has enabled the optional link password.

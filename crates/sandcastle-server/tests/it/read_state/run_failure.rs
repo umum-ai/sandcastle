@@ -1,4 +1,4 @@
-//! Criterion 9: a run whose listed state cannot be read fails its step
+//! A run whose listed state cannot be read fails its step
 //! `iac` naming the source, and no value of a shared state reaches
 //! anything Sandcastle writes, a failed read included.
 

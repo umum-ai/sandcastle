@@ -1,11 +1,8 @@
-//! `down` when the basis closes (PRD §7.5), through the entry `sandcastle
-//! reconcile` calls, with the GitHub double's issue and PR states: a pass
-//! queues one `down` per create of a live staging whose basis is closed (a
-//! merged PR included; a create still converging is superseded by it), none
-//! for an open basis, a staging in `needs_attention` or a create whose
-//! automatic `down` failed; a read that
-//! fails or goes unanswered skips only that staging; a read overtaken by a
-//! newer command admits nothing. No comment is written for that `down`.
+//! When an issue or PR closes (including a merge), the next pass queues one
+//! automatic `down`, superseding a create still in progress. It writes no
+//! comment. A pass skips an open basis, a staging in `needs_attention`, a
+//! failed automatic destroy or a staging updated during the check. A failed
+//! or unanswered GitHub read affects only the staging being checked.
 
 use crate::common;
 

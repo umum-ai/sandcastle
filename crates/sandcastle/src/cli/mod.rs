@@ -1,12 +1,10 @@
-//! The command-line client (PRD §6.4).
+//! The command-line client.
 //!
-//! `validate` runs offline (its own module); `create-app` creates the GitHub
-//! App of an instance to be ([`create_app`]); `login`, `create`, `destroy`,
-//! `status`, `wait`, `logs`, `list`, `approve`, `unlock`, `config` and
-//! `approve-config` run against an instance, each command the REST route of
-//! the same operation (`docs/rest.md`) with its answer printed as YAML in the
-//! server's order of fields, and a refusal as `<code>: <message>` on standard
-//! error.
+//! [`crate::validate`] runs offline. [`create_app`] registers the GitHub
+//! App before the instance exists. `login` uses the instance's OAuth
+//! endpoints. Each remaining command calls its REST route and prints the
+//! response as YAML in the server's field order. Refusals go to standard
+//! error as `<code>: <message>`.
 //!
 //! The instance is `--url`, else `SANDCASTLE_URL`: `https`, or plain `http`
 //! to a loopback address only, checked before anything is sent; a path

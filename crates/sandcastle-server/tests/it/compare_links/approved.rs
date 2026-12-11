@@ -1,8 +1,6 @@
-//! Directories approved before (PRD §6.5, `docs/trust.md`): an approval
-//! records each directory of the whole closure at the commit approved; a
-//! pending approval lists only those whose content differs from that
-//! record, linked `compare/<approved>...<pending>`, and is shown again
-//! against the records a later approval wrote.
+//! An approval records each directory of the closure at the approved commit.
+//! A pending approval compares changed directories at
+//! `compare/<approved>...<pending>` and reflects any newer approval.
 
 use super::*;
 

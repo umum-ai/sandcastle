@@ -1,6 +1,7 @@
-//! Artifact Registry's two points: its answer to deleting a version a tag
-//! still names (the adapter takes 400 `FAILED_PRECONDITION` as done), and
-//! whether a version delete's operation is ever not done at once.
+//! Check whether a tagged version's delete fails immediately with HTTP 400
+//! and whether untagged deletes finish in the first response. Both hypotheses
+//! have recorded false verdicts. The adapter polls the accepted operation
+//! and handles its final result (see `docs/gcp-tests.md`).
 
 use std::{path::Path, process::Stdio};
 

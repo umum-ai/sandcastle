@@ -1,4 +1,4 @@
-//! The config's long-lived infrastructure roots (PRD §12, §14).
+//! Configuration and validation of long-lived infrastructure roots.
 //!
 //! `roots` is a list; each entry names a root (`name`), its repository
 //! (`repo`, one of `repos`), its directory in it (`path`), the include

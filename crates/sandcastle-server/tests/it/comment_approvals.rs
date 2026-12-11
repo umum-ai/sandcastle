@@ -1,16 +1,13 @@
-//! `approve`, `approve-config` and `unlock` by comment (PRD §6.5, §11.1) on
-//! the real router and core: signed deliveries, the in-memory Store, the
-//! clock the test moves and the GitHub double. Each runs the core's
-//! operation with REST's rules and answers, answered by one reply; an
-//! approver needs no `allow`; the comment is claimed (its record written)
-//! before anything runs, so a redelivery runs nothing again and a crash in
-//! between leaves a reply saying it may not have run.
+//! Signed `approve`, `approve-config` and `unlock` commands follow REST's rules
+//! and get one reply each. An approver can act outside `allow`. Recording the
+//! claim before invoking the operation prevents redelivery from repeating it.
+//! After a crash in between, the reply warns that the operation may never have run.
 
 use crate::common;
 
 use std::sync::Arc;
 
-use common::{APPROVER, CONFIG, Harness, comment_event, deliver_to, push_config};
+use common::{APPROVER, CONFIG, Harness, comment_event, deliver_to, push_config, sha};
 use sandcastle_core::{
     config::config_id,
     providers::IssueComment,
@@ -60,9 +57,12 @@ fn harness(config: &str) -> Harness {
 }
 
 /// `hello-1` created by comment 100 on issue #1, waiting for the approval
-/// of a changed stack: its approval id.
+/// of a change confined to the stack's local module.
 async fn waiting(h: &Harness) -> String {
-    h.change_stack("infra-new");
+    let mut tree = h.github.tree(&sha("infra-main"));
+    tree.get_mut("modules/web/main.tf").unwrap().0 = "# changed web module\n".into();
+    h.github
+        .set_commit("demo/infra", "main", &sha("infra-new"), tree);
     assert_eq!(
         comment(h, "demo-agent", 100, "sandcastle create").await,
         202
@@ -78,6 +78,7 @@ async fn waiting(h: &Harness) -> String {
 async fn an_approvers_approve_restarts_the_waiting_staging_and_its_reply_goes_on_to_ready() {
     let h = harness(CONFIG);
     let id = waiting(&h).await;
+    crate::trust::mcp_refuses_approval(&h, &id).await;
     // an allowed non-approver: refused, nothing changes
     let line = format!("sandcastle approve {id}");
     assert_eq!(comment(&h, "demo-agent", 101, &line).await, 202);

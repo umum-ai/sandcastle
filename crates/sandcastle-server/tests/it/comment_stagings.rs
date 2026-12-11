@@ -1,12 +1,8 @@
-//! `create` and `destroy` by comment (PRD §6.5, §6.6 `basis`) on the real
-//! router and core: signed deliveries to the webhook, the in-memory Store,
-//! the clock the test moves, the GitHub double of the bot's comments (which
-//! edits a comment as GitHub's `PATCH` does). A command is admitted as over
-//! the other surfaces, under the comment's id with the surface `comment`,
-//! the issue as its basis, which binds the staging it creates until it is
-//! destroyed; its one reply is posted at admission and edited in place by
-//! `serve`'s pass until it shows its seq's end, which the journal keeps for
-//! it when a newer seq comes first.
+//! Signed `create` and `destroy` comments use the comment id as the request
+//! id and record the surface as `comment`. The issue binds the staging until
+//! destroy. The bot posts one reply at admission and edits it in place until
+//! the seq ends. The journal preserves that result if another command arrives
+//! before the last edit.
 
 use crate::common;
 
@@ -163,6 +159,19 @@ async fn a_create_by_comment_is_the_issues_and_its_one_reply_goes_through_approv
     h.advance(INTERVAL);
     assert_eq!(publish(&h).await, [] as [String; 0]);
     assert_eq!(edits(&h, posted.id), 2);
+
+    h.assert_services_live("hello-1", &shown).await;
+    let history = h.logs("hello-1", 1).await.unwrap();
+    assert_eq!(comment(&h, 1002, 1, "sandcastle destroy").await, 202);
+    let down = reply(&h, 1, 1002);
+    assert_eq!(h.run("hello-1", 2).await.status, Status::Destroyed);
+    publish(&h).await;
+    let destroyed = reply(&h, 1, 1002);
+    assert_eq!(destroyed.id, down.id);
+    assert_eq!(yaml(&destroyed)["status"], "destroyed");
+    assert_eq!(reply(&h, 1, 1001).body, ended.body);
+    h.assert_staging_removed("hello-1");
+    assert_eq!(h.logs("hello-1", 1).await.unwrap(), history);
 }
 
 #[tokio::test]

@@ -1,10 +1,7 @@
-//! Passes that overlap, and the base's moves that overlap Sandcastle's own
-//! (PRD §14, docs/roots.md): of two merge commits made, the one recorded
-//! counts; passes that overlap submit one `updateRefs` at a time,
-//! and a write refused as stale is judged by the tip it finds; a PR merged
-//! on GitHub is planned on its base only while the base holds its head;
-//! the base moved to the merge commit while a root is outstanding is a
-//! moved base like any other.
+//! Overlapping passes use the recorded merge commit even if both create one.
+//! They serialize `updateRefs` and check the tip after a stale write. A PR
+//! merged on GitHub can only be planned on a base containing its head. Even
+//! a move to the merge commit counts as a base change while roots remain.
 
 use std::time::Duration;
 

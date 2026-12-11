@@ -1,7 +1,6 @@
-//! `bootstrap/gcp` and the config's `build_secrets` (PRD §12), read from its
-//! `.tf` files without tofu: the builder reads the adopter's build secrets
-//! and the token secret, the deployer mints the builder's token and manages
-//! the token secret's versions, `serve` sees metadata only.
+//! In `bootstrap/gcp`, the builder can read the listed build secrets and
+//! the token secret. The deployer mints the builder's token and manages
+//! versions of the token secret. The service sees metadata only.
 
 use hcl::Block;
 

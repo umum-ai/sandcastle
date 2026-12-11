@@ -1,9 +1,10 @@
-//! The `sandcastle` binary's command-line client (PRD §6.4): its commands
-//! talk to an instance over REST under `/v1` and its OAuth endpoints only,
-//! but `validate`, which checks a config and checkouts offline; and what the
-//! local adapter's `serve`, `reconcile` and `converge` start from ([`local`]),
-//! the `gcp` adapter's ([`gcp`]), and `serve` and `reconcile` on either
-//! ([`serve`]).
+//! The `sandcastle` binary uses [`cli`] for client commands, including
+//! offline [`validate`] and GitHub App creation. Instance commands use
+//! REST under `/v1` and the instance's OAuth endpoints.
+//!
+//! [`local`] and [`gcp`] configure each adapter for `serve`, `reconcile`
+//! and `converge`. Both share the entry points in [`serve`] for the
+//! HTTP service and reconciler.
 
 pub mod cli;
 pub mod gcp;

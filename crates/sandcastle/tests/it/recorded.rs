@@ -1,8 +1,7 @@
-//! The upgrade (PRD §16, scenario 6; `docs/upgrades.md`): the recorded data
-//! of each version, `recorded/<version>/`. The code writes what the recording
-//! of its own version holds, reads every record of it and of the previous
-//! release's, and destroys their staging after its TTL, each from the bytes
-//! as each adapter stored them.
+//! Upgrade checks for both adapters (`docs/upgrades.md`). The current code
+//! writes the record formats in its own `recorded/<version>/`, reads every
+//! record from that version and the previous release, and destroys each
+//! recorded staging after its TTL using the bytes the adapter stored.
 
 mod form;
 mod gcp;

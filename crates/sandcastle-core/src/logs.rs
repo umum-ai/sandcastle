@@ -1,6 +1,5 @@
-//! The full output of a tool run, kept in the Store under
-//! `logs/<name>/<seq>/<id>` (PRD §7.2), and the excerpt a failure shows of it
-//! (PRD §6.6).
+//! Tool output under `logs/<name>/<seq>/<id>` and the excerpt shown on
+//! failure. The id grants access to one output, so it must be unguessable.
 
 use std::{
     future::ready,

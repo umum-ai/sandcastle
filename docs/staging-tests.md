@@ -41,6 +41,12 @@ again. Executions run by themselves as `runs(Runs::…)` says and
 job does, `container(&ran)` runs one late, `cancel`, `lose` and `freeze` end
 one (`gcp_world/executions.rs`).
 
+The REST, CLI and comment scenarios use `assert_services_live` to visit both
+URLs in the returned block and compare the responses with the pinned commits.
+After destroy, `assert_staging_removed` checks the state file and the Docker
+double's labelled resources. The [live MCP scenarios](e2e.md) make the
+corresponding checks against real tools.
+
 ## The doubles, by fault
 
 Each is a field of the harness, or of `stand.google`
@@ -90,7 +96,10 @@ probes `failures`; ends and limits `lifecycle`, `parallel`, `supersession`,
 `attention`; a dead execution `recovery`, and one on a fault of the Store
 `store_faults`; what a run asks again: GitHub `again`, the registry
 `asset_check`, the binary's publisher `iac/download_failures`; removal `removal`, `sweep`, `asset_sweep`, `reclaim`; commands by
-comment `comments`, `comment_stagings`, `pr_comments`.
+comment `comments`, `comment_stagings`, `pr_comments`. For a crash before a
+reply, check `receipts`, `receipts_late` and `comment_stagings::owed`.
+For a lost build submission use `builds::recovery`. The admission order
+across surfaces is exercised by `watermark` and `redelivery`.
 
 Google Cloud's: a staging's life `gcp_staging`; builds `gcp_builds`,
 `gcp_assets`, `gcp_build_secrets`, `gcp_build_token`; migrations

@@ -1,6 +1,6 @@
 //! The drift plan: every root of the config planned on the tip of its
 //! repository's default branch, saving no set, writing no state and taking
-//! no hold (PRD §14).
+//! no hold.
 //!
 //! The first pass of a UTC day claims the day's run; an operator's command
 //! claims one at any time. One run at a time is recorded, under

@@ -1,7 +1,5 @@
-//! No env secret's value in what Sandcastle writes (PRD §12, criterion 5):
-//! its Store records (journals, bundles, events, receipts, kept output),
-//! `attention` and the import command it names, the result block over MCP
-//! and REST.
+//! Secret values must stay out of journals, bundles, events, receipts and
+//! stored output, the import command in `attention`, and MCP and REST results.
 
 use super::*;
 

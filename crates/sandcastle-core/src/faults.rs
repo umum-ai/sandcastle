@@ -1,4 +1,4 @@
-//! The fault-injection points (PRD §13).
+//! The fault-injection points.
 //!
 //! They are named boundaries where a test stops an execution or an admission,
 //! as a crash would, and starts the next one itself. They exist only with the

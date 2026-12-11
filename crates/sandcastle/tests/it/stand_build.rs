@@ -1,7 +1,6 @@
-//! The binary `stack-up` builds (`cargo build -p sandcastle`) carries no
-//! fault-injection point (PRD §13): they are behind sandcastle-core's
-//! `fault-injection` feature, which only test builds enable. Read from cargo's
-//! feature resolution, without compiling anything.
+//! Only test builds enable the `sandcastle-core` feature `fault-injection`.
+//! Check Cargo's feature resolution for the binary built by `stack-up`
+//! (`cargo build -p sandcastle`) without compiling or starting it.
 
 use std::process::Command;
 

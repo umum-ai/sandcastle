@@ -1,5 +1,5 @@
-//! PKCE (RFC 7636, method S256) and the random values of the browser flow
-//! (PRD §11.2): verifiers, states, codes and ids.
+//! PKCE (RFC 7636, method S256) and the random values used in browser
+//! authorization, including verifiers, states, codes and ids.
 
 use sha2::{Digest, Sha256};
 

@@ -210,7 +210,9 @@ for each new operation. Avoid numeric IDs that could collide with comment IDs.
   `request_id`, CLI request IDs and GitHub comment IDs. Repeating a recorded
   command returns its original handle or refusal. It leaves the sequence
   and TTL unchanged. Changing the operation, name, overrides or basis
-  gives `request_id_reused`.
+  gives `request_id_reused`. Use the same account for retries. Currently
+  another allowed account that repeats the same command and ID can also
+  receive the original answer. Avoid sharing IDs between accounts.
 - For a plan set, the same approver can replay an accepted apply with the
   same key on the same interface. For a root unlock, the server remembers
   the reply per repository, approver and interface, including refusals
@@ -239,7 +241,7 @@ Each event includes `at` (RFC 3339 UTC) and `event`. Read `started` and
 | `needs_attention`, `unlocked`, `lock_released` | Cause, or the lock and its generation. See [recovery](../how-to/operations.md). |
 | `expired`, `superseded` | The process that requested expiry or the sequence that replaced this one, in `by`. |
 | `failed`, `finished` | Failure details or terminal status. |
-| `truncated` | The number of events dropped to fit the 256 KiB log limit. |
+| `truncated` | The number of intermediate step events dropped to meet the [event log budget](results.md#event-log). |
 
 Treat full output links under `/logs/{name}/{seq}/{id}` like secrets.
 Anyone with the URL can read the output unless the operator set a link
