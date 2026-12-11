@@ -65,8 +65,9 @@ pub fn keep(store: &dyn Store, name: &str, seq: u64, output: &str) -> Result<Str
     put(store, name, seq, &id, output)
 }
 
-/// [`keep`] in a run that may ask again ([`stored`]): a repeat finds what it
-/// wrote under the same id.
+/// [`keep`] in a run that asks again ([`stored`]): a repeat finds what it
+/// wrote under the same id, and none is made once the run no longer `leads`:
+/// `None` then.
 ///
 /// # Errors
 ///
@@ -76,16 +77,20 @@ pub(crate) async fn keep_again(
     name: &str,
     seq: u64,
     output: &str,
-) -> Result<String, StoreError> {
+    leads: impl Fn() -> Result<bool, StoreError> + Send + Sync,
+) -> Result<Option<String>, StoreError> {
     let id = random_id()?;
-    stored("keeping an output", || {
-        ready(match put(store, name, seq, &id, output) {
+    let attempt = || {
+        if !leads()? {
+            return Ok(None);
+        }
+        match put(store, name, seq, &id, output) {
             // an id no other output has
-            Err(StoreError::Conflict(_)) => Ok(link(name, seq, &id)),
-            kept => kept,
-        })
-    })
-    .await
+            Err(StoreError::Conflict(_)) => Ok(Some(link(name, seq, &id))),
+            kept => kept.map(Some),
+        }
+    };
+    stored("keeping an output", || ready(attempt())).await
 }
 
 fn random_id() -> Result<String, StoreError> {

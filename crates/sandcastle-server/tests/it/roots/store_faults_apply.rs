@@ -131,14 +131,6 @@ async fn an_apply_run_waits_a_fault_of_the_store_out_at_every_call() {
     .await;
 }
 
-/// The records written, but the outputs: keeping one that was under way goes
-/// on, and nothing links it.
-fn records(w: &RootsWorld) -> Vec<(String, u64)> {
-    let mut all = written(w);
-    all.retain(|(key, _)| !key.starts_with(keys::OUTPUTS));
-    all
-}
-
 #[tokio::test]
 async fn a_run_a_pass_ends_while_it_asks_again_begins_no_tool_and_writes_nothing() {
     let run = async |w: &RootsWorld, a: &Applying| {
@@ -147,7 +139,7 @@ async fn a_run_a_pass_ends_while_it_asks_again_begins_no_tool_and_writes_nothing
         let end = async || {
             w.h.executor.kill(&a.start.id);
             w.pass().await;
-            before = Some((records(w), applied(&a.plans)));
+            before = Some((written(w), applied(&a.plans)));
         };
         let ended = paused(w, Box::pin(run.apply(&a.start.run)), end).await;
         (ended.unwrap(), before)
@@ -158,7 +150,7 @@ async fn a_run_a_pass_ends_while_it_asks_again_begins_no_tool_and_writes_nothing
         run,
         async |w, a, (ended, before), at| {
             let (records_then, tools) = before.expect(at);
-            assert_eq!(records(w), records_then, "{at}");
+            assert_eq!(written(w), records_then, "{at}");
             assert_eq!(applied(&a.plans), tools, "{at}");
             let outcomes = states(&*w.h.store, &a.start.run);
             // `true` only of the run's own end, made and its answer lost

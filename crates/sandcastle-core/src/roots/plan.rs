@@ -148,7 +148,7 @@ impl RootRun {
                 return Ok(None);
             };
             let name = format!("{}plan-{id}", logs::ROOTS);
-            let mut link = logs::keep_again(&*self.store, &name, i as u64 + 1, &output).await?;
+            let mut link = logs::keep(&*self.store, &name, i as u64 + 1, &output)?;
             logs::under(&self.settings.public_url, &mut link);
             roots.push(RootPlan {
                 root: root.name.clone(),

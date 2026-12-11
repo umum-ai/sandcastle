@@ -130,7 +130,7 @@ impl Holder {
         &self,
         store: &dyn Store,
         id: &str,
-        find: impl Fn() -> Result<Option<(u64, R)>, StoreError>,
+        find: impl Fn() -> Result<Option<(u64, R)>, StoreError> + Send + Sync,
     ) -> Result<Option<R>, StoreError> {
         let wrote = AtomicBool::new(false);
         let (find, wrote) = (&find, &wrote);
@@ -181,7 +181,16 @@ impl Holder {
         id: &str,
     ) -> Result<bool, StoreError> {
         let what = format!("reading who holds the lease of the run {id}");
-        let record = again::stored(&what, || ready(R::read(store, id))).await?;
+        again::stored(&what, || ready(self.leading::<R>(store, id))).await
+    }
+
+    /// One attempt of [`Holder::leads`].
+    pub(super) fn leading<R: Leased>(
+        &self,
+        store: &dyn Store,
+        id: &str,
+    ) -> Result<bool, StoreError> {
+        let record = R::read(store, id)?;
         Ok(record.is_some_and(|(_, mut record)| self.holds(&mut record)))
     }
 
@@ -191,7 +200,7 @@ impl Holder {
         &self,
         store: &dyn Store,
         id: &str,
-        change: impl Fn(&mut R),
+        change: impl Fn(&mut R) + Send + Sync,
     ) -> Result<bool, StoreError> {
         let lost = Mutex::new(None);
         let what = format!("writing the record of the run {id}");

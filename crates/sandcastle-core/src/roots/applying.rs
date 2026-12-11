@@ -137,10 +137,9 @@ impl RootRun {
                 Some(Err(output)) => (ApplyState::Failed, output),
                 None => return Ok(false),
             };
-            if !self.me.leads::<Outcomes>(&*self.store, set).await? {
+            let Some(link) = self.keep_output(set, i as u64 + 1, &output).await else {
                 return Ok(false);
-            }
-            let link = self.keep_output(set, i as u64 + 1, &output).await;
+            };
             let shown = (logs::excerpt(&output), link);
             if !self.mark(set, &root.name, state, Some(&shown)).await? {
                 return Ok(false);
@@ -150,17 +149,19 @@ impl RootRun {
     }
 
     /// The link to `output`, kept as the `number`th of the apply of `set`;
-    /// empty when it cannot be kept: that costs no root its outcome.
-    async fn keep_output(&self, set: &str, number: u64, output: &str) -> String {
+    /// empty when it cannot be kept: that costs no root its outcome. `None`,
+    /// nothing kept, when this execution no longer holds the run's lease.
+    async fn keep_output(&self, set: &str, number: u64, output: &str) -> Option<String> {
         let name = format!("{}apply-{set}", logs::ROOTS);
-        match logs::keep_again(&*self.store, &name, number, output).await {
-            Ok(mut link) => {
+        let leads = || self.me.leading::<Outcomes>(&*self.store, set);
+        match logs::keep_again(&*self.store, &name, number, output, leads).await {
+            Ok(link) => link.map(|mut link| {
                 logs::under(&self.settings.public_url, &mut link);
                 link
-            }
+            }),
             Err(e) => {
                 eprintln!("the apply of the plan set {set}: {e}");
-                String::new()
+                Some(String::new())
             }
         }
     }
@@ -253,7 +254,11 @@ impl RootRun {
     }
 
     /// Writes `change` on the run's record while this execution holds it.
-    async fn update(&self, set: &str, change: impl Fn(&mut Outcomes)) -> Result<bool, StoreError> {
+    async fn update(
+        &self,
+        set: &str,
+        change: impl Fn(&mut Outcomes) + Send + Sync,
+    ) -> Result<bool, StoreError> {
         self.me.update(&*self.store, set, change).await
     }
 }
