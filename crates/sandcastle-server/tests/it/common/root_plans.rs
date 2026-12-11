@@ -84,6 +84,8 @@ pub struct FakePlans {
     pub providers: Mutex<String>,
     pub hold: Mutex<Option<oneshot::Receiver<()>>>,
     pub held: Notify,
+    /// What the test does as the tool of an apply begins.
+    pub applying: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl FakePlans {
@@ -233,6 +235,9 @@ impl IacRunner for FakePlans {
         };
         let plan = String::from_utf8_lossy(&applied.plan).into_owned();
         self.applied.lock().unwrap().push(applied);
+        if let Some(begins) = &*self.applying.lock().unwrap() {
+            begins();
+        }
         self.held().await;
         let output = format!("Apply of {}: {plan}: applied.\n", request.dir.display());
         let ends = |path: &String| request.dir.ends_with(path);

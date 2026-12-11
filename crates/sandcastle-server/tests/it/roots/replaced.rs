@@ -17,7 +17,7 @@ use applying::{applies, apply_start, planned, rest_apply};
 use planning::{APPROVER, NET_DNS, approved, starts};
 
 /// Every record of the Store with its generation.
-fn written(w: &RootsWorld) -> Vec<(String, u64)> {
+pub fn written(w: &RootsWorld) -> Vec<(String, u64)> {
     let keys = w.h.store.list("").unwrap().into_iter();
     keys.map(|k| {
         let generation = w.h.store.get(&k).unwrap().unwrap().generation;

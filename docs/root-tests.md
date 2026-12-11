@@ -65,6 +65,10 @@ launched.
 | on Google Cloud: the clock moved over a run's pauses, and when each request came | `Roots::timed`, `Roots::seconds_of`; a run stopped in the pause after its first look at a root's lock: `Roots::looking` (`gcp_world/roots_faults.rs`) |
 | on Google Cloud: a lock replaced between its read and its delete; a container whose `tofu` does not see the user name its launcher prepared | `Google::replace_after_read` (`sandcastle-gcp/src/double/storage.rs`); `RootsTofu::unprepare` |
 | on Google Cloud: a root with a local state in its repository, or on another kind of backend | the branches `NETWORK_LOCAL`, `NETWORK_S3` (`gcp_world/roots_locks.rs`) |
+| a fault of the Store in a run of the roots, at every call the run makes, not made and, for a write, made with its answer lost | `store_faults::at_every_call`: the world made anew for each, the run, what it must leave; `paused` runs one that asks again and does something of the test's in the pause |
+| the Store down from a call on, or for some keys alone | `store_faults::down_from`; `w.h.store.fail`, `.heal` |
+| what the Store holds as the tool of an apply begins | `FakePlans::applying` |
+| another container of a start | the same start run under another id that lives (`store_faults_lease`) |
 | an execution or a command stopped at a named point | `w.h.faults.arm(point)`, `.hold(point)`: the points are listed in `sandcastle-core/src/faults.rs` |
 | a write of the Store held, so that another comes first | `w.h.store.hold(\|key, value\| …)`; the keys: `sandcastle_core::roots::keys` |
 | a read of a run met by a status, or by a redirect to an address with a token that breaks off or refuses, so many times | `w.gate.meets.set(path, times, Instead::…)` (`common/meets.rs`); the publisher's: `w.h.releases.meet(end, times, Fault::…)` |
@@ -83,8 +87,11 @@ the reply shows after edits that overlapped or were lost `last_edit`; holds `loc
 `merge_advance`, `moved_base`, `overlaps`; drift `drift`, `drift_lost`,
 `drift_plan`; the flow with no command `flow`, `flow_*`; tokens `tokens`;
 status `status`; a run replaced while its tool ran `replaced`; what a run of each
-kind asks again, and what is shown of a read that goes on failing `again`. The Store's
-fault at the first read of `sandcastle root-run` and `root-apply` is
+kind asks again, and what is shown of a read that goes on failing `again`; a
+fault of the Store in a plan, an apply and a drift run `store_faults_plan`,
+`store_faults_apply`, `store_faults_drift`, and whose a run's lease is
+`store_faults_lease`, all by `store_faults`. The Store's fault at the first
+read of `sandcastle root-run` and `root-apply` is
 `crates/sandcastle/tests/it/local_roots_store_fault.rs`. Google Cloud's
 are `crates/sandcastle/tests/it/gcp_roots_*.rs`, the module's
 `bootstrap_gcp_roots` beside them; of these the faults a run bears are
