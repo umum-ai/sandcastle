@@ -1,5 +1,5 @@
 //! The renewals of a run of the long-lived roots on Google Cloud
-//! (`docs/gcp-roots.md`) while its Store is slow or faulty: its lease and
+//! (`engineering/gcp-recovery.md#launches-and-leases`) while its Store is slow or faulty: its lease and
 //! its start's own record stay fresh, so a pass neither starts it again nor
 //! ends it, whatever Cloud Run reports.
 

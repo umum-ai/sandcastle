@@ -1,4 +1,4 @@
-//! The recovery of a dead root run (docs/root-runs.md#a-dead-root-run): a
+//! The recovery of a dead root run (engineering/roots.md#run-recovery): a
 //! run stopped before it saved its plan set is started again by a later
 //! pass, as an attempt of its own, at most three starts in all; one stopped
 //! after is published with no other start; after the last start its roots

@@ -3,7 +3,7 @@
 //! options and wiring), on a stand that is up: serve, the fake GitHub and the
 //! registry are doubles, Docker a double holding nothing. A fresh start is
 //! not run here: it builds the product, starts it and Docker's containers,
-//! which no test in `ci` does (docs/system/rules.md).
+//! which no test in `ci` does (engineering/system/rules.md).
 
 use std::{
     io::{BufRead, BufReader, Write},

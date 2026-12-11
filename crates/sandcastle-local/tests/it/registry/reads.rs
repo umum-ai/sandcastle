@@ -1,6 +1,6 @@
 //! The reads of a tag and of a bundle in a staging's run: each kind of a
 //! fault that may pass is told as one to the core, which asks again
-//! (`docs/builds.md`, "The reads of a run"), and the next request answers.
+//! (`engineering/staging.md#retrying-external-reads`), and the next request answers.
 
 use sandcastle_core::{
     again::{SILENCE, reading},

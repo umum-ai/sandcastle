@@ -1,4 +1,4 @@
-//! `create-app` (docs/app.md) against the fake GitHub, served in the test's
+//! `create-app` (engineering/interfaces.md) against the fake GitHub, served in the test's
 //! process on the test's clock: the command as a stand prints it, its page
 //! and GitHub's followed as the person's browser follows them, the code
 //! carried back by GitHub's redirect alone.

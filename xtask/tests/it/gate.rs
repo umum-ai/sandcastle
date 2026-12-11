@@ -312,7 +312,7 @@ fn every_tracked_file_over_500_lines_is_named_except_the_workspace_lockfile() {
         ("docs/long.md", 700),
         ("scripts/stack.sh", 500),
         ("Cargo.lock", 4000),
-        ("docs/architecture.md", 912),
+        ("engineering/system/overview.md", 912),
         ("untracked.log", 900),
     ] {
         lines(root, path, n);
@@ -323,15 +323,15 @@ fn every_tracked_file_over_500_lines_is_named_except_the_workspace_lockfile() {
             "a/src/lib.rs",
             "scripts/stack.sh",
             "Cargo.lock",
-            "docs/architecture.md",
+            "engineering/system/overview.md",
         ],
         ..World::default()
     }
     .ci(root);
     assert_eq!(code, Some(1), "{out}");
     let named = "ci: a/src/lib.rs has 501 lines, over the limit of 500\n\
-                 ci: docs/architecture.md has 912 lines, over the limit of 500\n\
-                 ci: docs/long.md has 700 lines, over the limit of 500\n";
+                 ci: docs/long.md has 700 lines, over the limit of 500\n\
+                 ci: engineering/system/overview.md has 912 lines, over the limit of 500\n";
     assert!(
         out.starts_with(named) && out.matches("over the limit").count() == 3,
         "{out}"

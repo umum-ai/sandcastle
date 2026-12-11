@@ -69,7 +69,7 @@ fn the_image_holds_the_binary_tofu_the_skills_and_the_secret_links() {
     ] {
         assert!(image.lines().any(|l| l == line), "{line} in {image}");
     }
-    // docs/gcp.md, "The secrets"
+    // engineering/gcp.md#access-boundaries
     let (dir, links) = secret_links();
     assert_eq!(dir, "/var/lib/sandcastle/secrets");
     let names = [
@@ -279,4 +279,22 @@ fn the_archive_holds_only_the_handbook_and_its_dependencies() {
         .map(str::to_owned)
         .collect();
     assert_eq!(files, expected);
+
+    // Keep the whole docs tree public, including non-Markdown assets.
+    // The release manifest remains an explicit allowlist.
+    let tracked = std::process::Command::new("git")
+        .current_dir(ROOT)
+        .args(["ls-files", "-z", "--", "docs/"])
+        .output()
+        .unwrap();
+    assert!(tracked.status.success());
+    for path in String::from_utf8(tracked.stdout)
+        .unwrap()
+        .split_terminator('\0')
+    {
+        assert!(
+            files.contains(path),
+            "{path} does not belong in the handbook"
+        );
+    }
 }

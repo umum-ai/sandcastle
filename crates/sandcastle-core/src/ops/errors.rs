@@ -10,8 +10,8 @@ pub struct OpError {
     /// `invalid_name`, `unknown_service`, `unresolved_ref`, `fork_pr`, `staging_limit`,
     /// `not_found`, `invalid_request_id`, `request_id_reused`,
     /// `invalid_timeout`, `approver_required`, `not_waiting_on_lock`,
-    /// `wrong_lock`, `stale_lock`, `github` or `internal`, among others (the
-    /// one table is `docs/rest.md`'s).
+    /// `wrong_lock`, `stale_lock`, `github` or `internal`, among others.
+    /// See `docs/reference/errors.md` for the full list.
     pub code: String,
     pub message: String,
 }

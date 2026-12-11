@@ -1,4 +1,4 @@
-//! Upgrade checks for both adapters (`docs/upgrades.md`). The current code
+//! Upgrade checks for both adapters (`engineering/release.md#upgrade-checks`). The current code
 //! writes the record formats in its own `recorded/<version>/`, reads every
 //! record from that version and the previous release, and destroys each
 //! recorded staging after its TTL using the bytes the adapter stored.

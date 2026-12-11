@@ -72,7 +72,7 @@ pub async fn delivery(State(hook): State<Webhook>, headers: HeaderMap, body: Byt
     }
     let event = headers.get(EVENT_HEADER).and_then(|v| v.to_str().ok());
     let taken = if event == Some(PULL_REQUEST) {
-        // a pull request's roots (docs/roots.md)
+        // a pull request's roots (engineering/roots.md)
         let Ok(pull) = serde_json::from_slice::<PullRequest>(&body) else {
             return StatusCode::NO_CONTENT.into_response();
         };

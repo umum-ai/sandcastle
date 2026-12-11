@@ -1,4 +1,4 @@
-//! `bootstrap/gcp` and the optional link password (docs/auth.md), read from its `.tf` files without
+//! `bootstrap/gcp` and the optional link password (docs/concepts/security.md), read from its `.tf` files without
 //! tofu, its expressions evaluated: off by default, refused when empty, a secret of the instance made
 //! only when it is set, which the service identity alone reads and Cloud Run mounts where the
 //! released image looks for it.

@@ -1,5 +1,5 @@
 //! A launch of a run of the long-lived roots whose end its launcher never
-//! saw (`docs/gcp-roots.md`), for each kind of run: killed before Cloud Run
+//! saw (`engineering/gcp-recovery.md#launches-and-leases`), for each kind of run: killed before Cloud Run
 //! made the execution, it began nothing; killed after, or alive with its
 //! answer lost, its execution is found in the roots job by its launch key,
 //! no other is started, and its outcome is published once.

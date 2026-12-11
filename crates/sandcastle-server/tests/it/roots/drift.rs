@@ -1,4 +1,4 @@
-//! Drift by a hand merge (docs/root-drift.md#a-pr-merged-by-hand): a PR
+//! Drift by a hand merge (engineering/roots.md#drift): a PR
 //! merged by someone else before its roots were applied turns its merge's
 //! commit red and is recorded in the repository's one pinned drift issue,
 //! until each of those roots is applied.

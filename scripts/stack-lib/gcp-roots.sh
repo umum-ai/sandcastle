@@ -177,7 +177,7 @@ gcp_platform() { # dir
 # the roots job whose args begin root-apply, and takes back an armed slow
 # apply. The root's state keeps its lock and the root its hold; the passes
 # read the apply interrupted once the run's last renewal is 90 s old
-# (docs/gcp-roots.md).
+# (engineering/gcp-recovery.md#launches-and-leases).
 roots_interrupt() {
   local names name
   names="$(gcp_running "$SANDCASTLE_GCP_ROOTS_JOB" '"args":["root-apply",')" || {

@@ -1,5 +1,5 @@
 //! The reads of an execution at the registry, asked again while their fault
-//! may pass (`docs/builds.md`, "The reads of a run").
+//! may pass (`engineering/staging.md#retrying-external-reads`).
 
 use crate::{again::Repeats, providers::Passing, sweep};
 

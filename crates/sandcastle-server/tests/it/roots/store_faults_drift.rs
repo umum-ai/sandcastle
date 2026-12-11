@@ -1,4 +1,4 @@
-//! A fault of the Store in a drift run (docs/root-drift.md), which no pass
+//! A fault of the Store in a drift run (engineering/roots.md#drift), which no pass
 //! starts again: it asks again itself, and each root shows what its one plan
 //! gave; the Store down for longer ends it as the death of its process does,
 //! what it kept staying. Held at every call the run makes to the Store.

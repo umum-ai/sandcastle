@@ -1,5 +1,5 @@
 //! A failed apply is unlocked, planned again and merged
-//! (docs/root-locks.md#unlock): a root whose apply failed, by the tool's
+//! (engineering/roots.md#unlock): a root whose apply failed, by the tool's
 //! error or a saved plan gone stale, stays held, the reply naming the
 //! command that goes on; an approver's `unlock-root` plans it again with no
 //! push, what was applied stays applied, and the flow goes on to the

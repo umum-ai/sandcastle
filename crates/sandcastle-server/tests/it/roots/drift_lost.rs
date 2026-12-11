@@ -1,5 +1,5 @@
 //! The writes of the drift issue whose answer was lost
-//! (docs/root-drift.md#the-drift-issue): landed, landing late or never, each
+//! (engineering/roots.md#drift): landed, landing late or never, each
 //! is settled whatever the drift plans found meanwhile, and an output opens
 //! as long as GitHub shows its link.
 

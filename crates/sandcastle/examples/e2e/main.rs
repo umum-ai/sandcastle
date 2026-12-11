@@ -1,5 +1,5 @@
 //! The end-to-end tests of the assembled product on its stands
-//! ([docs/e2e.md](../../../../docs/e2e.md)).
+//! ([end-to-end tests](../../../../engineering/testing.md#end-to-end-tests)).
 //!
 //! An example, not a test: the gate builds and lints it and never runs it
 //! (the xtask refuses a gate whose tests would). `mise run e2e -- [name…]`

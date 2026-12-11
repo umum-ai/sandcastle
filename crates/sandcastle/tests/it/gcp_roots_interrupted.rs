@@ -1,5 +1,5 @@
 //! An apply of the long-lived roots killed midway on Google Cloud
-//! (`docs/gcp-root-locks.md`): it reads `apply interrupted`, keeps the
+//! (`engineering/gcp-recovery.md#root-backend-locks`): it reads `apply interrupted`, keeps the
 //! outcomes it had and its holds, and the lock it left stays until an
 //! approver's `unlock-root`, after which the root is planned and applied
 //! with nobody clearing a lock.

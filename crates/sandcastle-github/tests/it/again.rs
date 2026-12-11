@@ -1,6 +1,6 @@
-//! The reads a staging's run asks again (`docs/builds.md`, "The reads of a
-//! run"), on the real client over HTTP: the kinds of a fault that may pass,
-//! a body cut short, an archive that comes slowly, and what settles at once.
+//! Check which HTTP faults are transient, including truncated bodies and
+//! slow archives.
+//! See `engineering/staging.md#retrying-external-reads`.
 
 use std::{
     path::Path,

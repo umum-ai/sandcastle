@@ -1,4 +1,4 @@
-//! The lock of a start of Sandcastle's that lives (`docs/gcp-root-locks.md`):
+//! The lock of a start of Sandcastle's that lives (`engineering/gcp-recovery.md#root-backend-locks`):
 //! the run that meets it waits, on the clock, until it is given back or its
 //! start is dead. That start tells by itself whether it lives, whatever
 //! became of its run's record. One that outlives the wait is

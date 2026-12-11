@@ -1,4 +1,4 @@
-//! A remote module at a new pin (`docs/trust.md`): listed, from the commit
+//! A remote module at a new pin (`engineering/staging.md`): listed, from the commit
 //! of the pin approved before, only when its directories' content changed.
 
 use super::*;

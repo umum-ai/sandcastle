@@ -1,4 +1,4 @@
-//! The local stand's roots example (docs/roots.md, demo/README.md): the
+//! The local stand's roots example (engineering/roots.md, demo/README.md): the
 //! start's own step of `scripts/stack-lib`, `roots_example`, run against the
 //! real fake GitHub and `serve` listening on 127.0.0.1 in the test's
 //! process, on the example's repository and the config as the stand writes

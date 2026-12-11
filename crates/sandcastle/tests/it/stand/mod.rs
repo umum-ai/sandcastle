@@ -308,21 +308,3 @@ pub fn service(
         reader,
     ))
 }
-
-/// The text of `demo/stacks.md`, the walk of the stack and its modules.
-pub fn stacks_doc() -> String {
-    std::fs::read_to_string(Path::new(ROOT).join("demo/stacks.md")).unwrap()
-}
-
-/// The trust message `demo/stacks.md` states for the ref `r` in its table
-/// under the heading `section`: the text quoted after "fails at the step
-/// `trust`: ".
-pub fn trust_message(section: &str, r: &str) -> String {
-    let doc = stacks_doc();
-    let (_, rest) = doc.split_once(&format!("{section}\n")).expect(section);
-    let rest = rest.split("\n## ").next().unwrap();
-    let row = rest.lines().find(|l| l.starts_with(&format!("| `{r}` |")));
-    let row = row.unwrap_or_else(|| panic!("{section}: no row of {r}"));
-    let (_, message) = row.split_once("fails at the step `trust`: `").expect(row);
-    message.split('`').next().unwrap().to_owned()
-}

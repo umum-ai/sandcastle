@@ -1,4 +1,4 @@
-//! `sandcastle validate` (docs/cli.md) in the test's process, through the
+//! `sandcastle validate` (docs/reference/commands.md) in the test's process, through the
 //! CLI's own parse (`cli::run`), offline: no GitHub double is given to it,
 //! no process of the product is started. Its inputs are the stand's config
 //! (as `stack_control` writes it) or a copy of it changed, and checkouts of

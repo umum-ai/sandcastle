@@ -1,4 +1,4 @@
-//! The sweeper (`docs/removal.md`): the last part of every reconciler pass.
+//! The sweeper (`engineering/cleanup.md`): the last part of every reconciler pass.
 //!
 //! Everything it handles is of one staging incarnation
 //! (`staging::incarnation`): its sweep records are under `sweep/<inc>/`, its

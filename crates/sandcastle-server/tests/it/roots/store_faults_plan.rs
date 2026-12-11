@@ -1,4 +1,4 @@
-//! A fault of the Store in a plan run (docs/root-runs.md#a-dead-root-run):
+//! A fault of the Store in a plan run (engineering/roots.md#run-recovery):
 //! the run ends as a crash that fails no root, the next pass starts it
 //! again, at most three starts in all, until its plan set exists; from then
 //! on a pass publishes exactly that set, whether the run learnt of it or

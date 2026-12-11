@@ -1,4 +1,4 @@
-//! Removal with the staging (`docs/removal.md` and `docs/reclaim.md`). A seq that
+//! Removal with the staging (`engineering/cleanup.md`). A seq that
 //! ends `destroyed` has everything of its incarnation's build removed by the
 //! next reconciler pass, without the sweeper's grace: the image tags issued
 //! for its builds (a claim's attempt tag too), its asset manifests, every

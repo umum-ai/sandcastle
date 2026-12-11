@@ -1,4 +1,4 @@
-//! An approver's `unlock` of a root (docs/root-locks.md#unlock): by
+//! An approver's `unlock` of a root (engineering/roots.md#unlock): by
 //! comment and over REST it releases the root's hold, answers what it
 //! released and shows it in the holding PR's reply; replayed, it answers
 //! the same; it plans again a root of the holding PR's interrupted or

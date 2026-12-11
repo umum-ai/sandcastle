@@ -1,4 +1,4 @@
-//! The optional link password on `gcp` settings (docs/auth.md): `serve` reads it at its start from
+//! The optional link password on `gcp` settings (docs/concepts/security.md): `serve` reads it at its start from
 //! the instance's secret area, whose file the released image links to the volume Cloud Run mounts.
 
 use std::{os::unix::fs::symlink, path::Path};

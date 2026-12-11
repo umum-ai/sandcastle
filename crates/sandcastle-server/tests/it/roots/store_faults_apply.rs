@@ -1,4 +1,4 @@
-//! A fault of the Store in an apply run (docs/root-applies.md), which no
+//! A fault of the Store in an apply run (engineering/roots.md#run-recovery), which no
 //! pass starts again: it asks again itself, each root ends with the outcome
 //! its tool gave and each saved plan is given to the tool once; the Store
 //! down for longer ends it as the death of its process does. Held at every

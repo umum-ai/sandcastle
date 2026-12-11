@@ -1,5 +1,5 @@
 //! The read of a PR's roots over REST (`GET
-//! /v1/roots/{owner}/{repo}/{number}`, docs/rest.md): its approval, each
+//! /v1/roots/{owner}/{repo}/{number}`, docs/reference/rest.md): its approval, each
 //! selected root's state in `depends_on` order, its plan sets, Sandcastle's
 //! merge record apart from GitHub's view.
 

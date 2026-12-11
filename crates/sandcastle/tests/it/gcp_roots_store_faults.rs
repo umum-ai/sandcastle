@@ -1,5 +1,5 @@
 //! Faults of the Store in the runs of the long-lived roots on Google Cloud
-//! (`docs/gcp-roots.md`): an apply waits one out from its first read on, no
+//! (`engineering/roots.md#run-recovery`): an apply waits one out from its first read on, no
 //! tool starts before the start's own record is there, and a saved plan is
 //! applied only by a run that still holds its lease then.
 

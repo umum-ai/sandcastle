@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# The gcp adapter's contract tests against a real project (docs/gcp-tests.md, "The contract tests"):
+# The gcp adapter's contract tests against a real project (engineering/contracts.md#the-contract-tests):
 # `mise run contract -- [point…]`, every point when none is named. The project is
 # SANDCASTLE_GCP_TEST_PROJECT; the credentials GOOGLE_APPLICATION_CREDENTIALS, an authorized_user
 # ADC file, by default the one gcloud keeps for its active account. The suite is the gate's own
 # build of the example (`cargo test --no-run` builds it), never another copy. The run's log is
-# kept at docs/contract/<UTC time>-<commit>.log (CONTRACT_LOGS names another directory), its first
+# kept at engineering/contract/<UTC time>-<commit>.log (CONTRACT_LOGS names another directory), its first
 # line naming the commit it ran on: commit it with the verdicts it gave.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -19,7 +19,7 @@ if [ -n "$(git status --porcelain)" ]; then
 	commit="$commit with uncommitted changes"
 fi
 cargo test --workspace --locked --quiet --no-run
-logs="${CONTRACT_LOGS:-docs/contract}"
+logs="${CONTRACT_LOGS:-engineering/contract}"
 mkdir -p "$logs"
 log="$logs/$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short=12 HEAD).log"
 set +e

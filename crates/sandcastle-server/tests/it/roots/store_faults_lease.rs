@@ -1,4 +1,4 @@
-//! Whose a run of the roots is (docs/root-runs.md, docs/root-applies.md):
+//! Whose a run of the roots is (engineering/roots.md#run-recovery):
 //! its record names the launch key and the very execution that took it. The
 //! key alone, which another container of the same start has too, takes
 //! nothing over, also when the Store failed a write of a lease; and a run

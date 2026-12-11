@@ -1,5 +1,5 @@
 //! A late container of a run of the long-lived roots
-//! (`docs/gcp-roots.md`), for each kind of run: Cloud Run may report an
+//! (`engineering/gcp-recovery.md#launches-and-leases`), for each kind of run: Cloud Run may report an
 //! execution cancelled and start its container still. It takes no lease and
 //! runs nothing, whether a pass saw the report or not; a healthy one takes
 //! its lease, and one that holds it and renews it goes on, whatever Cloud

@@ -1,5 +1,5 @@
 //! A converge execution killed mid-migration on `gcp` settings
-//! (`docs/gcp-recovery.md`): once Cloud Run accepted its `jobs.run`, its
+//! (`engineering/gcp-recovery.md`): once Cloud Run accepted its `jobs.run`, its
 //! answer held (never read), once the execution it read shows running, or
 //! while it awaits the execution of a job it found changed.
 //! The next pass counts it dead and starts the seq again; that start finds

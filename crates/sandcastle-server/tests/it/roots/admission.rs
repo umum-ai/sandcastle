@@ -1,5 +1,5 @@
 //! What an apply run recorded counts only with the service's admission of
-//! that PR, set and roots (docs/root-applies.md#apply): outcomes no
+//! that PR, set and roots (engineering/roots.md#apply-admission): outcomes no
 //! approver's admission names are none, and admitted ones count on once the
 //! hold their admission took ended.
 

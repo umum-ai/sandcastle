@@ -1,4 +1,4 @@
-//! The last text of a PR's reply (docs/app.md): once an apply has ended and
+//! The last text of a PR's reply (engineering/interfaces.md): once an apply has ended and
 //! the passes it caused are over, the comment on GitHub shows its outcome,
 //! whichever of the passes that overlapped wrote it last, and whenever GitHub
 //! made an edit whose answer was lost.

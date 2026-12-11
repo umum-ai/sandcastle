@@ -1,5 +1,5 @@
 //! The locks Sandcastle never releases on a root's state on Google Cloud
-//! (`docs/gcp-root-locks.md`): anyone else's, one whose owner cannot be
+//! (`engineering/gcp-recovery.md#root-backend-locks`): anyone else's, one whose owner cannot be
 //! shown, an interrupted apply's before its root's unlock, one of a start
 //! that outlives the wait, and any of another kind of backend. The plan or
 //! the apply fails, and the reply and the status say the tool's message,

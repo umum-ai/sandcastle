@@ -1,5 +1,5 @@
 //! `create-app`: an instance's GitHub App, created by GitHub's manifest flow
-//! (docs/app.md). The human opens the command's local [`page`], whose form
+//! (engineering/interfaces.md). The human opens the command's local [`page`], whose form
 //! hands GitHub the App's manifest, and confirms there; GitHub sends the
 //! browser back with a code, exchanged once for the App's id, key and
 //! secrets, which go into the new files of the [`Target`].

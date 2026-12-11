@@ -17,7 +17,7 @@
 //!   when its labels, `uid` or `generation` are no longer those checked: the
 //!   wait may have been long;
 //! - starts it (`jobs.run`). No call of Cloud Run's starts a job only as it
-//!   was read: `jobs.run` ignores the `etag` it is given (`docs/gcp-tests.md`,
+//!   was read: `jobs.run` ignores the `etag` it is given (`engineering/contracts.md#the-contract-tests`,
 //!   `contract_stale_etag`), so none is sent;
 //! - reads the job once more right after the start. Found changed, gone or not
 //!   read, the execution is not confirmed as the staging's migration, and the

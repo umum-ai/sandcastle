@@ -1,5 +1,5 @@
 //! An outcome an apply recorded counts before a pass publishes it
-//! (docs/root-applies.md#the-apply-run), under `serve`'s own loop: after a
+//! (engineering/roots.md#run-recovery), under `serve`'s own loop: after a
 //! push or a hand merge delivered while the apply stands between its two
 //! roots, or once its run ended and no pass read it yet, after a merge no
 //! delivery tells of, and after its run is killed.

@@ -2,7 +2,7 @@
 //! router and core. The GitHub double compares head and base trees.
 //! In `demo/infra`, `app` follows `network`, `network` also includes the
 //! shared module `modules/shared/**` and `dns` has no extra patterns.
-//! See `docs/roots.md` for the selection rules.
+//! See `engineering/roots.md` for the selection rules.
 
 use crate::common;
 

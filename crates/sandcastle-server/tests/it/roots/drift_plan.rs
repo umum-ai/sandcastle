@@ -1,4 +1,4 @@
-//! The daily drift plan (docs/root-drift.md#the-daily-drift-plan): claimed
+//! The daily drift plan (engineering/roots.md#drift): claimed
 //! once a UTC day on the clock the test moves, or by the operator's
 //! command; what it finds listed in the drift issue, its outputs read
 //! behind the access tokens.

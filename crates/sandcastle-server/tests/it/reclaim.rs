@@ -1,4 +1,4 @@
-//! Reclaiming the registry's stored bytes (`docs/reclaim.md`).
+//! Reclaiming the registry's stored bytes (`engineering/cleanup.md`).
 //! Once an incarnation is removed, the data of every
 //! blob and manifest it pushed is freed by a reconciler pass, in `serve` and
 //! in `sandcastle reconcile`, unless a repository still links it; one run at

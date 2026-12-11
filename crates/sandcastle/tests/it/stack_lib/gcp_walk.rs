@@ -1,4 +1,4 @@
-//! The walk of `demo/gcp.md`, its own commands run on the shims of
+//! Check the commands from `demo/gcp.md` with the shims in
 //! `gcp_shims`: the approval's POST and the inventory after a teardown,
 //! across up, down, up, down.
 
@@ -11,13 +11,13 @@ use super::gcp_stand::{APIS, gcp_up, read};
 const C: &str = "epic-b";
 const A_PREFIX: &str = "sc-e4edd498";
 
-fn walk() -> String {
+fn guide() -> String {
     read(format!("{ROOT}/demo/gcp.md"))
 }
 
 /// The inventory's block of `demo/gcp.md`, for the prefix `prefix`.
 fn inventory(prefix: &str) -> String {
-    let text = walk();
+    let text = guide();
     let start = text
         .find("bash -s fixmate-r0 ")
         .expect("the inventory's block");
@@ -158,16 +158,15 @@ fn the_inventory_counts_a_disabled_api_as_empty_and_fails_on_another_error() {
     assert_eq!(out, "");
 }
 
-/// The walk's approval says its empty body's length, which Cloud Run's
-/// front end asks of a POST.
+/// Cloud Run requires a content length even for an empty POST.
 #[test]
-fn the_walks_approval_posts_an_empty_body() {
+fn the_documented_approval_posts_an_empty_body() {
     let shims = Shims::new("ya29.t");
-    let text = walk();
+    let text = guide();
     let line = text
         .lines()
         .find(|l| l.contains("/approvals/$id"))
-        .expect("the walk's approval");
+        .expect("the approval example");
     let script = format!(
         "SANDCASTLE_GCP_REST_URL=https://serve/v1 SANDCASTLE_GCP_APPROVER_TOKEN=t id=0123456789abcdef; {line}"
     );

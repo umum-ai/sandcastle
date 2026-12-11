@@ -1,4 +1,4 @@
-//! 49's failure on Google Cloud (`docs/gcp-recovery.md`): Cloud Run reports
+//! An interrupted deployment (`engineering/gcp-recovery.md`): Cloud Run reports
 //! a create's execution cancelled, then runs its container, which takes the
 //! lease, applies and creates the staging's service, and is stopped before
 //! the state records it. The next start counts it dead and its replay

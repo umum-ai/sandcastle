@@ -1,0 +1,165 @@
+# Owner decisions
+
+Only the owner can change these decisions. Record a new lasting choice,
+permission or budget in the change that implements it. Keep the numbers
+stable. Retire obsolete decisions without renumbering or reusing IDs.
+Report conflicting code or guidance as a defect.
+
+Temporary directions expire with their stated term or the work itself.
+Acceptance of an agent's proposal leaves it an engineering choice. Explain
+any later change to the owner. Fix reported faults, consider suggestions
+and plan requests without turning them into rules. When unclear, state
+your reading and prefer a request to a direction, a direction to a decision.
+
+## 1. Secret masking
+
+Masking secrets in logs and tool output is optional. Plan it when cheap
+without delaying required features.
+
+## 2. Retention
+
+After destroy, logs and run history may be kept or deleted.
+
+## 3. Full output
+
+Use capability URLs. Provide a simple optional password check if easy,
+disabled by default.
+
+## 4. Test project
+
+The owner permits `gcloud` experiments and paid contract tests in
+`fixmate-r0`. Observe [stand limits](../demo/gcp.md) and
+[explicit test authorization](#22-test-authorization).
+
+## 5. API credentials
+
+MCP and REST require OAuth 2.1 tokens. Only the password on full output
+links is optional and off by default.
+
+## 6. Isolation
+
+Each staging owns its resources and artifacts. Updates may reuse builds
+only within the same incarnation. A result's `from` always names that staging.
+
+## 7. Destroy
+
+Remove images, asset artifacts including stored registry blobs, build
+index entries and bundles. Events and logs may remain.
+
+## 8. Cache and cleanup
+
+Share the BuildKit layer cache. Removing staging artifacts on the next
+reconciler pass after destroy or expiry is soon enough.
+
+## 9. Tags
+
+Prefix release tags with `v`.
+
+## 11. Token lifetime
+
+No scopes or individual token revocation are required for now. Tokens
+last one hour. Check `allow` on every call so removing an account ends
+access. Token exchange outside `allow` must return an OAuth error.
+See the [approver discrepancy](assumptions.md#access-and-recovery).
+
+## 14. File size and lints
+
+Enforce 500 lines per file in the gate, including documents and skills.
+Split by responsibility. Handwritten code has no exceptions or allowlist.
+Only externally constrained formats such as OpenAPI or a document a
+reader needs whole can justify an exception. Enable every viable Clippy
+group, including `pedantic`, and fail on warnings. Only allow a lint when
+no code can satisfy it, with a reason.
+
+## 18. Google Cloud stand
+
+The owner approved a $10 budget for the stand to demonstrate real
+deployment and operation using the supplied authenticated `gcloud` account.
+
+## 19. Local test budgets
+
+Limit each test to 20 seconds and each task including compilation to
+five minutes by default. Apply the same budgets as the gate.
+Leave full acceptance runs to the gate between agent sessions.
+
+## 20. Build costs
+
+Prefer a free alternative of acceptable quality unless the owner directs
+otherwise. For public projects, build images publicly on free GitHub
+Actions runners, including test images derived from `hello`. Publish to
+GHCR and pull from there. Build the release matrix for releases and only
+the required architecture for stands and QA.
+
+## 21. Smoke tests
+
+Use fast live QA for the new work that could fail on a real stand. Leave
+regression coverage to automated tests. Never wait for product timers or
+adjust stand settings to make them fire. Test time with a controlled clock.
+Keep no scripts of manual walkthroughs.
+
+## 22. Test authorization
+
+Each milestone criterion names its acceptance scenario. QA reports on
+the work and accepts no criteria. Write or run deterministic end-to-end
+and Google Cloud contract tests only on explicit owner request, limited
+to the named cases or all when requested. An agent may propose a test
+and explain what cheaper tests cannot show.
+
+## 23. Stand builds and end-to-end tests
+
+Only a stand requests a stand image. A work branch push must never
+trigger one. Request it ahead once a milestone needing a stand passes its
+epic. Within the owner's request, the milestone architect selects new and
+existing end-to-end cases. A separate root-repository loop writes them
+after the milestone is built. Run them on the QA stand. Individual
+repository loops neither write nor run them.
+
+## 24. QA access
+
+QA uses only printed user interfaces, stand credentials and named
+scripts for privileged actions. No direct cloud console or `gcloud`
+access. If credentials, spending limits or lack of visibility block
+verification, ask the owner. Do not rebuild.
+
+## 25. Cold start
+
+Keep a real cold `stack-up` with Cargo, the product binary and Docker
+out of CI. Exercise it on the stand.
+
+## 26. Initial release
+
+The owner authorized `v*` tags starting at `v0.1.0` only for the original
+program. It grants no standing permission to publish.
+
+## 27. Local checks
+
+Require a filter for both unit and acceptance tasks. Full suites run
+only in the gate. Commit hooks stage formatting fixes. The gate runs
+Clippy, applies automatic fixes and returns outstanding findings together.
+
+## 28. GitHub budget
+
+Allow 15 minutes for the full GitHub run, including acceptance tests.
+Keep the local budgets unchanged.
+
+## 29. Transient reads
+
+Retry short failures (5xx, 429 or silence) during staging runs. Cover
+registry checks, Cloud Build polls, asset tags and downloads, Cloud Run
+reads, secrets, shared state and GitHub archives.
+
+## 30. Store failures
+
+Recover a mid-step Store failure like a process death. Resume on the next
+start, up to three starts in total.
+
+## 31. Binary downloads
+
+Apply [decision 29](#29-transient-reads) to OpenTofu and Terraform
+downloads from the publisher.
+
+## 32. Root runs
+
+Apply [decision 29](#29-transient-reads) and
+[decision 30](#30-store-failures) to plans and applies of long-lived
+roots. See the [apply recovery question](assumptions.md#access-and-recovery).

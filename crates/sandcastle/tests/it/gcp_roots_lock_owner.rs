@@ -1,5 +1,5 @@
 //! The questions whose the backend lock on a root's state is
-//! (`docs/gcp-root-locks.md`) meet a fault: the Store's is the run's own,
+//! (`engineering/gcp-recovery.md#root-backend-locks`) meet a fault: the Store's is the run's own,
 //! Cloud Run's ends the look and leaves the lock, and no lock goes on what
 //! was known before a pause.
 

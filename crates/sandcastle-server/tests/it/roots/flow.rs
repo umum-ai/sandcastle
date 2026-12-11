@@ -1,5 +1,5 @@
 //! The roots' flow moves on by itself under `serve`'s own loop
-//! (docs/architecture.md#the-reconciler): the end of each run a pass
+//! (engineering/system/overview.md#the-reconciler): the end of each run a pass
 //! started or found is followed within seconds of the clock, and each step
 //! a pass makes possible by the next pass at once. No test here calls a
 //! pass or lets the interval pass.

@@ -1,5 +1,5 @@
 //! A failed apply of a long-lived root on Google Cloud is unlocked, planned
-//! again and merged (`docs/root-locks.md#unlock`), each step by the command
+//! again and merged (`engineering/roots.md#unlock`), each step by the command
 //! alone, without the tick: the tool's error, and a saved plan gone stale
 //! because the root was changed outside Sandcastle.
 

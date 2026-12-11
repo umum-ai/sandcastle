@@ -83,7 +83,7 @@ async fn the_page_posts_a_comment_at_a_chosen_created_at() {
     assert_eq!(listed(&router, "").await.len(), 2);
 }
 
-/// Two comments of one second (demo/app.md, 5): while the API reads are
+/// Two comments in one second: while the API reads are
 /// refused, a comment created over the API still answers its `created_at`,
 /// and the form posts another at that second, a higher id.
 #[tokio::test]
@@ -199,8 +199,8 @@ async fn the_installations_comments_are_the_bots_and_the_demo_bot_posts_as_a_bot
     assert_eq!(last["user"]["login"], "demo-bot[bot]");
 }
 
-/// demo/README.md's curl: a JSON body read as JSON whatever its
-/// `Content-Type` (curl's `-d` alone sends a form's), as GitHub reads it.
+/// Like GitHub, accept JSON even when curl sends the default form
+/// `Content-Type` for `-d`.
 #[tokio::test]
 async fn a_comments_json_is_read_whatever_its_content_type() {
     let router = installed();

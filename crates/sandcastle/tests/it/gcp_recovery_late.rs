@@ -1,4 +1,4 @@
-//! A late container on Google Cloud (`docs/gcp-recovery.md`): Cloud Run
+//! A late container on Google Cloud (`engineering/gcp-recovery.md`): Cloud Run
 //! may report an execution cancelled and still start its container. A
 //! start the pass counted dead is fenced by its launch key, the lease
 //! naming its successor's.

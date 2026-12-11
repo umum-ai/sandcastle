@@ -1,8 +1,6 @@
-//! The reads of an execution at the registry (`docs/builds.md`, "The reads
-//! of a run"), first its check that the registry holds an asset bundle: a
-//! passing fault is asked again at growing pauses for three minutes, an
-//! answer that settles it is acted on at once, a reclamation is waited out
-//! beside that time, and nobody but the execution repeats.
+//! Only the execution retries transient registry reads. Check the three-minute
+//! budget, immediate permanent failures and pauses for reclamation.
+//! See `engineering/staging.md#retrying-external-reads`.
 
 use crate::common;
 

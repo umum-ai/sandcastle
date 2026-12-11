@@ -1,8 +1,8 @@
 //! `sandcastle root-run` and `root-apply` on the local adapter: a fault of
 //! the Store that the very first read meets, the run's record, before the
 //! run knows which repository its token reads, is a fault as every later
-//! one: an apply run waits it out (docs/root-applies.md), a plan run ends on
-//! it and notes it (docs/root-runs.md).
+//! one: an apply run waits it out (engineering/roots.md#apply-admission), a plan run ends on
+//! it and notes it (engineering/roots.md#run-recovery).
 
 use std::{path::PathBuf, sync::Arc};
 

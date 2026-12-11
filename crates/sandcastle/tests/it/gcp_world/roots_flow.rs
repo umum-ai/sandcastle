@@ -181,7 +181,7 @@ impl Roots {
 
     /// PR `n`, which selects `names` in that order, went from its approval
     /// to the merge as the product promises it however its passes overlapped
-    /// (`docs/gcp-passes.md`), so not how many merge commits were made: the
+    /// (`engineering/gcp-recovery.md#what-runs-the-next-pass`), so not how many merge commits were made: the
     /// one recorded is one of them, `tofu` planned and applied each root once,
     /// every run on that commit, and `main` was moved to it by one update.
     pub async fn merged(&self, n: u64, names: &[&str]) {

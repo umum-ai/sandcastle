@@ -1,4 +1,4 @@
-//! The saved plan of a root on Google Cloud (`docs/gcp-roots.md`): its plan
+//! The saved plan of a root on Google Cloud (`engineering/roots.md#apply-admission`): its plan
 //! and its apply are containers of their own that share no directory, so
 //! what the apply runs comes from the Store alone, byte for byte; and the
 //! published reply's links open each one's full output.

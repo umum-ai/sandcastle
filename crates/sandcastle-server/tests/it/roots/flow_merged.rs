@@ -1,6 +1,6 @@
 //! The hand merge the stand stopped at, to its end under `serve`'s own
-//! loop (docs/root-drift.md#a-pr-merged-by-hand), on the PRs of the stand
-//! (demo/roots.md): #1 merged by hand while #2 holds its root, then both
+//! loop (engineering/roots.md#drift), on the PRs of the stand
+//! (demo/README.md): #1 merged by hand while #2 holds its root, then both
 //! planned and applied with nothing but an approver's commands.
 
 use crate::common::roots_world::Branch;

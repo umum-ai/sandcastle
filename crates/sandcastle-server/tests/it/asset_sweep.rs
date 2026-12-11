@@ -1,5 +1,5 @@
 //! Sweep the obsolete manifest by digest after an update and the grace
-//! period, while the staging is live (`docs/removal.md`). Each path that
+//! period, while the staging is live (`engineering/cleanup.md`). Each path that
 //! hands an asset to a journal must take a hold and check registry presence.
 //! The remover can enter `deleting` only without a competing hold. Only it
 //! can finish deletion unless it dies and a full interval passes. The next

@@ -1,7 +1,7 @@
 //! Runs of the long-lived roots that fail on Google Cloud beside their
-//! tool: one whose user could not be prepared (`docs/gcp-root-locks.md`),
-//! one that held its lease and failed (`docs/gcp-passes.md`), a drift run
-//! that lost its lease while its tool ran (`docs/root-drift.md`).
+//! tool: one whose user could not be prepared (`engineering/gcp-recovery.md#root-backend-locks`),
+//! one that held its lease and failed (`engineering/roots.md#run-recovery`), a drift run
+//! that lost its lease while its tool ran (`engineering/roots.md#drift`).
 
 use sandcastle_core::roots::keys::{DRIFT_PLANS, DRIFT_RUN};
 

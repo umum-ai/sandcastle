@@ -196,30 +196,19 @@ fn the_t3_entry_starts_both_stands_with_the_products_timers() {
     );
 }
 
-/// Every documented start of the local stand, in every demo walk but gcp's, is
-/// `stack-up`'s entry of `t3.json` with the product's TTL and expiry interval:
-/// no walk tunes a limit so that a timer fires (decision 21).
+/// The local example uses the product timers and evaluates only a successful start.
 #[test]
-fn the_walks_start_the_local_stand_with_the_product_s_timers() {
-    let start = "eval \"$(EPIC_ID=… env SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)\"";
-    let mut docs: Vec<_> = std::fs::read_dir(format!("{ROOT}/demo"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "md") && !p.ends_with("gcp.md"))
-        .collect();
-    docs.sort();
-    for doc in docs {
-        let text = std::fs::read_to_string(&doc).unwrap();
-        for var in ["SANDCASTLE_TTL", "SANDCASTLE_EXPIRY_INTERVAL"] {
-            assert!(!text.contains(var), "{}: {var}", doc.display());
-        }
-        for line in text
-            .lines()
-            .filter(|l| l.contains("./scripts/stack-up.sh)\""))
-        {
-            assert!(line.contains(start), "{}: {line}", doc.display());
-        }
+fn the_local_stand_example_uses_the_product_timers() {
+    let start = r#"settings=$(EPIC_ID=demo env SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh) && eval "$settings""#;
+    let text = std::fs::read_to_string(format!("{ROOT}/demo/README.md")).unwrap();
+    for var in ["SANDCASTLE_TTL", "SANDCASTLE_EXPIRY_INTERVAL"] {
+        assert!(!text.contains(var), "{var}");
     }
+    let starts: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains(" ./scripts/stack-up.sh"))
+        .collect();
+    assert_eq!(starts, [start]);
 }
 
 /// What stack-up prints with the script's own defaults and an override.
