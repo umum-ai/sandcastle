@@ -91,15 +91,14 @@ An execution does not dispatch a registry call (push, find by tag, presence
 check, pull) while a hold exists: it waits on the clock until the hold is
 cleared. A call dispatched with no hold that fails while a hold exists, or
 after the counter changed since its dispatch, waits likewise and is repeated
-whole. Each call keeps the deadline it already has (the 20 s of one attempt of
-the presence check, and the 3 minutes of its repeats); the wait counts in
-none. A presence check cut so is no fault and its time is not used up, while
-what was used before the wait stays used; a reclamation that began and ended
-within a pause between two attempts is not seen, and that pause counts. Such a
-failure never fails a step or a staging; a call failing with no reclamation
-behind it fails its step ([asset bundles](builds.md#asset-bundles)), the
-presence check once its repeats are used up ([the registry's
-check](builds.md#the-registrys-check)). `stack-up`, on every path, decides to
+whole. Each read keeps the time it already has (the 20 s of an attempt and the
+3 minutes of its repeats); the wait counts in none. A read cut so is no fault
+and its time is not used up, while what was used before the wait stays used; a
+reclamation that began and ended within a pause between two attempts is not
+seen, and that pause counts. Such a failure never fails a step or a staging; a
+call failing with no reclamation behind it fails its step ([asset
+bundles](builds.md#asset-bundles)), a read once its repeats are used up ([the
+reads of a run](builds.md#the-reads-of-a-run)). `stack-up`, on every path, decides to
 start a stopped registry and starts it only while holding the same gate, so a
 start never overlaps a collection; a registry stopped by hand is started all
 the same, and a gate a killed `stack-up` left does not block reclamation for

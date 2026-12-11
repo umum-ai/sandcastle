@@ -233,8 +233,8 @@ converge and the remover, the operator's own in `sandcastle import`).
 Pulling reads the manifest, checks its artifact type and its one layer,
 and checks each digest against the bytes; the files are unpacked as on the
 local adapter, a link leading outside their directory refused
-(`sandcastle_core::assets`). A check that meets a passing fault is asked
-again ([builds](builds.md#the-registrys-check)). The remover deletes an asset bundle with its
+(`sandcastle_core::assets`). A read that meets a passing fault is asked
+again ([builds](builds.md#the-reads-of-a-run)). The remover deletes an asset bundle with its
 tags through the REST API (`versions.delete` with `force`, which only that
 incarnation's package holds; a version already gone is done), which frees
 its bytes: it deletes a destroyed incarnation's asset versions with its
@@ -275,7 +275,12 @@ is by `prefix`, page by page. A generation is Cloud Storage's object
 generation: the Store's contract takes every generation as an opaque
 compare-and-swap value (`sandcastle-core`'s `store::contract`). The `Store`
 trait is synchronous: each call blocks its thread with `block_in_place`, so
-it needs a multi-threaded runtime (the binary's).
+it needs a multi-threaded runtime (the binary's). A call in which nothing
+moves for 60 s on the clock, no further part of what it sends taken and
+nothing of its answer come, the fetch of its token included, is a
+[fault of the Store](architecture.md#faults-of-the-store); a large context
+that keeps being sent is not cut, and each page of a list is a request of its
+own.
 
 How the adapter is tested, on doubles and against a real project:
 [gcp tests](gcp-tests.md).

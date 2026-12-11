@@ -114,37 +114,53 @@ refused archive fails the step `iac`, so no IaC command runs (a destroy's
 fails its step `destroy` before that bundle's destroy runs), naming the
 artifact's full reference with its digest.
 
-## The registry's check
+## The reads of a run
 
-An execution asks the registry whether it holds a bundle's digest before it
-goes on with it: after the bundle was pushed or published, at a reuse of an
-earlier build, and before a dead start's pending bundle is applied again. The
-rule is the core's (`ops/check.rs`), the same on both adapters. One attempt is
-everything the adapter needs for the answer: on the local adapter one `HEAD`
-of the digest; on Google Cloud the registry's challenge, its token service and
-the `HEAD` of the digest, with the process's own Google token fetched between
-the first two when none is kept.
+What an execution of a staging reads outside the Store it asks again after a
+fault that may pass, by one rule (`sandcastle-core/src/again.rs`), the same on
+both adapters:
 
-- **An answer settles it**, and no further attempt is made: the digest is
-  there; a 404 to the request for the digest, the only answer that means
-  absent; or a failure that will not pass (any other 4xx, a 404 of the
-  challenge or of the token service, an answer that cannot be understood, an
-  error of the Google token's fetch), which fails the step.
-- **A passing fault is asked again**: no answer within 20 s (the attempt is
-  dropped, whichever part was silent), a request to the registry or its token
-  service that ended without a whole HTTP answer, whatever the transport said,
-  or the status 408, 429 or any 5xx. The adapter tells it to the core
-  (`providers::Passing`); the silence the core sees itself.
+- GitHub: the archive of a commit, the commit a remote module is pinned to,
+  the default branch an approval's links start from, and, where the run acts
+  as the App itself (the local adapter), a repository's installation;
+- the registry: whether it holds an asset bundle's digest (after the bundle
+  was pushed or published, at a reuse of an earlier build, and before a dead
+  start's pending bundle is applied again), the digest at an attempt's tag,
+  the download of a bundle;
+- Google Cloud: a build in Cloud Build, a job, its executions, its output and
+  the labelled services ([what differs](gcp-migrations.md#a-read-that-fails)),
+  the values of secrets, the shared states.
+
+The download of an IaC binary from its publisher is none of them. Each read:
+
+- **An answer settles it**, and it is acted on at once: a success, also one
+  that cannot be understood; a 404, with what it means to that read (of a
+  digest's check, the request for the digest alone: only then is it absent);
+  any other 4xx; an error the fetch of the process's own Google token gave.
+- **A passing fault is asked again** (`providers::Passing`): the status 408,
+  429 or any 5xx, a request that ended without a whole answer, whatever the
+  transport said, or 20 s in which nothing came, neither the beginning of the
+  answer nor a further piece of it. What came of a broken download is thrown
+  away. One attempt of a digest's check, whatever it consists of, has 20 s in
+  all.
 - The first repeat comes 5 s after the fault, each later pause is twice as
   long, and no attempt begins once 3 minutes are used up, counted from the
-  beginning of the first. A reclamation's hold is waited out and uses up none
-  of them ([reclaim](reclaim.md#registry-calls-during-a-collection)).
-- Used up, the step fails, naming the full reference, how often it was asked
-  and the last thing that came. The digest is not taken as absent: nothing is
-  built or pushed again, and the build's record and claim stay.
+  beginning of the first, a download's from its first fault: it may take as
+  long as it keeps coming. Each read has its own 3 minutes. At the registry a
+  reclamation's hold is waited out and uses up none of them
+  ([reclaim](reclaim.md#registry-calls-during-a-collection)).
+- **Used up, the step fails** as at any failure of that read, its message
+  naming what was read, how often it was asked and the last thing that came.
+  Nothing is taken as absent: nothing is built or pushed again, and a build's
+  record and claim stay.
+
+Only reads are repeated. What changes something outside (a build's create, a
+migration's start, a removal, a push, the mint of a token, a version of a
+secret added or destroyed) is sent once, and a read beside it is repeated
+alone. An address a service redirected to is never shown, nor a success of a
+token service, also when it cannot be read: both hold a credential.
 
 The limits are constants. The execution renews its lease meanwhile where it
-renews one. Nobody else repeats: a reconciler pass that asks about a digest
-makes one attempt and leaves a fault to a later pass. An answer of the token
-service that was a success is never quoted, also when it cannot be read: it
-holds a credential.
+renews one. Nobody else repeats: a reconciler pass, an admission, an approval,
+`validate`, the import, the remover and the runs of long-lived roots make one
+request and leave a fault to whoever comes next.

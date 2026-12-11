@@ -30,7 +30,11 @@ The core (`sandcastle-core`) depends only on the provider traits of PRD §8
 and on an injected clock; an adapter (`sandcastle-local`, `sandcastle-gcp`)
 implements them. `sandcastle-server`, `sandcastle-github`, `sandcastle-iac`,
 `sandcastle-local` and `sandcastle-gcp` each depend on the core and on no other crate of the
-workspace; the binary `sandcastle` depends on all of them.
+workspace; the binary `sandcastle` depends on all of them. The core sends no
+request of its own, but holds for the adapters the one reading of an HTTP
+answer (`answer.rs`: which fault may pass, what an error shows) beside the
+rule that asks a read again (`again.rs`,
+[the reads of a run](builds.md#the-reads-of-a-run)).
 
 ## The path of a request
 
@@ -153,6 +157,33 @@ selection again on a base someone moved, the applied roots
 `applied_unmerged` (`roots/advance.rs`). `GET /v1/roots/{owner}/{repo}/{number}`
 (`sandcastle-server`'s `rest/roots.rs`) and `sandcastle roots` read a PR's
 roots (`Ops::roots_status`, `roots/status.rs`).
+
+## Faults of the Store
+
+A call to the Store fails when it answers an error, the connection breaks or
+nothing moves in it ([gcp](gcp.md)): `StoreError::Io`, kept in the error's
+chain, where `store::faulted` finds it. A write refused because the record
+changed meanwhile (`Conflict`) is none.
+
+In a staging's run such a fault fails no seq: the execution ends as a crash
+(`Stop::Store`), the seq still `converging`, the fault kept in the lease
+where that can be written. The next pass counts the start as dead and
+launches the next, as after any death; the failure after the third start
+names the last one's fault. An error does not prove that a write was not
+made, so each start goes by what the record says: a terminal status written
+stays, with the lease released in the same write; a bundle still pending is
+applied again; a build is found by its attempt's tag and not built again. The
+files of a local asset build die with their execution.
+
+These stop nothing: the release of the state's lock, a renewal of the lease
+(tried again, in a task of its own that no blocked call holds up), the output
+of a failure that cannot be kept, and the removal of a staged context. The
+failure of a tool, and a read of another service whose repeats are used up,
+end the seq `failed`.
+
+The record of a state's lock, the staged contexts and the state objects in
+Cloud Storage go through the same port, and their faults are the Store's. On
+the local adapter a lock file that cannot be read fails the apply.
 
 ## The skills of the MCP server
 

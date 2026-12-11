@@ -29,13 +29,16 @@ For each job, in the declared order:
   at that moment ([`contract_stale_etag`](gcp-tests.md#the-contract-tests));
 - `jobs.get` once more, right after the start was accepted. A job found
   changed, gone or not to be read leaves the execution unconfirmed: it may have
-  run another staging's job. It is awaited to its end as any other, never
+  run another staging's job. This read is made once (20 s without an answer
+  fail it too): a job relabelled at its start and put back before a repeat
+  would look unchanged. The execution is awaited to its end as any other, never
   cancelled, and only then the migration fails with Sandcastle's own message,
   which names the job and says why. Cloud Logging is not asked for its
   output, since the log view holds every job of the project;
 - the execution is read every second on the clock until its
   `completionTime`, never until its first finished task (a job may have
-  several). A read that fails is asked again: the staging's lease is not given
+  several). A read that fails, or gives nothing for 20 s, is asked again at the
+  next poll, however long that lasts: the staging's lease is not given
   up while a migration may still run. An execution Cloud Run no longer knows
   (`404`) is awaited no more, and the migration fails at once, saying it is
   gone. Cancelled as a whole (its `Completed` condition's
@@ -53,6 +56,25 @@ For each job, in the declared order:
   failed or cancelled one again every 5 s until two reads 30 s apart give
   the same entries, at most 2 minutes after its `completionTime` (not after
   its end was seen), on the clock, the last wait cut short to end there.
+
+## A read that fails
+
+Every read above but the two that say otherwise is asked again after a fault
+that may pass ([the reads of a run](builds.md#the-reads-of-a-run)), each page
+of a list on its own; `jobs.run` is sent once. What cannot be read then, or is
+refused, fails the migration naming it, until its execution failed: from there
+the migration ends with its own failure, whatever the reads after it meet.
+
+- The tasks could not be read: it "failed with no exit code", and its output
+  says why the code could not be read.
+- The output could not be read, or not to its end: the lines read until then
+  are kept, followed by what failed, and by the `logUri` where all of them
+  are. No repeat after a fault begins later than 2 minutes after the
+  `completionTime`; only the first reading is made later, once, when the end
+  was seen later.
+
+The output of a migration that succeeded is a read as any other: not read, it
+fails the seq at `migrate`.
 
 ## What becomes of the output and the job
 

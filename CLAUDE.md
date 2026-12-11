@@ -34,6 +34,7 @@ an adopter to the documents written for adopters.
 | `docs/root-applies.md` | a change touches an approver's apply of a plan set, the live revision a pass reads, the apply run, an interrupted apply |
 | `docs/root-drift.md` | a change touches the status of a PR merged by hand, the drift issue, the daily drift plan or its output's read |
 | `docs/root-tests.md` | you add or change an acceptance test of long-lived roots: which helper builds which world, which double to script for which fault, where the scenarios are |
+| `docs/staging-tests.md` | you add or change an acceptance test of a staging's run, on either adapter: which helper builds which world, which double to script for which fault, what moves the clock, where the scenarios are |
 | `docs/app.md` | a change touches the GitHub App: its creation, its credentials, webhook deliveries or replies |
 | `docs/release.md` | you rehearse or make a release, raise the version after one, or a change touches the release workflow, the image's recipe or the archive of the documents |
 | `docs/gcp.md` | a change touches the Google Cloud adapter, its credentials, identities or settings, or `bootstrap/gcp` |

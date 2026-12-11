@@ -121,8 +121,13 @@ each step with duration and links, for any seq from 1 to the latest.
 - `probe`: the staging deployed but a probe never got the expected status or
   content before its deadline. The excerpt shows the URL, status and body. Fix
   the service (or its probe, which lives in the stack), push, create again.
-- `start`: an execution died three times for one seq. A new command retries it;
+- `start`: an execution died three times for one seq; a message that names a
+  fault of the Store says why the last one did. A new command retries it;
   if it repeats, tell a human.
+
+A message that ends in `asked N times, the last time: …` is a service that
+stayed down for minutes; a shorter fault is waited out, the staging
+`converging` meanwhile, and needs nothing from you.
 
 ### Approvals: never yours
 
