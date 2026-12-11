@@ -24,7 +24,7 @@ use anyhow::{Context, bail};
 use async_trait::async_trait;
 use reqwest::{Method, StatusCode, header};
 use sandcastle_core::{
-    again::{heard, in_run},
+    again::{heard, in_run, repeated},
     answer::{Answer, whole},
     assets::{self, MANIFEST},
     clock::Clock,
@@ -53,7 +53,7 @@ pub struct ArtifactAssets {
 #[derive(Default)]
 pub struct Tokens(Mutex<HashMap<String, (String, Duration)>>);
 
-/// A kept token with less left is minted anew.
+/// A read begins with no token that has less left, and mints one.
 const MARGIN: Duration = Duration::from_secs(10);
 
 /// A long-running `Operation`, the fields read here.
@@ -110,14 +110,16 @@ impl ArtifactAssets {
     /// The registry token of a read that a staging's run asks again: the one
     /// kept, else a new one, whose mint is sent once: any fault of it
     /// settles the read, while one on the way to it ([`Self::exchange`])
-    /// may pass.
+    /// may pass. A repeat goes with the token its read began with as long as
+    /// that one is valid.
     async fn kept(&self, inc: &str) -> Result<String> {
         if !in_run() {
             return self.token(inc).await;
         }
         let now = self.clock.now();
+        let left = if repeated() { Duration::ZERO } else { MARGIN };
         if let Some((token, end)) = self.tokens.0.lock().unwrap().get(inc)
-            && now + MARGIN < *end
+            && now + left < *end
         {
             return Ok(token.clone());
         }

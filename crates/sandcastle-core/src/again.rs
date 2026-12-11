@@ -29,6 +29,8 @@ const FIRST_PAUSE: Duration = Duration::from_secs(5);
 tokio::task_local! {
     /// The clock of the staging's run this task is in.
     static RUN: Arc<dyn Clock>;
+    /// Whether this attempt of a read repeats an earlier one.
+    static REPEATED: bool;
 }
 
 /// Runs `run`, a staging's run: the reads made in it are asked again and
@@ -41,6 +43,13 @@ pub async fn reading<F: Future>(clock: Arc<dyn Clock>, run: F) -> F::Output {
 #[must_use]
 pub fn in_run() -> bool {
     RUN.try_with(|_| ()).is_ok()
+}
+
+/// Whether this attempt of a read follows a fault of an earlier one: what
+/// that one was sent with (a token still valid) goes with this one too.
+#[must_use]
+pub fn repeated() -> bool {
+    REPEATED.try_with(|repeated| *repeated).unwrap_or(false)
 }
 
 /// The next thing a read's request gives: a [`Passing`] fault once
@@ -126,7 +135,7 @@ async fn asked<T, F: Future<Output = Result<T>>>(
     };
     loop {
         let began = clock.now();
-        let e = match attempt().await {
+        let e = match repeats.attempt(attempt()).await {
             Err(e) if e.is::<Passing>() => e,
             settled => return settled.with_context(|| what.to_owned()),
         };
@@ -167,6 +176,12 @@ impl Repeats {
             from_fault: true,
             ..Self::default()
         }
+    }
+
+    /// What `attempt` gives, the read's next, told whether it repeats one
+    /// ([`repeated`]).
+    pub(crate) async fn attempt<F: Future>(&self, attempt: F) -> F::Output {
+        REPEATED.scope(self.asked > 0, attempt).await
     }
 
     /// Counts the fault of the attempt begun at `began` and waits out the

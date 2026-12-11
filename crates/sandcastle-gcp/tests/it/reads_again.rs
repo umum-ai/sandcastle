@@ -329,6 +329,37 @@ async fn the_mint_of_a_registry_token_is_sent_once() {
     assert_eq!(w.times(Asked::RegistryToken), 2);
 }
 
+/// A token with 11 seconds left serves the read that begins with it, also
+/// its repeat 5 seconds later; the next read begins with a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeat_goes_with_the_registry_token_its_read_began_with() {
+    for asked in [Asked::Tag, Asked::Manifest, Asked::Blob] {
+        let w = World::new().await;
+        let assets = &w.stand.builder.assets;
+        let read = async |digest: &str| {
+            if asked == Asked::Tag {
+                let find = || assets.find("demo-1", "a1");
+                again::read("the tag", find).await.unwrap();
+            } else {
+                let pull = || assets.pull("demo-1", digest);
+                again::download("the bundle", pull).await.unwrap();
+            }
+        };
+        let run = async {
+            let digest = w.reads().await.unwrap().digest;
+            let (tokens, reads) = (w.times(Asked::RegistryToken), w.times(asked));
+            w.stand.clock.advance(Duration::from_secs(3600 - 11));
+            w.meet(asked, DOWN, 1);
+            read(&digest).await;
+            assert_eq!(w.times(asked), reads + 2, "{asked:?}");
+            assert_eq!(w.times(Asked::RegistryToken), tokens, "{asked:?}");
+            read(&digest).await;
+            assert_eq!(w.times(Asked::RegistryToken), tokens + 1, "{asked:?}");
+        };
+        w.ran(None, run).await;
+    }
+}
+
 /// Outside a staging's run (a pass, an admission, a removal) each read is
 /// one request, whatever it meets.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

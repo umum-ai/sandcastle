@@ -24,7 +24,7 @@ impl Run<'_> {
         loop {
             let counter = guard.clear().await?;
             let began = clock.now();
-            let e = match attempt().await {
+            let e = match repeats.attempt(attempt()).await {
                 Ok(answer) => return Ok(answer),
                 Err(e) => e,
             };

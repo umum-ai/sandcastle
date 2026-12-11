@@ -158,8 +158,10 @@ Only reads are repeated. What changes something outside (a build's create, a
 migration's start, a removal, a push, the mint of a token, a version of a
 secret added or destroyed) is sent once, and a read beside it is repeated
 alone: the reads of a bundle's tag and of the bundle in Artifact Registry keep
-the registry token they minted while it is valid, and a fault of that mint
-fails them at once (the digest's check mints one each time it is asked). An address a service redirected to is never shown, nor a success of a
+the registry token they minted, and a fault of that mint fails them at once
+(the digest's check mints one each time it is asked). A read begins with a
+token that has more than 10 seconds left, else mints one; its repeats go with
+that token until it ends. An address a service redirected to is never shown, nor a success of a
 token service, also when it cannot be read: both hold a credential.
 
 The limits are constants. The execution renews its lease meanwhile where it
