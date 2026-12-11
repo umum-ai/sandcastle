@@ -1,10 +1,10 @@
-//! `sandcastle validate` (docs/reference/commands.md) in the test's process, through the
-//! CLI's own parse (`cli::run`), offline: no GitHub double is given to it,
-//! no process of the product is started. Its inputs are the stand's config
-//! (as `stack_control` writes it) or a copy of it changed, and checkouts of
-//! the fake GitHub's trees or of copies of them changed. Where a refusal is
-//! a create's, its text is compared with the message a create of the same
-//! content gets at `trust` on the real handler (the stand's harness).
+//! Exercise `sandcastle validate` offline through the CLI parser in the test
+//! process.
+//!
+//! Use the stand config and fixture checkouts or modified copies. Compare
+//! shared refusals with the real handler's trust errors for the same content.
+//!
+//! See `docs/reference/commands.md`.
 
 use crate::common;
 use crate::handler;

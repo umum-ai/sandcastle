@@ -1,13 +1,11 @@
-//! Migrations on `gcp` settings (`engineering/gcp-recovery.md#migrations`): the stack declares hello's
-//! migration as a Cloud Run job, given by its short name in `migrate`; a run
-//! of it is an execution of that job, after the apply and before the probes,
-//! its result the execution's (not its first task's), its output read from
-//! Cloud Logging through the instance's log view. A failing migration reads
-//! the same over REST, MCP and the CLI. A job without both labels when it is
-//! checked, or changed while an earlier execution of it is awaited, is refused
-//! naming it, never run; one found changed, or not to be read, right after its
-//! start fails the migration once its execution ended, its output not asked
-//! for.
+//! Run the stack's migration job after apply and before probes. Check the whole
+//! execution's result across REST, MCP and the CLI.
+//!
+//! Read output through the instance log view. Reject missing labels and changes
+//! detected while waiting for a previous execution. If verification fails after
+//! launch, wait for completion and fail without reading output.
+//!
+//! See `engineering/gcp-recovery.md#migrations`.
 
 use std::{sync::Arc, time::Duration};
 

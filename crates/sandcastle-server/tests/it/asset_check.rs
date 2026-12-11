@@ -1,5 +1,6 @@
 //! Only the execution retries transient registry reads. Check the three-minute
 //! budget, immediate permanent failures and pauses for reclamation.
+//!
 //! See `engineering/staging.md#retrying-external-reads`.
 
 use crate::common;

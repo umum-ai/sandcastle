@@ -1,7 +1,9 @@
-//! Upgrade checks for both adapters (`engineering/release.md#upgrade-checks`). The current code
-//! writes the record formats in its own `recorded/<version>/`, reads every
-//! record from that version and the previous release, and destroys each
-//! recorded staging after its TTL using the bytes the adapter stored.
+//! Check both adapters against their current and previous recordings.
+//!
+//! Compare current record formats, read both versions and destroy each recorded
+//! staging after expiry using its stored data.
+//!
+//! See `engineering/release.md#upgrade-checks`.
 
 mod form;
 mod gcp;

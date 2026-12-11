@@ -1,7 +1,7 @@
-//! The renewals of a run of the long-lived roots on Google Cloud
-//! (`engineering/gcp-recovery.md#launches-and-leases`) while its Store is slow or faulty: its lease and
-//! its start's own record stay fresh, so a pass neither starts it again nor
-//! ends it, whatever Cloud Run reports.
+//! A slow or faulty Store must not interrupt lease and start renewals. Fresh
+//! renewals prevent the reconciler from ending or replacing a root run.
+//!
+//! See `engineering/gcp-recovery.md#launches-and-leases`.
 
 use std::time::Duration;
 

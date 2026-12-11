@@ -1,8 +1,7 @@
-//! An apply of the long-lived roots killed midway on Google Cloud
-//! (`engineering/gcp-recovery.md#root-backend-locks`): it reads `apply interrupted`, keeps the
-//! outcomes it had and its holds, and the lock it left stays until an
-//! approver's `unlock-root`, after which the root is planned and applied
-//! with nobody clearing a lock.
+//! An interrupted apply keeps recorded outcomes and holds. After an approver
+//! runs `unlock-root`, replan and apply without manual backend cleanup.
+//!
+//! See `engineering/gcp-recovery.md#root-backend-locks`.
 
 use sandcastle_core::roots::ROOT_LOCKS;
 

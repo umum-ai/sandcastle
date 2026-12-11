@@ -1,8 +1,7 @@
-//! A fault of the Store in an apply run (engineering/roots.md#run-recovery), which no
-//! pass starts again: it asks again itself, each root ends with the outcome
-//! its tool gave and each saved plan is given to the tool once; the Store
-//! down for longer ends it as the death of its process does. Held at every
-//! call the run makes to the Store.
+//! Inject a fault at each Store call during apply. Retry the call without
+//! running a saved plan twice. A prolonged outage interrupts the apply.
+//!
+//! See `engineering/roots.md#run-recovery`.
 
 use std::{
     sync::{Arc, Mutex},

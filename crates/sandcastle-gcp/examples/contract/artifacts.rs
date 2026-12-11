@@ -1,7 +1,10 @@
-//! Check whether a tagged version's delete fails immediately with HTTP 400
-//! and whether untagged deletes finish in the first response. Both hypotheses
-//! have recorded false verdicts. The adapter polls the accepted operation
-//! and handles its final result (see `engineering/contracts.md#the-contract-tests`).
+//! Test whether tagged deletes fail immediately with HTTP 400 and untagged
+//! deletes finish in the first response.
+//!
+//! Both hypotheses returned false. The adapter polls the accepted operation and
+//! handles its final result.
+//!
+//! See `engineering/contracts.md#the-contract-tests`.
 
 use std::{path::Path, process::Stdio};
 

@@ -1,8 +1,10 @@
-//! The backend lock a dead start left on a root's state on Google Cloud
-//! (`engineering/gcp-recovery.md#root-backend-locks`): the next run that is to use the root releases
-//! it, whichever PR it is for, by the owner the tool wrote into it. Locks
-//! left in `init` are [`super::gcp_roots_lock_init`]'s, those of a start
-//! that lives [`super::gcp_roots_lock_living`]'s.
+//! The next run using a root can release a dead start's backend lock by its
+//! recorded owner, even for a different PR.
+//!
+//! See [`super::gcp_roots_lock_init`] for initialization and
+//! [`super::gcp_roots_lock_living`] for live owners.
+//!
+//! See `engineering/gcp-recovery.md#root-backend-locks`.
 
 use std::collections::BTreeSet;
 

@@ -7,11 +7,10 @@ use crate::store::StoreError;
 /// An error the caller gets back as `<code>: <message>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpError {
-    /// `invalid_name`, `unknown_service`, `unresolved_ref`, `fork_pr`, `staging_limit`,
-    /// `not_found`, `invalid_request_id`, `request_id_reused`,
-    /// `invalid_timeout`, `approver_required`, `not_waiting_on_lock`,
-    /// `wrong_lock`, `stale_lock`, `github` or `internal`, among others.
-    /// See `docs/reference/errors.md` for the full list.
+    /// Machine-readable error code, such as `invalid_name` or
+    /// `request_id_reused`.
+    ///
+    /// See `docs/reference/errors.md`.
     pub code: String,
     pub message: String,
 }

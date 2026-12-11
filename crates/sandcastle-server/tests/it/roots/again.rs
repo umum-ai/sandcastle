@@ -1,5 +1,7 @@
 //! Check GitHub read retries for root plans, applies and drift plans.
-//! Persistent faults must fail the affected roots without leaking redirect URLs.
+//! Persistent faults must fail the affected roots without leaking redirect
+//! URLs.
+//!
 //! See `engineering/staging.md#retrying-external-reads`.
 
 use std::{collections::BTreeMap, sync::Arc};

@@ -1,9 +1,7 @@
-//! A late container of a run of the long-lived roots
-//! (`engineering/gcp-recovery.md#launches-and-leases`), for each kind of run: Cloud Run may report an
-//! execution cancelled and start its container still. It takes no lease and
-//! runs nothing, whether a pass saw the report or not; a healthy one takes
-//! its lease, and one that holds it and renews it goes on, whatever Cloud
-//! Run reports.
+//! A late cancelled root container cannot take a lease. An active holder with
+//! fresh renewals continues despite a cancellation report.
+//!
+//! See `engineering/gcp-recovery.md#launches-and-leases`.
 
 use sandcastle_core::ops::{LEASE_LIVENESS, LEASE_RENEW};
 use sandcastle_gcp::double::run::{Pause, Ran};

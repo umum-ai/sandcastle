@@ -1,7 +1,7 @@
-//! The saved plan of a root on Google Cloud (`engineering/roots.md#apply-admission`): its plan
-//! and its apply are containers of their own that share no directory, so
-//! what the apply runs comes from the Store alone, byte for byte; and the
-//! published reply's links open each one's full output.
+//! Plan and apply use separate containers. Verify that apply reads the exact
+//! saved plan from the Store and that both output links work.
+//!
+//! See `engineering/roots.md#apply-admission`.
 
 use axum::{body::Body, http::Request};
 use serde_json::{Value, json};

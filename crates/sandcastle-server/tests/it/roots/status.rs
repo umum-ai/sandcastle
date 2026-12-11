@@ -1,7 +1,7 @@
-//! The read of a PR's roots over REST (`GET
-//! /v1/roots/{owner}/{repo}/{number}`, docs/reference/rest.md): its approval, each
-//! selected root's state in `depends_on` order, its plan sets, Sandcastle's
-//! merge record apart from GitHub's view.
+//! Check the REST view of approval, roots in dependency order, plan sets and
+//! the separate merge records kept by Sandcastle and GitHub.
+//!
+//! See `docs/reference/rest.md`.
 
 use axum::{body::Body, extract::Request};
 

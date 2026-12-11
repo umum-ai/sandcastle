@@ -1,9 +1,10 @@
-//! An approver's `unlock` of a root (engineering/roots.md#unlock): by
-//! comment and over REST it releases the root's hold, answers what it
-//! released and shows it in the holding PR's reply; replayed, it answers
-//! the same; it plans again a root of the holding PR's interrupted or
-//! `applied_unmerged` apply, and a PR waiting for the root is planned once
-//! the hold ends.
+//! Check an approver's unlock by comment and REST, including replay and the
+//! holding PR's reply.
+//!
+//! Plan interrupted and `applied_unmerged` roots again. Resume PRs waiting for
+//! the hold to end.
+//!
+//! See `engineering/roots.md#unlock`.
 
 use std::sync::Arc;
 

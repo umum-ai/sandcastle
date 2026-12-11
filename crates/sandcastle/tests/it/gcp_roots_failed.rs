@@ -1,7 +1,7 @@
-//! A failed apply of a long-lived root on Google Cloud is unlocked, planned
-//! again and merged (`engineering/roots.md#unlock`), each step by the command
-//! alone, without the tick: the tool's error, and a saved plan gone stale
-//! because the root was changed outside Sandcastle.
+//! After a tool error or stale plan, unlock, replan and merge through commands
+//! alone without waiting for a scheduled tick.
+//!
+//! See `engineering/roots.md#unlock`.
 
 use sandcastle_core::roots::ROOT_LOCKS;
 

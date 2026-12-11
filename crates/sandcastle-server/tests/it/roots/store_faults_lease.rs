@@ -1,8 +1,10 @@
-//! Whose a run of the roots is (engineering/roots.md#run-recovery):
-//! its record names the launch key and the very execution that took it. The
-//! key alone, which another container of the same start has too, takes
-//! nothing over, also when the Store failed a write of a lease; and a run
-//! whose record or admission names another, or an end, does nothing more.
+//! Only the execution holding the lease can continue, even after a lost write
+//! response.
+//!
+//! A second container with the same key cannot take over. Stop when the record
+//! or admission names a successor or signals completion.
+//!
+//! See `engineering/roots.md#run-recovery`.
 
 use std::{pin::pin, sync::Arc};
 

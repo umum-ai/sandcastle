@@ -1,6 +1,7 @@
-//! Apply admission takes every hold in the set in one write. A competing PR
-//! can neither plan nor apply a held root. After release, a pass plans it
-//! afresh without another command (`engineering/roots.md`).
+//! Apply admission takes all holds atomically. A competing PR waits to plan or
+//! apply a held root and gets a fresh plan on release.
+//!
+//! See `engineering/roots.md`.
 
 use sandcastle_core::roots::apply_read;
 

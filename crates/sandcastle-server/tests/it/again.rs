@@ -1,6 +1,8 @@
-//! Staging reads through the real App client against fake GitHub. A short
-//! fault retries only that request. A persistent fault fails the step
-//! without exposing redirect URLs.
+//! Check staging reads against fake GitHub through the real App client.
+//!
+//! Retry only the failed request. A persistent fault fails the step without
+//! exposing redirect URLs.
+//!
 //! See `engineering/staging.md#retrying-external-reads`.
 
 use crate::common;

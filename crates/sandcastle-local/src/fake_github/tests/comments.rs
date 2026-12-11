@@ -83,9 +83,8 @@ async fn the_page_posts_a_comment_at_a_chosen_created_at() {
     assert_eq!(listed(&router, "").await.len(), 2);
 }
 
-/// Two comments in one second: while the API reads are
-/// refused, a comment created over the API still answers its `created_at`,
-/// and the form posts another at that second, a higher id.
+/// Even with API reads disabled, creation returns `created_at`. A form
+/// comment in the same second gets a higher ID.
 #[tokio::test]
 async fn a_comment_created_while_the_api_reads_are_refused_answers_its_created_at() {
     let router = installed();

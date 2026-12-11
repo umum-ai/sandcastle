@@ -1,8 +1,7 @@
-//! The roots' flow moves on by itself under `serve`'s own loop
-//! (engineering/system/overview.md#the-reconciler): the end of each run a pass
-//! started or found is followed within seconds of the clock, and each step
-//! a pass makes possible by the next pass at once. No test here calls a
-//! pass or lets the interval pass.
+//! Check that the `serve` loop advances root work on run completion without a
+//! manual pass or scheduled tick.
+//!
+//! See `engineering/system/overview.md#the-reconciler`.
 
 use crate::common::{
     app::ops_on,

@@ -1,9 +1,10 @@
-//! Reclaiming the registry's stored bytes (`engineering/cleanup.md`).
-//! Once an incarnation is removed, the data of every
-//! blob and manifest it pushed is freed by a reconciler pass, in `serve` and
-//! in `sandcastle reconcile`, unless a repository still links it; one run at
-//! a time, resumed through its end when its holder dies or fails, its lines
-//! written as they happen; executions wait it out and never fail of it.
+//! Reclaim unlinked registry blobs and manifests after removal.
+//!
+//! Both `serve` and `sandcastle reconcile` run one collection at a time, report
+//! progress and resume unfinished work after failure. Executions wait for
+//! collection to finish.
+//!
+//! See `engineering/cleanup.md`.
 
 use crate::common;
 

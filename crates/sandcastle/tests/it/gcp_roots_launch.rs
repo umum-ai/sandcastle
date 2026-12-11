@@ -1,8 +1,10 @@
-//! A launch of a run of the long-lived roots whose end its launcher never
-//! saw (`engineering/gcp-recovery.md#launches-and-leases`), for each kind of run: killed before Cloud Run
-//! made the execution, it began nothing; killed after, or alive with its
-//! answer lost, its execution is found in the roots job by its launch key,
-//! no other is started, and its outcome is published once.
+//! Find the existing Cloud Run execution by launch key after launcher death or
+//! a lost response.
+//!
+//! A crash before launch creates no execution. After launch, publish the
+//! outcome once without starting another execution.
+//!
+//! See `engineering/gcp-recovery.md#launches-and-leases`.
 
 use std::time::Duration;
 

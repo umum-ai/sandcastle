@@ -1,10 +1,11 @@
-//! Removal with the staging (`engineering/cleanup.md`). A seq that
-//! ends `destroyed` has everything of its incarnation's build removed by the
-//! next reconciler pass, without the sweeper's grace: the image tags issued
-//! for its builds (a claim's attempt tag too), its asset manifests, every
-//! blob it pushed, its `builds/` entries in every state, its sweep records
-//! and its bundles, one line each, while its events and logs stay. Another
-//! staging, or the name created again, keeps all of its own.
+//! Remove a destroyed incarnation's artifacts on the next pass without a grace
+//! period.
+//!
+//! Check build and attempt tags, manifests, blobs, build entries, sweep records
+//! and bundles. Preserve events, logs and artifacts of other incarnations,
+//! including a reused name.
+//!
+//! See `engineering/cleanup.md`.
 
 use crate::common;
 

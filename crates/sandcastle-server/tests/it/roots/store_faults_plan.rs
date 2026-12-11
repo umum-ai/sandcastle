@@ -1,8 +1,7 @@
-//! A fault of the Store in a plan run (engineering/roots.md#run-recovery):
-//! the run ends as a crash that fails no root, the next pass starts it
-//! again, at most three starts in all, until its plan set exists; from then
-//! on a pass publishes exactly that set, whether the run learnt of it or
-//! not. Held at every call the run makes to the Store.
+//! Inject a fault at each Store call during planning. Allow up to three starts
+//! before a set exists. Once saved, publish that exact set.
+//!
+//! See `engineering/roots.md#run-recovery`.
 
 use std::sync::Arc;
 

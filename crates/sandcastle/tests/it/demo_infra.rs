@@ -324,15 +324,13 @@ async fn approved(h: &common::Harness, overrides: serde_json::Value) -> (Approva
     (approval, h.run("walk", waiting.seq).await)
 }
 
-/// Every other fixed ref of the stand, created as `demo-agent` on the real
-/// handler and converge with the stand's config (builds, applies and probes
-/// the harness's doubles; the module refs of `demo/modules` are those the
-/// pinned stack refs above reach): the stack's refs that wait do so on
-/// ids of their own and, approved, reach the end the doubles give (ready;
-/// `read-outside` fails at apply);
-/// `outside-change` needs no approval once `main` is approved; web's
-/// `module-change` waits on the service's component alone; every ref of
-/// web, hello and site resolves to the fake's SHA and passes trust.
+/// Check approvals and pinned commits for the remaining stand fixtures through
+/// the real handler and converge.
+///
+/// Each distinct stack change gets its own approval. After approval,
+/// `read-outside` fails at apply. A change outside the closure needs no
+/// approval. A web module change requires only service approval. Check each
+/// service ref against the fake GitHub commit.
 #[tokio::test]
 async fn each_other_stand_ref_creates_on_the_handler_and_converge() {
     let h = stand_harness(&stand::yaml());

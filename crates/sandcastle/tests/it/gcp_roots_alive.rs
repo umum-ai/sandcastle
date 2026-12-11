@@ -1,8 +1,10 @@
-//! The question a run of the long-lived roots asks Cloud Run before it
-//! takes its lease, whether it lives itself (`engineering/gcp-recovery.md#launches-and-leases`), for each
-//! kind of run: a fault that passes costs nothing; one not answered leaves
-//! the lease free, runs no tool and makes the start a dead one; and no lease
-//! is taken on an answer from before a pause.
+//! Each root execution checks its own liveness before taking the lease.
+//!
+//! Retry transient failures and discard answers that predate a pause. An
+//! unanswered check consumes a start without taking the lease or running a
+//! tool.
+//!
+//! See `engineering/gcp-recovery.md#launches-and-leases`.
 
 use sandcastle_core::clock::Clock;
 use sandcastle_gcp::double::{

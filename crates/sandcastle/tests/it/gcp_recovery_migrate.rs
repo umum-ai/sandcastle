@@ -1,11 +1,11 @@
-//! A converge execution killed mid-migration on `gcp` settings
-//! (`engineering/gcp-recovery.md`): once Cloud Run accepted its `jobs.run`, its
-//! answer held (never read), once the execution it read shows running, or
-//! while it awaits the execution of a job it found changed.
-//! The next pass counts it dead and starts the seq again; that start finds
-//! the migration's execution on Cloud Run with no record of Sandcastle's own
-//! and awaits it to its end before it runs the job again: never two
-//! executions at once, and the seq ends `ready`.
+//! Recovery must wait for the previous migration execution to finish before
+//! running the job again.
+//!
+//! Stop convergence after Cloud Run accepts the request, during execution or
+//! while waiting for a changed job. The successor finds the execution even
+//! without a local record. Check that the sequence reaches `ready`.
+//!
+//! See `engineering/gcp-recovery.md`.
 
 use std::{sync::Arc, time::Duration};
 

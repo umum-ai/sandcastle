@@ -1,9 +1,11 @@
-//! Sweep the obsolete manifest by digest after an update and the grace
-//! period, while the staging is live (`engineering/cleanup.md`). Each path that
-//! hands an asset to a journal must take a hold and check registry presence.
-//! The remover can enter `deleting` only without a competing hold. Only it
-//! can finish deletion unless it dies and a full interval passes. The next
-//! pass can then take over. A held asset must survive.
+//! Sweep obsolete manifests by digest after the grace period while the staging
+//! is live.
+//!
+//! Each path to the journal must take a hold and check registry presence. A
+//! hold prevents deletion. Another remover can take over only after the first
+//! dies and a full interval passes.
+//!
+//! See `engineering/cleanup.md`.
 
 use crate::common;
 

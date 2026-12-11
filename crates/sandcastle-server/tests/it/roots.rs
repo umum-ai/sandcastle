@@ -1,8 +1,11 @@
-//! Signed `pull_request` deliveries exercise root selection on the real
-//! router and core. The GitHub double compares head and base trees.
-//! In `demo/infra`, `app` follows `network`, `network` also includes the
-//! shared module `modules/shared/**` and `dns` has no extra patterns.
-//! See `engineering/roots.md` for the selection rules.
+//! Test root selection through signed `pull_request` deliveries to the real
+//! router and core.
+//!
+//! The GitHub double compares head and base trees. In `demo/infra`, `app`
+//! follows `network`, which includes `modules/shared/**`. The `dns` root has no
+//! extra patterns.
+//!
+//! See `engineering/roots.md`.
 
 use crate::common;
 

@@ -1,6 +1,5 @@
-//! Artifact Registry's Docker packages (API v1): `tags.list` (in pages, by
-//! `pageSize` and `nextPageToken`), `tags.delete`, `versions.delete` and
-//! `operations.get`, and the test side's pushes and reads.
+//! Model Artifact Registry pagination, tag and version deletion, operation
+//! polling and test pushes and reads.
 //!
 //! As Google answers (engineering/contracts.md#api-assumptions-and-evidence):
 //! deleting a tag leaves its version; a version delete answers a

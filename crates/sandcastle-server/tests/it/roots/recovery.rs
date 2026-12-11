@@ -1,8 +1,9 @@
-//! The recovery of a dead root run (engineering/roots.md#run-recovery): a
-//! run stopped before it saved its plan set is started again by a later
-//! pass, as an attempt of its own, at most three starts in all; one stopped
-//! after is published with no other start; after the last start its roots
-//! read failed, until an approval again or a push.
+//! Relaunch a dead planner only until it saves a set or uses three starts.
+//!
+//! Publish an existing set without another start. After exhaustion, roots
+//! remain failed until a new approval or push.
+//!
+//! See `engineering/roots.md#run-recovery`.
 
 use std::sync::Arc;
 

@@ -1,9 +1,10 @@
-//! The locks Sandcastle never releases on a root's state on Google Cloud
-//! (`engineering/gcp-recovery.md#root-backend-locks`): anyone else's, one whose owner cannot be
-//! shown, an interrupted apply's before its root's unlock, one of a start
-//! that outlives the wait, and any of another kind of backend. The plan or
-//! the apply fails, and the reply and the status say the tool's message,
-//! which names the lock.
+//! Preserve foreign, unverifiable and live locks and report the tool error in
+//! the PR reply and status.
+//!
+//! Also protect interrupted applies pending unlock, holders that outlive the
+//! wait and unsupported backends.
+//!
+//! See `engineering/gcp-recovery.md#root-backend-locks`.
 
 use sandcastle_core::{clock::Clock, ops::LEASE_LIVENESS};
 use sandcastle_gcp::root_locks::LOCK_WAIT;

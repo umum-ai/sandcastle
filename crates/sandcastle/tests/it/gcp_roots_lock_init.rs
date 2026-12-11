@@ -1,6 +1,7 @@
-//! The lock a start killed in `init` left on the state it was making
-//! (`engineering/gcp-recovery.md#root-backend-locks`): both tools take it whatever `-lock` says, so
-//! a drift run leaves one too, and the next `init` fails on it.
+//! Both tools can lock new state during `init` regardless of `-lock`. Even an
+//! interrupted drift run can leave a lock that blocks the next initialization.
+//!
+//! See `engineering/gcp-recovery.md#root-backend-locks`.
 
 use sandcastle_core::roots::keys::DRIFT_RUN;
 use serde_json::Value;

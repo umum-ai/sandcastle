@@ -1,7 +1,7 @@
-//! What an apply run recorded counts only with the service's admission of
-//! that PR, set and roots (engineering/roots.md#apply-admission): outcomes no
-//! approver's admission names are none, and admitted ones count on once the
-//! hold their admission took ended.
+//! Count apply outcomes only for the PR, set and roots in a service admission.
+//! They still count after the hold ends.
+//!
+//! See `engineering/roots.md#apply-admission`.
 
 use sandcastle_core::{
     roots::{ApplyState, ApplyView, Outcomes, RootApply, apply_read, keys},
