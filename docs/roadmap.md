@@ -159,7 +159,7 @@ The product's known limits (those an operator meets are in [Operations](guide/op
 
 Forecast of 2026-12-11: one milestone, the last.
 
-64. The release `v0.1.1` (decision 26), after the last verdict and the documents that had fallen behind are put right, the product's code otherwise as the end-to-end set ran on it. Then the version raised to 0.1.2. On its stand the published release installed on Google Cloud, and an instance of `v0.1.0` upgraded to it, as the guides say. With it the goal is reached, unless the owner's answers below ask for work.
+64. The release `v0.1.1` (decision 26), after the last verdict and the documents that had fallen behind are put right, the product as the end-to-end set ran on it (`38fe93ec`): should it have to change before the tag, nothing is tagged, and the end-to-end set runs on the changed one first. Then the version raised to 0.1.2. With it the goal is reached, unless the owner's answers below ask for work.
 
 Open, asked and unanswered; the assumption stands until the owner says otherwise:
 
@@ -170,3 +170,4 @@ Open, asked and unanswered; the assumption stands until the owner says otherwise
 - Whether a root on Google Cloud gets credentials of providers other than Google (asked with 57; assumed not: a root run has its Google identity alone).
 - Whether the roots' status over REST and the CLI names the cause when a pull request cannot be merged onto its base (from 60; assumed not: it reads `waiting_for_plan`, and the pull request's reply alone says why).
 - What another allowed account gets that sends a used request id with the same command ([PRD §6.1](PRD.md#61-core-operations) leaves it open; built so that it gets the same answer, and nothing new is admitted).
+- Whether the published `v0.1.1` is installed on Google Cloud, and an instance of `v0.1.0` upgraded to it, once on a stand by end-to-end tests (asked with 64; assumed not: the owner asked for one run before the release, which 63 made).
