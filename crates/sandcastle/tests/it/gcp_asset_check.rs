@@ -48,6 +48,9 @@ async fn an_execution_repeating_the_check_keeps_its_lease_and_ends_ready() {
 
     for (attempt, pause) in [5, 10, 20, 40].into_iter().enumerate() {
         stand.google.faults.until(Asked::Digest, attempt + 1).await;
+        // both the lease's next renewal and the attempt's 20 s: the request
+        // may come before the execution sleeps
+        stand.clock.until_sleeping(2).await;
         let (first, launched) = (last_execution(&stand), converges(&stand));
         if attempt == 0 {
             stand.google.run.end(&first, End::Cancelled);
