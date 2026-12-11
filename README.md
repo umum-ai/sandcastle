@@ -1,42 +1,54 @@
-# sandcastle
+# Sandcastle
 
-Throwaway staging environments for projects that live in several GitHub
-repositories. An agent calling the `create_staging` MCP tool, a REST or CLI
-call, or a comment like `sandcastle create api=my-branch` on an issue builds
-the chosen refs of each repository, applies your OpenTofu or Terraform stack,
-runs migrations and probes, and answers with the result, failures included: to
-the caller, or in one reply comment edited in place. `sandcastle destroy` or a
-TTL washes it away.
+Test a change across several GitHub repositories in one temporary environment.
+Sandcastle builds each service at the branch, commit or pull request you choose,
+deploys your OpenTofu or Terraform stack, runs migrations and checks the URLs.
+You get the deployed commits and links to the running services, or the step
+that failed and its logs.
 
-Sandcastle is one Rust binary and a GitHub App you run yourself: on Google
-Cloud, in a project of your own, or on one machine with Docker. It runs only
-infrastructure code an approver has approved. Its second job is your long-lived
-infrastructure: it plans and applies the roots a pull request changes, then
-merges it.
+For example, to test the API from pull request 76 with the web app from
+`main`, sign in to your team's instance and pick an unused staging name.
+Reusing a name updates the existing environment.
 
-Use it:
+```sh
+sandcastle create checkout-76 'api=#76' web=main
+sandcastle wait checkout-76
+```
 
-- [Install guide](docs/guide/install.md): from an empty project to a first
-  staging.
-- [Writing a stack](docs/guide/stack.md): the infrastructure code of a staging,
-  with an example for Google Cloud.
-- [Configuration reference](docs/guide/configuration.md): every key, its default
-  and an example.
-- [Commands and results](docs/guide/commands.md): the command line, commands by
-  comment, the result of a staging.
-- [Operations](docs/guide/operations.md): upgrades, failures, costs, removal.
-- [Security model](docs/guide/security.md): who may do what, and the risks you
-  accept.
-- [Writing a cloud adapter](docs/guide/cloud-adapter.md): for another cloud.
+A `ready` result includes the URLs. If the infrastructure needs review,
+`wait` exits 1 with `awaiting_approval`. Follow the
+[first staging tutorial](docs/tutorials/first-staging.md) to handle the
+result and remove the environment when you finish.
 
-An agent connects a project with
-[skills/adopt-sandcastle](skills/adopt-sandcastle/SKILL.md) and works on an
-instance with [skills/use-sandcastle](skills/use-sandcastle/SKILL.md), both
-served over MCP too.
+## Get started
 
-Try or change it: the stand runs all of it on one machine against a fake GitHub
-([demo/README.md](demo/README.md)). How it works inside starts at
-[docs/system/overview.md](docs/system/overview.md), what it must be is
-[docs/PRD.md](docs/PRD.md), what is ahead [docs/roadmap.md](docs/roadmap.md).
+- **Join a team** by [installing the CLI](docs/how-to/install-cli.md)
+  or using [GitHub comments](docs/reference/commands.md#github-comments).
+- **Run an instance** with your own GitHub App on
+  [one Linux host with Docker](docs/how-to/install-local.md) or
+  [Google Cloud](docs/how-to/install-gcp.md).
+- **Connect a project** with a [stack](docs/how-to/stack.md) and an
+  [approved config](docs/reference/configuration.md). Review the
+  [security model](docs/concepts/security.md) before granting access.
+- **Automate staging** over [REST](docs/reference/rest.md) or
+  [MCP](docs/reference/mcp.md). The MCP server also supplies the
+  [adoption](skills/adopt-sandcastle/SKILL.md) and
+  [staging](skills/use-sandcastle/SKILL.md) skills.
+- **Manage long-lived infrastructure** through
+  [pull request plans, approvals and applies](docs/how-to/roots.md).
 
-License: [Apache-2.0](LICENSE).
+## Read the handbook
+
+Browse the [table of contents](docs/SUMMARY.md) or download
+`sandcastle-docs.tar.gz` from the [release](https://github.com/umum-ai/sandcastle/releases)
+that matches your binary. The archive includes the bootstrap module and example
+repositories. To build a searchable copy from the archive, run
+`mise exec github:rust-lang/mdBook@0.5.4 -- bash scripts/book.sh` at its root.
+Open `target/book/docs/index.html`.
+
+In a source checkout, `mise run docs:build` builds the same book.
+`mise run docs:check` also checks the prose with the repository's Vale rules.
+To try the development environment with a simulated GitHub, see the
+[demo in the source repository](https://github.com/umum-ai/sandcastle/tree/main/demo).
+
+[Apache License 2.0](LICENSE)

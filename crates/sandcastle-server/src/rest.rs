@@ -60,7 +60,7 @@ use crate::{Account, SURFACE_HEADER, Stagings, auth, links};
 
 mod roots;
 
-/// The HTTP status of an error code: the one table of `docs/rest.md`.
+/// The HTTP status of an error code: see `docs/reference/errors.md`.
 /// A code not in it answers 500.
 pub fn status(code: &str) -> StatusCode {
     match code {
@@ -451,6 +451,36 @@ async fn approve_config(
 mod tests {
     use super::*;
     use http_body_util::BodyExt;
+
+    /// Check both directions, including a new arm added to the status map.
+    #[test]
+    fn the_handbook_lists_each_rest_code_with_its_http_status() {
+        use std::collections::BTreeSet;
+        let source = include_str!("rest.rs");
+        let arms = source
+            .split_once("match code {")
+            .unwrap()
+            .1
+            .split_once("_ =>")
+            .unwrap()
+            .0;
+        let expected: BTreeSet<_> = arms
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .chain(["internal"])
+            .collect();
+        let mut listed = BTreeSet::new();
+        let table = include_str!("../../../docs/reference/errors.md");
+        for line in table.lines().filter_map(|l| l.strip_prefix("| `")) {
+            let (code, rest) = line.split_once("` | ").unwrap();
+            let (http, remedy) = rest.split_once(" | ").unwrap();
+            assert!(listed.insert(code), "duplicate error {code}");
+            assert_eq!(http, status(code).as_str(), "{code}");
+            assert!(!remedy.trim_end_matches('|').trim().is_empty(), "{code}");
+        }
+        assert_eq!(listed, expected);
+    }
 
     #[tokio::test]
     async fn a_code_missing_from_the_table_answers_500_in_the_same_shape() {

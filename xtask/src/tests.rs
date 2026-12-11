@@ -236,6 +236,7 @@ fn ci_stopped_among_its_tests(root: &Path) -> Verdict {
             "#!/bin/sh\n[ \"$1\" != ls-files ] || printf long.md\n",
         ),
         ("bin/cargo", &format!("#!/bin/sh\n{cargo}\n")),
+        ("bin/mise", "#!/bin/sh\nexit 0\n"),
         ("bin/prek", "#!/bin/sh\necho 'the hooks ran'\n"),
         ("bin/it", &format!("#!/bin/sh\n{test}\n")),
     ] {

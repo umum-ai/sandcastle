@@ -1,15 +1,18 @@
-//! The install guide's example, from a fresh project to its config's approval: what the guide has
-//! the reader make and grant is what the example config needs.
+//! Check the installation instructions against the release assets and the offline CLI.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
     sync::Arc,
     time::Duration,
 };
 
+use clap::{FromArgMatches, Subcommand};
+use sandcastle::cli::{Command, Context, execute};
 use sandcastle_core::{
     clock::ManualClock,
-    config::Config,
+    config::{Config, Settings},
     control::{Reached, reach},
     providers::NoSharedStates,
 };
@@ -17,28 +20,36 @@ use sandcastle_gcp::{credentials::Credentials, double::Google, secrets::SecretMa
 
 use xtask::release::{BINARIES, SUMS};
 
-use super::{archive, blocks, read};
+use super::{
+    archive, blocks, read,
+    text::{parts, shell},
+};
+
+const GCP: &str = "docs/how-to/install-gcp.md";
+const LOCAL: &str = "docs/how-to/install-local.md";
+const EXAMPLE: &str = "docs/reference/sandcastle.yaml";
 
 /// The files the guide has its reader download from the release are all that it publishes, each by its
 /// name there.
 #[test]
 fn the_install_guide_downloads_the_assets_of_the_release() {
-    let guide = read("docs/guide/install.md");
-    let before = guide.split("\n## 1. ").next().unwrap();
-    let (_, listed) = before
-        .split_once("](https://github.com/umum-ai/sandcastle/releases)")
-        .unwrap();
-    let named = |text: &str| -> BTreeSet<String> {
-        (text.split(|c: char| c == '`' || c.is_whitespace()))
-            .filter(|word| word.starts_with("sandcastle-") || word.contains("SUMS"))
-            // the directory the archive unpacks to
-            .filter(|word| *word != "sandcastle-<version>")
-            .map(str::to_owned)
-            .collect()
-    };
+    let guide = read("docs/how-to/install-cli.md");
+    assert!(guide.contains("](https://github.com/umum-ai/sandcastle/releases)"));
+    let mut named = BTreeSet::new();
+    for (fence, body) in parts(&guide) {
+        if fence.is_some() {
+            continue;
+        }
+        for word in body.split('`').skip(1).step_by(2) {
+            if (word.starts_with("sandcastle-") || word.contains("SUMS"))
+                && word != "sandcastle-<version>"
+            {
+                named.insert(word.to_owned());
+            }
+        }
+    }
     let assets = BINARIES.into_iter().chain([xtask::archive::NAME, SUMS]);
-    let assets: BTreeSet<String> = assets.map(str::to_owned).collect();
-    assert_eq!(named(listed), assets);
+    assert_eq!(named, assets.map(str::to_owned).collect::<BTreeSet<_>>());
     // and nothing is downloaded from a release by an address of its own
     for rest in guide.split("sandcastle/releases").skip(1) {
         assert!(rest.starts_with(')'), "{rest:.40}");
@@ -57,7 +68,7 @@ fn variables(guide: &str) -> BTreeMap<String, hcl::Value> {
 /// of `approve-config`.
 #[tokio::test]
 async fn the_install_guides_secrets_let_its_config_be_approved() {
-    let guide = read("docs/guide/install.md");
+    let guide = read(GCP);
     let vars = variables(&guide);
     let project = vars["project"].as_str().unwrap().to_owned();
     let google = Arc::new(Google::default());
@@ -81,32 +92,176 @@ async fn the_install_guides_secrets_let_its_config_be_approved() {
         secrets: &secrets,
         states: &NoSharedStates,
     };
-    let config = Config::from_yaml(&read("docs/guide/sandcastle.yaml")).unwrap();
+    let config = Config::from_yaml(&read(EXAMPLE)).unwrap();
     assert!(!config.env_secrets.is_empty());
     assert_eq!(reach(reached, &config).await, Vec::<String>::new());
 }
 
-/// Each repository of the example config has its contents in the release's archive, where the guide's
-/// table says, each service's with the Dockerfile the config builds.
+/// The skill and the installation guide must each preserve the order of the
+/// operator's responsibilities, even if someone reorders both together.
 #[test]
-fn the_archive_holds_the_examples_repositories() {
-    let guide = read("docs/guide/install.md");
-    let contents: BTreeMap<&str, &str> = (guide.lines())
-        .filter_map(|line| {
-            let (repo, rest) = line.strip_prefix("| `")?.split_once("` | [")?;
-            Some((repo, rest.split_once(']')?.0))
-        })
-        .collect();
-    let (_dir, at) = archive();
-    let config = Config::from_yaml(&read("docs/guide/sandcastle.yaml")).unwrap();
+fn a_humans_steps_have_one_order() {
+    let guide = read(GCP);
+    let skill = read("skills/adopt-sandcastle/SKILL.md");
+    let headings = guide.lines().filter_map(|line| line.strip_prefix("## "));
+    let items = skill.lines().filter(|line| {
+        line.split_once(". ")
+            .is_some_and(|(_, title)| title.starts_with("**"))
+    });
+    for (source, lines) in [
+        (GCP, headings.collect::<Vec<_>>()),
+        ("adoption skill", items.collect()),
+    ] {
+        let steps: Vec<_> = lines
+            .into_iter()
+            .filter_map(|line| {
+                let (number, title) = line.split_once(". ")?;
+                let title = title.trim_start_matches("**").split("**").next()?;
+                Some((number.parse::<usize>().ok()?, title.to_lowercase()))
+            })
+            .collect();
+        let duties: &[&[&str]] = &[
+            &["billing"],
+            &["create", "install", "github app"],
+            &["approvers"],
+            &["apply", "bootstrap"],
+            &["approve", "config"],
+            &["approve", "infrastructure"],
+        ];
+        assert_eq!(steps.len(), duties.len(), "{source}: {steps:?}");
+        for (i, (number, title)) in steps.iter().enumerate() {
+            assert_eq!(*number, i + 1, "{source}: {title}");
+            for word in duties[i] {
+                assert!(title.contains(word), "{source}: {title} is missing {word}");
+            }
+        }
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let dest = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &dest);
+        } else {
+            fs::copy(entry.path(), dest).unwrap();
+        }
+    }
+}
+
+/// Build the example checkouts next to the unpacked archive. Each row of
+/// the installation guide links the repository contents, then any extra
+/// directories to copy into it (the local example adds a service module).
+fn checkouts(guide: &str, archive: &Path, config: &Config) {
+    let workspace = archive.parent().unwrap();
+    let examples = archive.join("demo/repos").canonicalize().unwrap();
     for repo in &config.repos {
-        assert!(at.join(contents[repo.as_str()]).is_dir(), "{repo}");
+        let prefix = format!("| `{repo}` | ");
+        let row = guide
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("missing example repository {repo}"));
+        let contents = row.split('|').next().unwrap();
+        let paths = contents.split("](../../demo/repos/").skip(1).map(|rest| {
+            let path = rest.split_once(')').unwrap().0;
+            let source = examples.join(path).canonicalize().unwrap();
+            assert!(source.starts_with(&examples));
+            source
+        });
+        let checkout = workspace.join(Path::new(repo).file_name().unwrap());
+        for (i, source) in paths.enumerate() {
+            if i == 0 {
+                copy_tree(&source, &checkout);
+            } else {
+                copy_tree(&source, &checkout.join(source.file_name().unwrap()));
+            }
+        }
+        assert!(checkout.is_dir(), "{repo}: {contents}");
+        if *repo == config.stack.repo {
+            assert!(checkout.join(&config.stack.path).join("main.tf").is_file());
+        }
+        for service in config.services.values().filter(|s| s.repo == *repo) {
+            let dockerfile = checkout.join(&service.build.dockerfile);
+            assert!(dockerfile.is_file(), "{repo}: {}", dockerfile.display());
+        }
     }
-    let stack = at.join(contents[config.stack.repo.as_str()]);
-    assert!(stack.join(&config.stack.path).join("main.tf").is_file());
-    for (name, service) in &config.services {
-        let repo = at.join(contents[service.repo.as_str()]);
-        let dockerfile = repo.join(&service.build.dockerfile);
-        assert!(dockerfile.is_file(), "{name}: {}", dockerfile.display());
+}
+
+/// Run only the documented offline command. Resolve paths relative to the
+/// archive without changing the test process's working directory.
+async fn validate(guide: &str, archive: &Path, repo: &str, path: &str, yaml: &str) {
+    let config = Config::from_yaml(yaml).unwrap();
+    checkouts(guide, archive, &config);
+    let expected = Path::new("..")
+        .join(Path::new(repo).file_name().unwrap())
+        .join(path);
+    assert_eq!(Path::new(path).file_name().unwrap(), path);
+    fs::write(archive.join(&expected), yaml).unwrap();
+
+    let scripts = blocks(guide, "sh");
+    let mut commands = scripts
+        .iter()
+        .flat_map(|script| shell(script))
+        .filter(|words| words.get(1).is_some_and(|word| word == "validate"))
+        .peekable();
+    assert!(commands.peek().is_some(), "missing sandcastle validate");
+    for words in commands {
+        let cli = Command::augment_subcommands(clap::Command::new("sandcastle"));
+        let matches = cli.try_get_matches_from(&words).unwrap();
+        let mut command = Command::from_arg_matches(&matches).unwrap();
+        let Command::Validate { config, checkout } = &mut command else {
+            panic!("expected validate: {words:?}");
+        };
+        assert_eq!(*config, expected, "validate the edited control file");
+        *config = archive.join(&expected);
+        for mapping in checkout {
+            let (name, dir) = mapping.split_once('=').unwrap();
+            let relative = Path::new("..").join(Path::new(name).file_name().unwrap());
+            assert_eq!(Path::new(dir), relative);
+            *mapping = format!("{name}={}", archive.join(relative).display());
+        }
+        assert_eq!(execute(command, Context::process()).await, 0, "{words:?}");
     }
+}
+
+#[tokio::test]
+async fn the_google_cloud_example_validates() {
+    let (_dir, at) = archive();
+    let guide = read(GCP);
+    let vars = variables(&guide);
+    let yaml = fs::read_to_string(at.join(EXAMPLE)).unwrap();
+    validate(
+        &guide,
+        &at,
+        vars["control_repo"].as_str().unwrap(),
+        vars["control_path"].as_str().unwrap(),
+        &yaml,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_local_example_validates() {
+    let (_dir, at) = archive();
+    let guide = read(LOCAL);
+    let files = blocks(&guide, "yaml");
+    let settings = files
+        .iter()
+        .find_map(|s| Settings::from_yaml(s).ok())
+        .unwrap();
+    assert_eq!(settings.cloud.adapter, "local");
+    let local = settings.local().unwrap();
+    let yaml = files.iter().find(|s| Config::from_yaml(s).is_ok()).unwrap();
+    let config = Config::from_yaml(yaml).unwrap();
+    assert_eq!(config.env["TF_VAR_instance"], local.instance);
+    validate(
+        &guide,
+        &at,
+        &settings.control.repo,
+        &settings.control.path,
+        yaml,
+    )
+    .await;
 }

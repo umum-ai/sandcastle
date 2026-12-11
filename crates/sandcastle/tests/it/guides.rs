@@ -1,6 +1,5 @@
-//! The documents an adopter reads (PRD §15: the README, `docs/guide/`, the skills), held to what the
-//! code takes: their links, the commands by comment, the configs, the reference's keys and the order
-//! of a human's steps. The commands for a shell are the binary's tests' (`src/main.rs`).
+//! Check the public handbook, README and skills against the implementation. The binary's
+//! own tests also parse the shell commands with the full CLI parser.
 
 mod install;
 mod links;
@@ -9,7 +8,6 @@ mod text;
 
 use std::path::Path;
 
-use sandcastle::cli::{Context, run};
 use sandcastle_core::config::{Config, Settings};
 use tempfile::TempDir;
 use text::{documents, filled, parts};
@@ -37,23 +35,6 @@ fn archive() -> (TempDir, std::path::PathBuf) {
     tar::Archive::new(unzipped).unpack(dir.path()).unwrap();
     let unpacked = dir.path().join("sandcastle-1.2.3");
     (dir, unpacked)
-}
-
-/// The archive's example config, on its example stack, has no problem.
-#[tokio::test]
-async fn the_archives_example_validates() {
-    let (_dir, at) = archive();
-    let (config, stack) = (
-        at.join("docs/guide/sandcastle.yaml"),
-        at.join("demo/repos/demo/infra-gcp/main"),
-    );
-    let checkout = format!("acme/infra={}", stack.display());
-    let args = ["validate", "--config", config.to_str().unwrap()];
-    let code = run(
-        args.into_iter().chain(["--checkout", &checkout]),
-        Context::process(),
-    );
-    assert_eq!(code.await, 0);
 }
 
 /// Every whole config and settings file the documents show is taken without a problem.
@@ -110,41 +91,21 @@ async fn every_command_by_comment_is_taken() {
     assert!(taken > 0);
 }
 
-/// A human's steps are the same, in the same order, in the install guide and in the adoption skill,
-/// and in the order of PRD §15.
+/// The result example is a complete wire value, including optional fields
+/// that would silently disappear if a reader copied a misspelled key.
 #[test]
-fn a_humans_steps_have_one_order() {
-    let guide = read("docs/guide/install.md");
-    let numbered = |line: &str| {
-        let (number, title) = line.split_once(". ")?;
-        number.parse::<u32>().ok().map(|_| title.to_owned())
-    };
-    let steps: Vec<String> = (guide.lines())
-        .filter_map(|line| numbered(line.strip_prefix("## ")?))
-        .collect();
-    let skill = read("skills/adopt-sandcastle/SKILL.md");
-    let asked = skill.split("\n## 3. ").nth(1).unwrap();
-    let titles: Vec<String> = (asked.lines())
-        .filter_map(numbered)
-        .map(|step| step.split("**").nth(1).unwrap().to_owned())
-        .collect();
-    assert_eq!(steps, titles);
-    let prd = read("docs/PRD.md");
-    let human = prd.split("what only a human can do").nth(1).unwrap();
-    let words = human.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut rest = words.as_str();
-    for (step, said) in steps.iter().zip([
-        "cloud account and billing",
-        "creating and installing the App",
-        "choosing approvers",
-        "applying the bootstrap",
-        "approving the first config",
-        "the first IaC",
-    ]) {
-        let found = rest.split_once(said);
-        rest = found
-            .unwrap_or_else(|| panic!("{step}: {said} in {rest}"))
-            .1;
+fn the_example_result_round_trips() {
+    let mut seen = false;
+    for (path, text) in documents() {
+        for yaml in blocks(&text, "yaml") {
+            if yaml.starts_with("version: sandcastle-result/v1") {
+                let block: sandcastle_core::staging::ResultBlock =
+                    serde_yaml::from_str(&yaml).unwrap_or_else(|e| panic!("{path}: {e}"));
+                let expected: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+                assert_eq!(serde_yaml::to_value(block).unwrap(), expected, "{path}");
+                seen = true;
+            }
+        }
     }
-    assert_eq!(steps.len(), 6);
+    assert!(seen, "missing staging result example");
 }

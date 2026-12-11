@@ -1,0 +1,8 @@
+extends: substitution
+level: warning
+message: "Consider '%s' instead of '%s'."
+ignorecase: true
+swap:
+  in order to: to
+  make use of: use
+  prior to: before

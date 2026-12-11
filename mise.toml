@@ -1,4 +1,6 @@
 [tools]
+"github:rust-lang/mdBook" = "0.5.4"
+vale = "3.24.0"
 rust = { version = "1.100.0", components = "rustfmt,clippy" }
 opentofu = "1.13.11"
 "github:docker/buildx" = { version = "0.39.1", bin = "buildx" }
@@ -38,3 +40,14 @@ run = "./scripts/contract.sh"
 # the gate, only on the owner's request: `mise run e2e -- [name…]` (docs/e2e.md).
 [tasks.e2e]
 run = "./scripts/stack-e2e.sh"
+
+[tasks."docs:build"]
+description = "Render the public handbook to target/book/docs/index.html"
+run = "bash scripts/book.sh"
+
+[tasks."docs:check"]
+description = "Build the handbook and check the public prose with the repository's Vale rules"
+run = """
+bash scripts/book.sh &&
+vale --no-global --config=vale.ini README.md docs/SUMMARY.md docs/index.md docs/tutorials docs/how-to docs/reference docs/concepts skills/*/SKILL.md
+"""
