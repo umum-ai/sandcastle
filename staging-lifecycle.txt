@@ -1,0 +1,212 @@
+MCP create_staging {"name": "qa-m63-live"}
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"name\":\"qa-m63-live\",\"request_id\":\"04c8f549abc1e3e87651b7c4397c7c99\",\"seq\":1}"
+      }
+    ],
+    "structuredContent": {
+      "name": "qa-m63-live",
+      "request_id": "04c8f549abc1e3e87651b7c4397c7c99",
+      "seq": 1
+    },
+    "isError": false
+  }
+}
+MCP wait_staging {"name": "qa-m63-live", "seq": 1, "timeout_seconds": 55}
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"approval\":null,\"attention\":null,\"basis\":null,\"builds\":{\"hello\":{\"built\":true,\"digest\":\"sha256:73ae15e0e55e0241dddee91334a05d15e3b1cd766915412ce0bf821540e2e903\",\"from\":{\"name\":\"qa-m63-live\",\"seq\":1},\"link\":\"https://console.cloud.google.com/cloud-build/builds;region=europe-west1/2773dd4c-096d-461d-8b17-ca531a8307dc?project=983353922399\"},\"site\":{\"built\":true,\"digest\":\"sha256:033a22b97ee75ebaa577d1ffa5ad2ed31589942cd7b9ce050eaa3a847ab7d71a\",\"from\":{\"name\":\"qa-m63-live\",\"seq\":1},\"link\":\"https://console.cloud.google.com/cloud-build/builds;region=europe-west1/e2902981-27b8-49d2-ad06-db5115c62d68?project=983353922399\",\"reference\":\"europe-west1-docker.pkg.dev/fixmate-r0/sc-e01961fd-images/assets-qa-m63-live-1@sha256:033a22b97ee75ebaa577d1ffa5ad2ed31589942cd7b9ce050eaa3a847ab7d71a\"}},\"composition\":{\"hello\":{\"requested\":\"main\",\"sha\":\"53265d783d39ac7e88efca287a139ea4ae4ed685\"},\"site\":{\"requested\":\"main\",\"sha\":\"46d2108ab446a448c9d351db0883dcff832eb63d\"}},\"error\":null,\"expires_at\":\"2026-12-14T08:37:17.586387061Z\",\"name\":\"qa-m63-live\",\"phases\":{\"build\":25,\"resolve\":0},\"seq\":1,\"status\":\"converging\",\"superseded_by\":null,\"urls\":{},\"version\":\"sandcastle-result/v1\"}"
+      }
+    ],
+    "structuredContent": {
+      "approval": null,
+      "attention": null,
+      "basis": null,
+      "builds": {
+        "hello": {
+          "built": true,
+          "digest": "sha256:73ae15e0e55e0241dddee91334a05d15e3b1cd766915412ce0bf821540e2e903",
+          "from": {
+            "name": "qa-m63-live",
+            "seq": 1
+          },
+          "link": "https://console.cloud.google.com/cloud-build/builds;region=europe-west1/2773dd4c-096d-461d-8b17-ca531a8307dc?project=983353922399"
+        },
+        "site": {
+          "built": true,
+          "digest": "sha256:033a22b97ee75ebaa577d1ffa5ad2ed31589942cd7b9ce050eaa3a847ab7d71a",
+          "from": {
+            "name": "qa-m63-live",
+            "seq": 1
+          },
+          "link": "https://console.cloud.google.com/cloud-build/builds;region=europe-west1/e2902981-27b8-49d2-ad06-db5115c62d68?project=983353922399",
+          "reference": "europe-west1-docker.pkg.dev/fixmate-r0/sc-e01961fd-images/assets-qa-m63-live-1@sha256:033a22b97ee75ebaa577d1ffa5ad2ed31589942cd7b9ce050eaa3a847ab7d71a"
+        }
+      },
+      "composition": {
+        "hello": {
+          "requested": "main",
+          "sha": "53265d783d39ac7e88efca287a139ea4ae4ed685"
+        },
+        "site": {
+          "requested": "main",
+          "sha": "46d2108ab446a448c9d351db0883dcff832eb63d"
+        }
+      },
+      "error": null,
+      "expires_at": "2026-12-14T08:37:17.586387061Z",
+      "name": "qa-m63-live",
+      "phases": {
+        "build": 25,
+        "resolve": 0
+      },
+      "seq": 1,
+      "status": "converging",
+      "superseded_by": null,
+      "urls": {},
+      "version": "sandcastle-result/v1"
+    },
+    "isError": false
+  }
+}
+MCP wait_staging {"name": "qa-m63-live", "seq": 1, "timeout_seconds": 55}
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"approval\":null,\"attention\":null,\"basis\":null,\"builds\":{\"hello\":{\"built\":true,\"digest\":\"sha256:73ae15e0e55e0241dddee91334a05d15e3b1cd766915412ce0bf821540e2e903\",\"from\":{\"name\":\"qa-m63-live\",\"seq\":1},\"link\":\"https://console.cloud.google.com/cloud-build/builds;region=europe-west1/2773dd4c-096d-461d-8b17-ca531a8307dc?project=983353922399\"},\"site\":{\"built\":true,\"digest\":\"sha256:033a22b97ee75ebaa577d1ffa5ad2ed31589942cd7b9ce050eaa3a847ab7d71a\",\"from\":{\"name\":\"qa-m63-live\",\"seq\":1},\"link\":\"https://console.cloud.google.com/cloud-build/builds;region=europe-west1/e2902981-27b8-49d2-ad06-db5115c62d68?project=983353922399\",\"reference\":\"europe-west1-docker.pkg.dev/fixmate-r0/sc-e01961fd-images/assets-qa-m63-live-1@sha256:033a22b97ee75ebaa577d1ffa5ad2ed31589942cd7b9ce050eaa3a847ab7d71a\"}},\"composition\":{\"hello\":{\"requested\":\"main\",\"sha\":\"53265d783d39ac7e88efca287a139ea4ae4ed685\"},\"site\":{\"requested\":\"main\",\"sha\":\"46d2108ab446a448c9d351db0883dcff832eb63d\"}},\"error\":null,\"expires_at\":\"2026-12-14T08:37:17.586387061Z\",\"name\":\"qa-m63-live\",\"phases\":{\"apply\":16,\"build\":25,\"iac\":2,\"migrate\":18,\"probe\":0,\"resolve\":0},\"seq\":1,\"status\":\"ready\",\"superseded_by\":null,\"urls\":{\"hello\":\"https://sc-e01961fd-qa-m63-live-hello-ms36hk56iq-ew.a.run.app\",\"site\":\"https://sc-e01961fd-qa-m63-live-site-ms36hk56iq-ew.a.run.app\"},\"version\":\"sandcastle-result/v1\"}"
+      }
+    ],
+    "structuredContent": {
+      "approval": null,
+      "attention": null,
+      "basis": null,
+      "builds": {
+        "hello": {
+          "built": true,
+          "digest": "sha256:73ae15e0e55e0241dddee91334a05d15e3b1cd766915412ce0bf821540e2e903",
+          "from": {
+            "name": "qa-m63-live",
+            "seq": 1
+          },
+          "link": "https://console.cloud.google.com/cloud-build/builds;region=europe-west1/2773dd4c-096d-461d-8b17-ca531a8307dc?project=983353922399"
+        },
+        "site": {
+          "built": true,
+          "digest": "sha256:033a22b97ee75ebaa577d1ffa5ad2ed31589942cd7b9ce050eaa3a847ab7d71a",
+          "from": {
+            "name": "qa-m63-live",
+            "seq": 1
+          },
+          "link": "https://console.cloud.google.com/cloud-build/builds;region=europe-west1/e2902981-27b8-49d2-ad06-db5115c62d68?project=983353922399",
+          "reference": "europe-west1-docker.pkg.dev/fixmate-r0/sc-e01961fd-images/assets-qa-m63-live-1@sha256:033a22b97ee75ebaa577d1ffa5ad2ed31589942cd7b9ce050eaa3a847ab7d71a"
+        }
+      },
+      "composition": {
+        "hello": {
+          "requested": "main",
+          "sha": "53265d783d39ac7e88efca287a139ea4ae4ed685"
+        },
+        "site": {
+          "requested": "main",
+          "sha": "46d2108ab446a448c9d351db0883dcff832eb63d"
+        }
+      },
+      "error": null,
+      "expires_at": "2026-12-14T08:37:17.586387061Z",
+      "name": "qa-m63-live",
+      "phases": {
+        "apply": 16,
+        "build": 25,
+        "iac": 2,
+        "migrate": 18,
+        "probe": 0,
+        "resolve": 0
+      },
+      "seq": 1,
+      "status": "ready",
+      "superseded_by": null,
+      "urls": {
+        "hello": "https://sc-e01961fd-qa-m63-live-hello-ms36hk56iq-ew.a.run.app",
+        "site": "https://sc-e01961fd-qa-m63-live-site-ms36hk56iq-ew.a.run.app"
+      },
+      "version": "sandcastle-result/v1"
+    },
+    "isError": false
+  }
+}
+MCP destroy_staging {"name": "qa-m63-live"}
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"name\":\"qa-m63-live\",\"request_id\":\"4ca0a443c27139b9ca4a6dd4fea91477\",\"seq\":2,\"status\":\"converging\"}"
+      }
+    ],
+    "structuredContent": {
+      "name": "qa-m63-live",
+      "request_id": "4ca0a443c27139b9ca4a6dd4fea91477",
+      "seq": 2,
+      "status": "converging"
+    },
+    "isError": false
+  }
+}
+MCP wait_staging {"name": "qa-m63-live", "seq": 2, "timeout_seconds": 55}
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"approval\":null,\"attention\":null,\"basis\":null,\"builds\":{},\"composition\":{\"hello\":{\"requested\":\"main\",\"sha\":\"53265d783d39ac7e88efca287a139ea4ae4ed685\"},\"site\":{\"requested\":\"main\",\"sha\":\"46d2108ab446a448c9d351db0883dcff832eb63d\"}},\"error\":null,\"expires_at\":\"2026-12-14T08:37:17.586387061Z\",\"name\":\"qa-m63-live\",\"phases\":{\"destroy\":20,\"iac\":3},\"seq\":2,\"status\":\"destroyed\",\"superseded_by\":null,\"urls\":{},\"version\":\"sandcastle-result/v1\"}"
+      }
+    ],
+    "structuredContent": {
+      "approval": null,
+      "attention": null,
+      "basis": null,
+      "builds": {},
+      "composition": {
+        "hello": {
+          "requested": "main",
+          "sha": "53265d783d39ac7e88efca287a139ea4ae4ed685"
+        },
+        "site": {
+          "requested": "main",
+          "sha": "46d2108ab446a448c9d351db0883dcff832eb63d"
+        }
+      },
+      "error": null,
+      "expires_at": "2026-12-14T08:37:17.586387061Z",
+      "name": "qa-m63-live",
+      "phases": {
+        "destroy": 20,
+        "iac": 3
+      },
+      "seq": 2,
+      "status": "destroyed",
+      "superseded_by": null,
+      "urls": {},
+      "version": "sandcastle-result/v1"
+    },
+    "isError": false
+  }
+}
