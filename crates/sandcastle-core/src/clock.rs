@@ -14,6 +14,12 @@ pub trait Clock: Send + Sync {
     /// Time since the Unix epoch.
     fn now(&self) -> Duration;
     async fn sleep(&self, duration: Duration);
+    /// A sleep raced against the answer of a request in flight: its limit.
+    /// [`ManualClock`] tells the two apart, as the request of a test takes
+    /// real time, in which the test must not move the clock.
+    async fn limit(&self, duration: Duration) {
+        self.sleep(duration).await;
+    }
 }
 
 pub struct SystemClock;
@@ -52,6 +58,8 @@ struct Sleeping {
     id: u64,
     end: Duration,
     seen: Duration,
+    /// Raced against a request in flight ([`Clock::limit`]).
+    limit: bool,
 }
 
 impl ManualClock {
@@ -75,13 +83,30 @@ impl ManualClock {
     /// advances time only after the code under test started waiting again,
     /// and never twice before a sleeper reads the time between (a sleeper
     /// that reads the time only after the clock moved past its end would
-    /// time out without ever having waited).
+    /// time out without ever having waited). Not while a request is in
+    /// flight under its limit: it answers first. A test that made one hang
+    /// waits for [`ManualClock::until_limited`].
     pub async fn until_sleeping(&self, n: usize) {
         let mut sleepers = self.sleepers.subscribe();
         let _ = sleepers
             .wait_for(|all| {
                 let now = self.now();
-                all.iter().all(|s| s.seen == now) && all.iter().filter(|s| s.end > now).count() >= n
+                all.iter().all(|s| s.seen == now && !s.limit)
+                    && all.iter().filter(|s| s.end > now).count() >= n
+            })
+            .await;
+    }
+
+    /// Returns once a request is in flight under its limit (which holds up
+    /// every other of these waits) and every task
+    /// sleeping on this clock has seen the time: for a test whose double
+    /// said that it holds that request back.
+    pub async fn until_limited(&self) {
+        let mut sleepers = self.sleepers.subscribe();
+        let _ = sleepers
+            .wait_for(|all| {
+                let now = self.now();
+                all.iter().all(|s| s.seen == now) && all.iter().any(|s| s.limit && s.end > now)
             })
             .await;
     }
@@ -92,7 +117,10 @@ impl ManualClock {
         let mut sleepers = self.sleepers.subscribe();
         let now = self.now();
         let _ = sleepers
-            .wait_for(|all| all.iter().any(|s| s.end > now && s.end <= now + within))
+            .wait_for(|all| {
+                let in_flight = all.iter().any(|s| s.limit);
+                !in_flight && all.iter().any(|s| s.end > now && s.end <= now + within)
+            })
             .await;
     }
 
@@ -103,7 +131,9 @@ impl ManualClock {
         let mut sleepers = self.sleepers.subscribe();
         let now = self.now();
         let _ = sleepers
-            .wait_for(|all| all.iter().any(|s| s.end == now + interval))
+            .wait_for(|all| {
+                all.iter().all(|s| !s.limit) && all.iter().any(|s| s.end == now + interval)
+            })
             .await;
     }
 
@@ -116,7 +146,8 @@ impl ManualClock {
         let _ = sleepers
             .wait_for(|all| {
                 let now = self.now();
-                all.iter().all(|s| s.seen == now) && all.iter().any(|s| s.end > now + past)
+                all.iter().all(|s| s.seen == now && !s.limit)
+                    && all.iter().any(|s| s.end > now + past)
             })
             .await;
     }
@@ -159,12 +190,28 @@ impl Clock for ManualClock {
     }
 
     async fn sleep(&self, duration: Duration) {
+        self.wait(duration, false).await;
+    }
+
+    async fn limit(&self, duration: Duration) {
+        self.wait(duration, true).await;
+    }
+}
+
+impl ManualClock {
+    async fn wait(&self, duration: Duration, limit: bool) {
         let mut now = self.now.subscribe();
         let start = *now.borrow_and_update();
         let (id, end) = (self.ids.fetch_add(1, Ordering::Relaxed), start + duration);
         let seen = start;
-        self.sleepers
-            .send_modify(|all| all.push(Sleeping { id, end, seen }));
+        self.sleepers.send_modify(|all| {
+            all.push(Sleeping {
+                id,
+                end,
+                seen,
+                limit,
+            });
+        });
         let _sleeper = Sleeper(&self.sleepers, id);
         #[cfg(test)]
         if let Some(hook) = &*self.registered.lock().unwrap() {

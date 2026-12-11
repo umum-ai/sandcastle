@@ -26,6 +26,16 @@ pub enum StoreError {
     Io(String),
 }
 
+/// The fault of the Store in the chain of `e`, when one caused it: the Store
+/// did not do what it was asked, or did not say so. A write refused because
+/// the record changed meanwhile is none.
+#[must_use]
+pub fn faulted(e: &anyhow::Error) -> Option<&StoreError> {
+    e.chain()
+        .filter_map(|cause| cause.downcast_ref())
+        .find(|e| matches!(e, StoreError::Io(_)))
+}
+
 /// The keys every Store accepts: `/`-separated parts, each non-empty, not
 /// starting with `.`, of ASCII letters, digits, `-`, `_` and `.`.
 #[must_use]

@@ -15,14 +15,15 @@ use async_trait::async_trait;
 use oci_client::{
     Client, Reference,
     client::{ClientConfig, ClientProtocol},
-    errors::{OciDistributionError, OciErrorCode},
     manifest::OCI_IMAGE_MEDIA_TYPE,
     secrets::RegistryAuth,
 };
+use reqwest::{Method, StatusCode};
 pub use sandcastle_core::assets::ARTIFACT_TYPE;
 use sandcastle_core::{
+    answer::{Answer, whole},
     assets,
-    providers::{Collected, Passing, Recorder, Registry, Scan, refused},
+    providers::{Collected, Recorder, Registry, Scan},
 };
 
 use crate::gate::Gate;
@@ -88,24 +89,31 @@ impl OciRegistry {
         Ok(reference)
     }
 
+    /// The answer to a GET or HEAD of `what` (`manifests/<ref>`,
+    /// `blobs/<digest>`) in the repository of `inc`.
+    async fn read(&self, method: Method, inc: &str, what: &str) -> anyhow::Result<Answer> {
+        let address = self.address()?;
+        let url = format!("http://{address}/v2/{}/{what}", self.repository(inc));
+        let request = self.http.request(method, &url);
+        whole(request.header("Accept", assets::MANIFEST)).await
+    }
+
+    /// The body of `blobs/<digest>` or `manifests/<digest>`, its digest
+    /// checked.
+    async fn content(&self, inc: &str, kind: &str, digest: &str) -> anyhow::Result<Vec<u8>> {
+        let what = format!("{kind}/{digest}");
+        let answer = self.read(Method::GET, inc, &what).await?;
+        anyhow::ensure!(answer.status.is_success(), "answered {}", answer.status);
+        anyhow::ensure!(
+            assets::sha256(&answer.body) == digest,
+            "its {kind} of the digest {digest} have another"
+        );
+        Ok(answer.body)
+    }
+
     async fn download(&self, inc: &str, digest: &str) -> anyhow::Result<Vec<u8>> {
-        let reference = self.at(inc, digest, true).await?;
-        let auth = RegistryAuth::Anonymous;
-        let (body, _) = self
-            .client
-            .pull_manifest_raw(&reference, &auth, &[OCI_IMAGE_MEDIA_TYPE])
-            .await?;
-        let layer = assets::layer_of(&body)?;
-        let mut bytes = Vec::new();
-        let descriptor = oci_client::manifest::OciDescriptor {
-            media_type: assets::LAYER.into(),
-            digest: layer,
-            ..Default::default()
-        };
-        self.client
-            .pull_blob(&reference, &descriptor, &mut bytes)
-            .await?;
-        Ok(bytes)
+        let layer = assets::layer_of(&self.content(inc, "manifests", digest).await?)?;
+        self.content(inc, "blobs", &layer).await
     }
 }
 
@@ -127,7 +135,7 @@ impl OciRegistry {
         let failed =
             |why: String| anyhow::anyhow!("deleting {shown} from the registry {address}: {why}");
         match status {
-            Ok(s) if s.is_success() || s == reqwest::StatusCode::NOT_FOUND => Ok(()),
+            Ok(s) if s.is_success() || s == StatusCode::NOT_FOUND => Ok(()),
             Ok(s) => Err(failed(format!("answered {s}"))),
             Err(e) => Err(failed(e.to_string())),
         }
@@ -173,35 +181,34 @@ impl Registry for OciRegistry {
     }
 
     async fn find(&self, inc: &str, tag: &str) -> anyhow::Result<Option<String>> {
-        let reference = self.at(inc, tag, false).await?;
-        let auth = RegistryAuth::Anonymous;
-        let found = self
-            .client
-            .pull_manifest_raw(&reference, &auth, &[OCI_IMAGE_MEDIA_TYPE])
-            .await;
-        match found {
-            Ok((_, digest)) => Ok(Some(digest)),
-            Err(OciDistributionError::RegistryError { envelope, .. })
-                if envelope
-                    .errors
-                    .iter()
-                    .any(|e| e.code == OciErrorCode::ManifestUnknown) =>
-            {
-                Ok(None)
+        let found = async {
+            let what = format!("manifests/{tag}");
+            let answer = self.read(Method::GET, inc, &what).await?;
+            if answer.status == StatusCode::NOT_FOUND {
+                return Ok(None);
             }
-            Err(OciDistributionError::ServerError { code: 404, .. }) => Ok(None),
-            Err(e) => Err(anyhow::anyhow!(
-                "finding the tag {tag} in {} of the registry {}: {e}",
+            anyhow::ensure!(answer.status.is_success(), "answered {}", answer.status);
+            let digest = answer.headers.get("docker-content-digest");
+            let digest = digest.and_then(|d| d.to_str().ok());
+            Ok(Some(
+                digest
+                    .context("no Docker-Content-Digest in its answer")?
+                    .to_owned(),
+            ))
+        };
+        found.await.with_context(|| {
+            format!(
+                "finding the tag {tag} in {} of the registry {}",
                 self.repository(inc),
-                self.address()?
-            )),
-        }
+                self.address.as_deref().unwrap_or("(none)")
+            )
+        })
     }
 
     async fn pull(&self, inc: &str, digest: &str) -> anyhow::Result<Vec<u8>> {
-        self.download(inc, digest).await.map_err(|e| {
-            anyhow::anyhow!(
-                "pulling {} from the registry {}: {e:#}",
+        self.download(inc, digest).await.with_context(|| {
+            format!(
+                "pulling {} from the registry {}",
                 self.reference(inc, digest),
                 self.address.as_deref().unwrap_or("(none)")
             )
@@ -231,21 +238,15 @@ impl Registry for OciRegistry {
     /// `GET`, also after a refusal or a fault, so it is not used here.
     async fn contains(&self, inc: &str, digest: &str) -> anyhow::Result<bool> {
         let address = self.address()?;
-        let url = format!(
-            "http://{address}/v2/{}/manifests/{digest}",
-            self.repository(inc)
-        );
         let asked = async {
-            let request = self.http.head(&url).header("Accept", assets::MANIFEST);
-            let answer = request.send().await.map_err(unanswered)?;
-            let status = answer.status();
-            if status == reqwest::StatusCode::NOT_FOUND {
+            let what = format!("manifests/{digest}");
+            let answer = self.read(Method::HEAD, inc, &what).await?;
+            let status = answer.status;
+            if status == StatusCode::NOT_FOUND {
                 return Ok(false);
             }
-            if !status.is_success() {
-                return Err(refused(status.as_u16(), format!("answered {status}")));
-            }
-            let held = answer.headers().get("docker-content-digest");
+            anyhow::ensure!(status.is_success(), "answered {status}");
+            let held = answer.headers.get("docker-content-digest");
             anyhow::ensure!(
                 held.is_some_and(|d| d == digest),
                 "answered {status} with the digest {held:?}"
@@ -308,18 +309,6 @@ impl Registry for OciRegistry {
     }
 }
 
-/// The error of a request that ended without an answer: [`Passing`], unless
-/// it never was one (an address that makes no URL) or was answered by
-/// redirects without end.
-fn unanswered(e: reqwest::Error) -> anyhow::Error {
-    let settled = e.is_builder() || e.is_redirect();
-    let e = anyhow::Error::from(e);
-    if settled {
-        return e;
-    }
-    Passing(format!("{e:#}")).into()
-}
-
 /// How long a started registry may take to answer, on the clock.
 const STARTED: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -336,7 +325,7 @@ impl OciRegistry {
                 answer = self.http.get(&url).send() => answer.ok().map(|a| a.status()),
                 () = clock.sleep(second) => None,
             };
-            if status.is_some_and(|s| s.is_success() || s == reqwest::StatusCode::UNAUTHORIZED) {
+            if status.is_some_and(|s| s.is_success() || s == StatusCode::UNAUTHORIZED) {
                 return Ok(());
             }
             if clock.now() >= deadline {

@@ -15,7 +15,7 @@ use std::{
 use anyhow::{Context, bail};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use reqwest::StatusCode;
-use sandcastle_core::{clock::Clock, watermark::second};
+use sandcastle_core::{again, answer, clock::Clock, watermark::second};
 use serde_json::{Value, json};
 
 use crate::API_VERSION;
@@ -180,8 +180,14 @@ impl Installations {
             .push("repos")
             .extend(repo.splitn(2, '/'))
             .push("installation");
-        let value = self
-            .call(client.get(url.clone()), &format!("GET {url}"))
+        // its own read, apart from the mint that may follow it
+        let what = format!("GET {url}");
+        let attempt = || async { answer::whole(self.as_app(client.get(url.clone()))?).await };
+        let read = async {
+            let answer = again::read(&what, attempt).await?;
+            judged(answer.status, &answer.body, &what)
+        };
+        let value = read
             .await
             .map_err(|e| e.context(format!("finding the GitHub App's installation on {repo}")))?;
         let id = value["id"]
@@ -273,10 +279,16 @@ impl Installations {
             .send()
             .await
             .with_context(|| what.to_owned())?;
-        match response.status() {
-            status if status.is_success() => Ok(serde_json::from_slice(&response.bytes().await?)?),
-            StatusCode::NOT_FOUND => bail!("{what}: 404: the GitHub App is not installed there"),
-            status => bail!("{what}: {status}"),
-        }
+        let status = response.status();
+        judged(status, &response.bytes().await?, what)
+    }
+}
+
+/// The JSON of the answer `body` to `what`, when `status` is a success.
+fn judged(status: StatusCode, body: &[u8], what: &str) -> anyhow::Result<Value> {
+    match status {
+        status if status.is_success() => Ok(serde_json::from_slice(body)?),
+        StatusCode::NOT_FOUND => bail!("{what}: 404: the GitHub App is not installed there"),
+        status => bail!("{what}: {status}"),
     }
 }

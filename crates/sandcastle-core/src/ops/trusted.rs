@@ -30,7 +30,7 @@ impl Run<'_> {
     pub(super) async fn trusted(&self) -> Result<Closures, Stop> {
         let config = &self.config;
         let stack = &self.journal.stack;
-        let fail = |e: anyhow::Error| Stop::Failed(self.failure("trust", &e));
+        let fail = |e: anyhow::Error| self.failed("trust", e);
         // checked before anything is fetched
         if let Some(e) = trust::names(config).into_iter().next() {
             return Err(fail(e));
@@ -128,12 +128,12 @@ impl Run<'_> {
         &self,
         components: Vec<(&'static str, Shown, String)>,
     ) -> Result<(Vec<Untrusted>, Vec<Component>), Stop> {
-        let fail = |e: anyhow::Error| Stop::Failed(self.failure("trust", &e));
+        let fail = |e: anyhow::Error| self.failed("trust", e);
         let (mut untrusted, mut shown) = (Vec::new(), Vec::new());
         let mut defaults = BTreeMap::new();
         let store = &*self.c.store;
         for (role, component, digest) in components {
-            if trust::trusted(store, &digest).map_err(Stop::Store)? {
+            if trust::trusted(store, &digest).map_err(Stop::store)? {
                 continue;
             }
             let repos =
@@ -171,7 +171,7 @@ impl Run<'_> {
                 remote_modules,
             };
             let github = &self.c.settings.github;
-            shown.push(trust::shown(store, github, &component).map_err(Stop::Store)?);
+            shown.push(trust::shown(store, github, &component).map_err(Stop::store)?);
             untrusted.push(component);
         }
         Ok((untrusted, shown))

@@ -1,9 +1,9 @@
 //! The destroy of a staging by a run.
 
-use crate::{bundles, events::What, faults::during, process::ToolFailed};
+use crate::{bundles, events::What, faults::during, process::ToolFailed, store::faulted};
 
 use super::{
-    converge::{AtStep, Kept, Stop},
+    converge::{Kept, Stop, within},
     journal::update,
     run::Run,
 };
@@ -13,8 +13,9 @@ impl Run<'_> {
     pub(super) async fn down(&self) -> Result<(), Stop> {
         let lock = self.hold("destroy").await?;
         let destroyed = self.step("destroy", None, self.destroy()).await;
-        self.unhold(&lock).await?;
-        Ok(destroyed?)
+        let released = self.unhold(&lock).await;
+        destroyed?;
+        released
     }
 
     /// Destroys what the staging was applied from, from its bundles in the
@@ -48,7 +49,7 @@ impl Run<'_> {
             let bundle = bundles::read(store, &self.inc(), digest)?;
             // A failure to recover the binary is the step `iac`'s.
             let resolved = self.step("iac", None, self.exact(digest, &bundle));
-            let resolved = resolved.await.map_err(AtStep)?;
+            let resolved = resolved.await.map_err(within)?;
             let b = resolved.path.display().to_string();
             let which = bundle.iac.binary.clone();
             let empty = binary.is_none() && iac.state(name, &b, &which).await?.is_empty();
@@ -63,7 +64,7 @@ impl Run<'_> {
                 Vec::new()
             } else {
                 let read = self.step("iac", None, self.read_shared(&bundle.read_state));
-                read.await.map_err(AtStep)?
+                read.await.map_err(within)?
             };
             let assets = self.pull_assets(&bundle.inputs.assets).await?;
             let request = self
@@ -76,6 +77,8 @@ impl Run<'_> {
             // A failed attempt is reported with what remains after it.
             (output, attempt) = match run.await {
                 Ok(o) => (Some(o), None),
+                // its state or lock is the Store's: no failure of the tool
+                Err(e) if faulted(&e).is_some() => return Err(e),
                 Err(e) => (
                     e.downcast_ref::<ToolFailed>().map(|t| t.output.clone()),
                     Some(format!("{e:#}")),

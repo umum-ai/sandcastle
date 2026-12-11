@@ -214,6 +214,10 @@ pub struct Lease {
     /// stopped for [`crate::ops::LEASE_LIVENESS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renewed: Option<u64>,
+    /// The fault of the Store its execution ended on, when that could be
+    /// written: the failure after the seq's last start names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

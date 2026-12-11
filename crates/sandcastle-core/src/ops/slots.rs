@@ -221,10 +221,14 @@ impl Ops {
             };
             let found = found(ended.as_ref(), seq);
             if start > MAX_STARTS {
+                let fault = ended.as_ref().and_then(|(lease, _)| lease.fault.as_ref());
+                let fault = fault.map_or_else(String::new, |fault| {
+                    format!(", the last on a fault of the Store ({fault})")
+                });
                 let failed = Err(StagingError {
                     step: "start".into(),
                     message: format!(
-                        "the execution of seq {seq} crashed again and again: starts 1 to {MAX_STARTS} all died before it ended; a new command (an update or a destroy) runs it again"
+                        "the execution of seq {seq} crashed again and again: starts 1 to {MAX_STARTS} all died before it ended{fault}; a new command (an update or a destroy) runs it again"
                     ),
                     excerpt: String::new(),
                     links: Vec::new(),
@@ -253,6 +257,7 @@ impl Ops {
                 seq,
                 start,
                 renewed: None,
+                fault: None,
             };
             let _launch = self.launching.begin(&claim.key);
             journal.lease = Some(claim.clone());

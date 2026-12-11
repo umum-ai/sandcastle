@@ -2,6 +2,8 @@
 
 use std::{collections::BTreeMap, path::Path};
 
+use anyhow::Context;
+
 use crate::{
     binaries::{Got, Resolved},
     bundles::{self, Bundle},
@@ -110,19 +112,19 @@ impl Run<'_> {
         let mut dirs = BTreeMap::new();
         for (svc, asset) in assets {
             let dest = self.work.join("assets").join(svc);
-            let (registry, inc) = (&self.c.registry, self.inc());
-            let reference = registry.reference(&inc, asset);
-            let pull = || async {
+            let reference = self.c.registry.reference(&self.inc(), asset);
+            let pulled = async {
+                let layer = self.pull(asset).await?;
                 if dest.exists() {
                     std::fs::remove_dir_all(&dest)?;
                 }
                 std::fs::create_dir_all(&dest)?;
-                crate::assets::pull_into(&**registry, &inc, asset, &dest).await
+                crate::assets::unpack(&layer, &dest)
+                    .with_context(|| format!("unpacking {reference}"))
             };
-            self.guard()
-                .call(pull)
+            pulled
                 .await
-                .map_err(|e| e.context(format!("pulling the asset bundle of {svc}")))?;
+                .with_context(|| format!("pulling the asset bundle of {svc}"))?;
             self.event(What::AssetPulled {
                 service: svc.clone(),
                 reference,
@@ -351,10 +353,8 @@ impl Run<'_> {
     pub(super) async fn hold(&self, step: &str) -> Result<StateLock, Stop> {
         let (state, store, name) = (&*self.c.state, &*self.c.store, self.name());
         let me = self.c.execution.as_str();
-        let fail = |e: anyhow::Error| {
-            let e = e.context(format!("the state lock of {name}"));
-            Stop::Failed(self.failure(step, &e))
-        };
+        let fail =
+            |e: anyhow::Error| self.failed(step, e.context(format!("the state lock of {name}")));
         let mut judged = false;
         loop {
             if let Some(lock) = state.lock(name).await.map_err(fail)? {
@@ -366,7 +366,7 @@ impl Run<'_> {
                             generation: lock.generation,
                             holder: lock.holder,
                         })
-                        .map_err(Stop::Store)?;
+                        .map_err(Stop::store)?;
                     }
                     continue;
                 }
@@ -376,7 +376,7 @@ impl Run<'_> {
                     holder: lock.holder,
                 })));
             }
-            update(store, name, |j| j.locker = Some(me.into())).map_err(Stop::Store)?;
+            update(store, name, |j| j.locker = Some(me.into())).map_err(Stop::store)?;
             if let Took::Mine(lock) = state.take(name, me).await.map_err(fail)? {
                 fault!(self.c.faults, "after-lock");
                 return Ok(lock);
@@ -417,7 +417,7 @@ impl Run<'_> {
                 j.locker = None;
             }
         })
-        .map_err(Stop::Store)?;
+        .map_err(Stop::store)?;
         Ok(())
     }
 }

@@ -98,7 +98,7 @@ fn failed(result: ResultBlock, digest: &str) -> String {
     let error = result.error.unwrap();
     assert_eq!(error.step, "build");
     let checking = format!("checking {} in the registry", reference(digest));
-    let silent = format!("checking {}: the registry gave", reference(digest));
+    let silent = format!("checking {}: asked ", reference(digest));
     let named = error.message.contains(&checking) || error.message.contains(&silent);
     assert!(named, "{}", error.message);
     error.message

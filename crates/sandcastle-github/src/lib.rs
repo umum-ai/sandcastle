@@ -38,7 +38,12 @@ use std::{
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 use reqwest::StatusCode;
-use sandcastle_core::{clock::Clock, providers::RepoTokens};
+use sandcastle_core::{
+    again,
+    answer::{Answer, whole},
+    clock::Clock,
+    providers::RepoTokens,
+};
 
 pub use comments::Bot;
 pub use documents::HttpDocuments;
@@ -66,6 +71,20 @@ struct Scope {
 }
 
 impl Scope {
+    /// The token, when it covers `repo`: else nothing is sent.
+    fn token_for(&self, repo: &str) -> anyhow::Result<&str> {
+        let token = self.token.as_deref().filter(|_| self.covers(repo));
+        token.with_context(|| format!("this execution has no GitHub token for {repo}"))
+    }
+
+    /// Remembers a 401 or 403 to the token.
+    fn judge(&self, status: StatusCode) {
+        if [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN].contains(&status) {
+            self.refused
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     /// Whether this token reads `repo` (`owner/name`, any case).
     fn covers(&self, repo: &str) -> bool {
         self.token.is_some() && self.repos.iter().any(|r| r.eq_ignore_ascii_case(repo))
@@ -164,15 +183,9 @@ impl HttpGitHub {
         build: impl Fn() -> reqwest::RequestBuilder + Send,
     ) -> anyhow::Result<reqwest::Response> {
         if let Some(scope) = &self.scope {
-            let token = scope.token.as_ref().filter(|_| scope.covers(repo));
-            let token =
-                token.with_context(|| format!("this execution has no GitHub token for {repo}"))?;
+            let token = scope.token_for(repo)?;
             let response = build().bearer_auth(token).send().await?;
-            if [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN].contains(&response.status()) {
-                scope
-                    .refused
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-            }
+            scope.judge(response.status());
             return Ok(response);
         }
         let Some(installations) = &self.installations else {
@@ -216,14 +229,61 @@ impl HttpGitHub {
         .with_context(|| format!("GET {url}"))
     }
 
-    async fn json(&self, repo: &str) -> anyhow::Result<serde_json::Value> {
-        let response = self.get(repo, &[]).await?;
-        let status = response.status();
-        let body = response.bytes().await?;
-        if !status.is_success() {
-            bail!("GET {repo}: {status} {}", String::from_utf8_lossy(&body));
+    /// The whole answer of `GET /repos/{repo}/{rest...}`, a read a staging's
+    /// run asks again while its fault may pass (`download`: its time counts
+    /// from its first fault). Only the read is repeated: with the App's key
+    /// its token is got before, and after a 401, as [`Self::send`] does.
+    async fn asked(&self, repo: &str, rest: &[&str], download: bool) -> anyhow::Result<Answer> {
+        let url = self.repo_url(repo, rest)?;
+        let what = format!("GET {url}");
+        let asked = async {
+            if let Some(scope) = &self.scope {
+                let token = scope.token_for(repo)?;
+                let answer = self.ask(&url, &what, Some(token), download).await?;
+                scope.judge(answer.status);
+                return Ok(answer);
+            }
+            let Some(installations) = &self.installations else {
+                return self.ask(&url, &what, None, download).await;
+            };
+            let token = || installations.token(&self.client, &self.base, repo, Grant::Read);
+            let held = token().await?;
+            let answer = self.ask(&url, &what, Some(&held), download).await?;
+            if answer.status != StatusCode::UNAUTHORIZED {
+                return Ok(answer);
+            }
+            installations.forget(&held);
+            let anew = token().await?;
+            self.ask(&url, &what, Some(&anew), download).await
+        };
+        asked.await
+    }
+
+    /// The answer of `url`, asked with `token`, again while its fault may
+    /// pass.
+    async fn ask(
+        &self,
+        url: &reqwest::Url,
+        what: &str,
+        token: Option<&str>,
+        download: bool,
+    ) -> anyhow::Result<Answer> {
+        let attempt = || {
+            let request = self
+                .client
+                .get(url.clone())
+                .header("accept", "application/vnd.github+json")
+                .header("user-agent", "sandcastle");
+            whole(match token {
+                Some(token) => request.bearer_auth(token),
+                None => request,
+            })
+        };
+        if download {
+            again::download(what, attempt).await
+        } else {
+            again::read(what, attempt).await
         }
-        Ok(serde_json::from_slice(&body)?)
     }
 }
 

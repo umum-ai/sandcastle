@@ -8,6 +8,7 @@ use std::{
 };
 
 use crate::{
+    again,
     binaries::Binaries,
     builds, bundles,
     clock::Clock,
@@ -137,7 +138,9 @@ pub(super) enum Stop {
     Newer(Box<Journal>),
     /// The execution no longer holds the staging's lease.
     Lost,
-    Store(StoreError),
+    /// The Store failed: the execution ends as a crash, the seq not failed,
+    /// and the next start goes on.
+    Store(anyhow::Error),
     /// The stack content is untrusted: the seq waits for approval.
     Waiting(Waiting),
     /// The seq needs attention: nothing was applied.
@@ -176,6 +179,22 @@ impl From<StagingError> for Stop {
     }
 }
 
+impl Stop {
+    pub(super) fn store(e: StoreError) -> Self {
+        Self::Store(e.into())
+    }
+}
+
+/// The stop of a step run within another (`iac` within `destroy`), as the
+/// outer one's error: its failure stands as the run's ([`AtStep`]).
+pub(super) fn within(stop: Stop) -> anyhow::Error {
+    match stop {
+        Stop::Failed(e) => AtStep(e).into(),
+        Stop::Store(e) => e,
+        _ => unreachable!("a step fails, or the Store under it"),
+    }
+}
+
 impl Converge {
     /// The approved config now (`None` while nothing is).
     fn runtime(&self) -> anyhow::Result<Option<Config>> {
@@ -210,34 +229,25 @@ impl Converge {
     /// When another execution holds the lease, the runtime settings or the
     /// journal cannot be read, the Store fails, or GitHub refused the token.
     pub async fn run(&self, name: &str, launched: u64) -> anyhow::Result<ResultBlock> {
-        if !self.renews {
-            return self.held(name, launched).await;
-        }
-        let renewing = async {
-            loop {
-                self.clock.sleep(super::LEASE_RENEW).await;
-                match self.renew(name) {
-                    Ok(true) => {}
-                    Ok(false) => break,
-                    // a renewal the Store fails is tried again; the lease
-                    // stays this execution's until the window passes
-                    Err(e) => eprintln!("staging {name}: renewing the lease: {e}"),
-                }
-            }
+        let held = again::reading(self.clock.clone(), self.held(name, launched));
+        let result = if self.renews {
+            let mut renewing = self.renewing(name);
+            let result = tokio::select! {
+                biased;
+                result = held => result,
+                _ = renewing.join_next() => return Err(anyhow::anyhow!(
+                    "staging {name}: another execution holds the lease"
+                )),
+            };
+            renewing.shutdown().await;
+            result
+        } else {
+            held.await
         };
-        let result = tokio::select! {
-            biased;
-            result = self.held(name, launched) => result,
-            () = renewing => return Err(anyhow::anyhow!(
-                "staging {name}: another execution holds the lease"
-            )),
-        };
-        // it exits: a lease it still holds (a crash) is no longer renewed,
-        // so the next pass counts it dead at once
-        if result.is_err()
-            && let Err(e) = self.unrenew(name)
+        if let Err(e) = &result
+            && let Err(e) = self.crashed(name, e)
         {
-            eprintln!("staging {name}: ending the lease's renewals: {e}");
+            eprintln!("staging {name}: leaving the lease: {e}");
         }
         result
     }
@@ -306,7 +316,9 @@ impl Converge {
                     continue;
                 }
                 Err(Stop::Lost) => return Err(lost()),
-                Err(Stop::Store(e)) => return Err(e.into()),
+                Err(Stop::Store(e)) => {
+                    return Err(e.context(format!("staging {name} seq {seq}: the Store failed")));
+                }
             };
             fault!(self.faults, "before-terminal-write");
             let at = rfc3339(self.clock.now());

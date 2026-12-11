@@ -13,7 +13,7 @@ use crate::{
     faults::{during, fault},
     providers::{Attempt, BuildLog, BuildRequest},
     staging::{BuildRef, ImageBuild},
-    store::StoreError,
+    store::{StoreError, faulted},
     sweep::{self, Held, Take},
 };
 
@@ -276,12 +276,6 @@ impl Run<'_> {
         }
     }
 
-    /// The asset artifact tagged `attempt` in the incarnation's repository.
-    async fn find_tag(&self, attempt: &str) -> anyhow::Result<Option<String>> {
-        let (registry, inc) = (&self.c.registry, self.inc());
-        self.guard().call(|| registry.find(&inc, attempt)).await
-    }
-
     /// Submits the claimed attempt `request.attempt` (an asset bundle: and
     /// pushes its files tagged with the attempt, unless the build published
     /// it) and indexes what it made under the claim at `generation`; a
@@ -327,6 +321,9 @@ impl Run<'_> {
                         .ok_or_else(|| anyhow::anyhow!("the claim of {key} was taken over"))?;
                 }
                 Err(Made::Unknown(e)) => return Err(e),
+                // a fault of the Store says nothing of the build: its claim
+                // stays, for the next start
+                Err(Made::Failed(e)) if faulted(&e).is_some() => return Err(e),
                 Err(Made::Failed(e)) => {
                     let failed = Entry::Failed {
                         attempt: request.attempt.clone(),
@@ -391,12 +388,18 @@ impl Run<'_> {
         let push = guard.call(|| c.registry.push(&inc, dir, attempt, &record));
         let digest = match during!(c.faults, "mid-push", push).await {
             Ok(digest) => digest,
+            // what the push came to is not known to the Store either: the
+            // next start asks the registry for the tag
+            Err(e) if faulted(&e).is_some() => return Err(Made::Unknown(e)),
             Err(e) => {
                 let e = e.context(format!("pushing the asset bundle of {svc}"));
                 match self.find_tag(attempt).await {
                     Ok(Some(digest)) => digest,
                     Ok(None) => return Err(Made::Failed(e)),
-                    Err(_) => return Err(Made::Unknown(e)),
+                    Err(tag) => {
+                        let why = format!("{e:#}; and its tag could not be read");
+                        return Err(Made::Unknown(tag.context(why)));
+                    }
                 }
             }
         };

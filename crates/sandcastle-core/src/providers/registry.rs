@@ -27,12 +27,13 @@ pub trait Registry: Send + Sync {
     async fn push(&self, inc: &str, dir: &Path, tag: &str, record: &Recorder<'_>)
     -> Result<String>;
     /// The digest of the artifact tagged `tag` in the repository of `inc`;
-    /// `None` when none is.
+    /// `None` when none is. Its fault is a [`Passing`] one as `contains`'s.
     async fn find(&self, inc: &str, tag: &str) -> Result<Option<String>>;
     /// The layer of the artifact `digest` of `inc`, the gzipped tar of its
     /// files, once its manifest is read as an asset bundle's
     /// ([`crate::assets::layer_of`]); [`crate::assets::pull_into`] unpacks
-    /// it. A failure names the digest and the registry.
+    /// it. A failure names the digest and the registry; its fault is a
+    /// [`Passing`] one as `contains`'s, a body cut short among them.
     async fn pull(&self, inc: &str, digest: &str) -> Result<Vec<u8>>;
     /// Deletes the manifest `digest` from the repository of `inc` (and no
     /// other), by digest: the registry drops it with every tag naming it and
@@ -87,13 +88,15 @@ pub trait Registry: Send + Sync {
     async fn free(&self, digests: &[String], record: &Collected<'_>) -> Result<Scan>;
 }
 
-/// A fault of one presence check ([`Registry::contains`]) that may be over
-/// the next time: the core asks again for a while, and for no other error.
+/// A fault of one request of an outside service that may be over the next
+/// time: the request ended without a whole answer, was answered 408, 429 or
+/// any 5xx, or gave nothing for too long. A staging's run asks a read that
+/// met it again for a while ([`crate::again`]), and for no other error.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct Passing(pub String);
 
-/// The error of a request the registry, or its token service, answered with
+/// The error of a request an outside service answered with
 /// the status `status`, `said` telling that answer: [`Passing`] for 408, 429
 /// and every 5xx.
 #[must_use]

@@ -7,6 +7,7 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 use reqwest::StatusCode;
+use sandcastle_core::answer::Answer;
 use sandcastle_core::providers::{
     CombinedStatus, CommitStatus, GitCommit, GitHub, Issue, ListedIssue, NewCommit, OpenPull,
     PullFile, PullHead, PullRevision, TestMerge,
@@ -18,7 +19,11 @@ use crate::{HttpGitHub, installations::Grant, unpack};
 #[async_trait]
 impl GitHub for HttpGitHub {
     async fn default_branch(&self, repo: &str) -> anyhow::Result<String> {
-        let value = self.json(repo).await?;
+        let Answer { status, body, .. } = self.asked(repo, &[], false).await?;
+        if !status.is_success() {
+            bail!("GET {repo}: {status} {}", String::from_utf8_lossy(&body));
+        }
+        let value: Value = serde_json::from_slice(&body)?;
         value["default_branch"]
             .as_str()
             .map(str::to_owned)
@@ -29,11 +34,11 @@ impl GitHub for HttpGitHub {
         // `commits/{ref}` takes a branch or a SHA; GitHub answers 422 for a ref
         // that names no commit, and 404 for one it cannot find.
         let path = format!("{repo} commits/{reference}");
-        let response = self.get(repo, &["commits", reference]).await?;
-        match response.status() {
+        let Answer { status, body, .. } = self.asked(repo, &["commits", reference], false).await?;
+        match status {
             StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY => Ok(None),
             status if status.is_success() => {
-                let value: Value = serde_json::from_slice(&response.bytes().await?)?;
+                let value: Value = serde_json::from_slice(&body)?;
                 let sha = value["sha"].as_str().context("a commit without sha")?;
                 Ok(Some(sha.into()))
             }
@@ -200,13 +205,11 @@ impl GitHub for HttpGitHub {
 
     async fn fetch(&self, repo: &str, sha: &str, dest: &Path) -> anyhow::Result<()> {
         let path = format!("{repo} tarball/{sha}");
-        let response = self.get(repo, &["tarball", sha]).await?;
-        let status = response.status();
+        let Answer { status, body, .. } = self.asked(repo, &["tarball", sha], true).await?;
         if !status.is_success() {
             bail!("GET {path}: {status}");
         }
-        let bytes = response.bytes().await?;
-        unpack(&bytes, dest).with_context(|| format!("unpacking {repo}@{sha}"))
+        unpack(&body, dest).with_context(|| format!("unpacking {repo}@{sha}"))
     }
 
     async fn file(&self, repo: &str, sha: &str, path: &str) -> anyhow::Result<Option<Vec<u8>>> {

@@ -2099,6 +2099,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hcl-rs",
  "hmac",
+ "reqwest",
  "schemars",
  "serde",
  "serde_json",

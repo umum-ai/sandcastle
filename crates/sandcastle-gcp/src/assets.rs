@@ -17,15 +17,14 @@ use std::{path::Path, sync::Arc};
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
-use reqwest::{
-    Method, StatusCode,
-    header::{self, HeaderMap},
-};
+use reqwest::{Method, StatusCode, header};
 use sandcastle_core::{
+    again::heard,
+    answer::{Answer, whole},
     assets::{self, MANIFEST},
     clock::Clock,
     ops::POLL,
-    providers::{Collected, Passing, Recorder, Registry, Result, Scan, refused},
+    providers::{Collected, Recorder, Registry, Result, Scan},
 };
 use serde::Deserialize;
 
@@ -87,12 +86,14 @@ impl ArtifactAssets {
     async fn token(&self, http: &reqwest::Client, inc: &str) -> Result<String> {
         let (host, path) = self.host();
         let base = self.docker.replace("<host>", host);
-        let (status, headers, text) = whole(http.get(format!("{base}/v2/"))).await?;
+        let answer = whole(http.get(format!("{base}/v2/"))).await;
+        let answer = answer.with_context(|| format!("{base}/v2/"))?;
+        let status = answer.status;
         if status != StatusCode::UNAUTHORIZED {
-            let said = format!("{base}/v2/ answered {status}: {}", text.trim());
-            return Err(refused(status.as_u16(), said));
+            bail!("{base}/v2/ answered {status}: {}", answer.text());
         }
-        let challenge = headers
+        let challenge = answer
+            .headers
             .get(header::WWW_AUTHENTICATE)
             .and_then(|h| h.to_str().ok())
             .unwrap_or_default();
@@ -100,23 +101,24 @@ impl ArtifactAssets {
             .with_context(|| format!("{base}/v2/ answered {status} with no Bearer realm"))?;
         let service = param(challenge, "service").unwrap_or_else(|| host.into());
         let scope = format!("repository:{path}/{}:pull", Self::package(inc));
-        let google = self.credentials.token().await?;
+        let google = heard(self.credentials.token()).await??;
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("service", &service)
             .append_pair("scope", &scope)
             .finish();
         let request = http.get(format!("{realm}?{query}"));
         let request = request.basic_auth("oauth2accesstoken", Some(google));
-        let (status, _, text) = whole(request).await?;
+        let answer = whole(request).await;
+        let answer = answer.with_context(|| format!("the token service {realm}"))?;
+        let status = answer.status;
         if !status.is_success() {
-            let said = format!(
+            bail!(
                 "the token service {realm} answered {status}: {}",
-                text.trim()
+                answer.text()
             );
-            return Err(refused(status.as_u16(), said));
         }
         // No cause: the parser's error may quote the answer, a credential.
-        let token = serde_json::from_str::<Token>(&text).ok();
+        let token = serde_json::from_slice::<Token>(&answer.body).ok();
         let token = token.with_context(|| {
             format!("the token service {realm} answered {status} with no token that can be read")
         })?;
@@ -125,35 +127,32 @@ impl ArtifactAssets {
 
     /// `method` on `what` of `inc`'s package: the answer, its status and
     /// headers kept.
-    async fn get(&self, method: Method, inc: &str, what: &str) -> Result<reqwest::Response> {
+    async fn get(&self, method: Method, inc: &str, what: &str) -> Result<Answer> {
         // A client per call: a pool would hold connections of another runtime.
         let http = reqwest::Client::new();
         let token = self.token(&http, inc).await?;
         let request = http.request(method, self.url(inc, what));
         let request = request.header(header::ACCEPT, MANIFEST).bearer_auth(token);
-        request.send().await.map_err(unanswered)
+        whole(request).await
     }
 
     /// The bytes of a successful answer, else an error with its status.
-    async fn bytes(answer: reqwest::Response) -> Result<Vec<u8>> {
-        let status = answer.status();
-        let bytes = answer.bytes().await?.to_vec();
-        if !status.is_success() {
-            bail!("{status}: {}", String::from_utf8_lossy(&bytes).trim());
-        }
-        Ok(bytes)
+    fn bytes(answer: Answer) -> Result<Vec<u8>> {
+        let status = answer.status;
+        anyhow::ensure!(status.is_success(), "{status}: {}", answer.text());
+        Ok(answer.body)
     }
 
     async fn layer(&self, inc: &str, digest: &str) -> Result<Vec<u8>> {
         let what = format!("manifests/{digest}");
-        let manifest = Self::bytes(self.get(Method::GET, inc, &what).await?).await?;
+        let manifest = Self::bytes(self.get(Method::GET, inc, &what).await?)?;
         anyhow::ensure!(
             assets::sha256(&manifest) == digest,
             "its manifest's digest is not {digest}"
         );
         let layer = assets::layer_of(&manifest)?;
         let what = format!("blobs/{layer}");
-        let bytes = Self::bytes(self.get(Method::GET, inc, &what).await?).await?;
+        let bytes = Self::bytes(self.get(Method::GET, inc, &what).await?)?;
         anyhow::ensure!(
             assets::sha256(&bytes) == layer,
             "its layer's digest is not {layer}"
@@ -210,26 +209,6 @@ impl ArtifactAssets {
     }
 }
 
-/// The error of a request that ended without a whole answer: [`Passing`],
-/// unless it never was one (a realm that makes no URL) or was answered by
-/// redirects without end.
-fn unanswered(e: reqwest::Error) -> anyhow::Error {
-    let settled = e.is_builder() || e.is_redirect();
-    let e = anyhow::Error::from(e);
-    if settled {
-        return e;
-    }
-    Passing(format!("{e:#}")).into()
-}
-
-/// The whole answer of `request`: its status, headers and body.
-async fn whole(request: reqwest::RequestBuilder) -> Result<(StatusCode, HeaderMap, String)> {
-    let mut answer = request.send().await.map_err(unanswered)?;
-    let headers = std::mem::take(answer.headers_mut());
-    let status = answer.status();
-    Ok((status, headers, answer.text().await.map_err(unanswered)?))
-}
-
 /// The value of `name` in a `WWW-Authenticate: Bearer` challenge.
 fn param(challenge: &str, name: &str) -> Option<String> {
     let rest = challenge.strip_prefix("Bearer ")?;
@@ -254,10 +233,10 @@ impl Registry for ArtifactAssets {
             let answer = self
                 .get(Method::HEAD, inc, &format!("manifests/{tag}"))
                 .await?;
-            match answer.status() {
+            match answer.status {
                 StatusCode::NOT_FOUND => Ok(None),
                 s if s.is_success() => answer
-                    .headers()
+                    .headers
                     .get("docker-content-digest")
                     .and_then(|d| d.to_str().ok())
                     .map(|d| Some(d.to_owned()))
@@ -310,10 +289,10 @@ impl Registry for ArtifactAssets {
             let answer = self
                 .get(Method::HEAD, inc, &format!("manifests/{digest}"))
                 .await?;
-            match answer.status() {
+            match answer.status {
                 StatusCode::NOT_FOUND => Ok(false),
                 s if s.is_success() => Ok(true),
-                s => Err(refused(s.as_u16(), format!("answered {s}"))),
+                s => bail!("answered {s}"),
             }
         };
         checked.await.with_context(|| {

@@ -1,10 +1,13 @@
 //! The lease of a converge execution: taken, held as it moves on to a newer
 //! seq, released when its GitHub access does not cover the seq.
 
+use tokio::task::JoinSet;
+
 use crate::{
+    clock::Clock,
     events,
     staging::{Journal, StagingError, rfc3339},
-    store::StoreError,
+    store::{Store, StoreError, faulted},
 };
 
 use super::{
@@ -78,30 +81,38 @@ impl Converge {
         })
     }
 
-    /// Renews the lease of `name` while this execution holds it, in a write
-    /// conditional on the generation read: `false` once it holds it no more
-    /// (a pass counted it dead, or its seq ended).
-    pub(super) fn renew(&self, name: &str) -> Result<bool, StoreError> {
-        let store = &*self.store;
-        loop {
-            let Some((generation, mut journal)) = read(store, name)? else {
-                return Ok(false);
-            };
-            if !holds(&journal, &self.execution) {
-                return Ok(false);
+    /// The renewals of the lease of `name`, in a task of their own, so that
+    /// a call to the Store that blocks this execution's holds none of them
+    /// up: it ends once this execution holds the lease no more.
+    pub(super) fn renewing(&self, name: &str) -> JoinSet<()> {
+        let (store, clock) = (self.store.clone(), self.clock.clone());
+        let (me, name) = (self.execution.clone(), name.to_owned());
+        let mut renewing = JoinSet::new();
+        renewing.spawn(async move {
+            loop {
+                clock.sleep(super::LEASE_RENEW).await;
+                match renew(&*store, &*clock, &me, &name) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    // a renewal the Store fails is tried again; the lease
+                    // stays this execution's until the window passes
+                    Err(e) => eprintln!("staging {name}: renewing the lease: {e}"),
+                }
             }
-            let lease = journal.lease.as_mut().expect("held");
-            lease.renewed = Some(self.clock.now().as_secs());
-            if put(store, name, &journal, generation)? {
-                return Ok(true);
-            }
-        }
+        });
+        renewing
     }
 
-    /// Ends the renewals of the lease of `name` while this execution holds
-    /// it, as it exits without its terminal write.
-    pub(super) fn unrenew(&self, name: &str) -> Result<(), StoreError> {
+    /// What this execution leaves in the lease of `name` it still holds, as
+    /// it exits on `e` without its terminal write: no renewal any more, so
+    /// that the next pass counts it dead at once, and the fault of the Store
+    /// it ended on.
+    pub(super) fn crashed(&self, name: &str, e: &anyhow::Error) -> Result<(), StoreError> {
         let store = &*self.store;
+        let fault = faulted(e).map(ToString::to_string);
+        if fault.is_none() && !self.renews {
+            return Ok(());
+        }
         loop {
             let Some((generation, mut journal)) = read(store, name)? else {
                 return Ok(());
@@ -109,7 +120,8 @@ impl Converge {
             if !holds(&journal, &self.execution) {
                 return Ok(());
             }
-            journal.lease.as_mut().expect("held").renewed = None;
+            let lease = journal.lease.as_mut().expect("held");
+            (lease.renewed, lease.fault) = (None, fault.clone());
             if put(store, name, &journal, generation)? {
                 return Ok(());
             }
@@ -142,6 +154,25 @@ impl Converge {
                 events::started(store, name, seq, 1, &by, &rfc3339(self.clock.now()))?;
                 return Ok(true);
             }
+        }
+    }
+}
+
+/// Renews the lease of `name` while the execution `me` holds it, in a write
+/// conditional on the generation read: `false` once it holds it no more (a
+/// pass counted it dead, or its seq ended).
+fn renew(store: &dyn Store, clock: &dyn Clock, me: &str, name: &str) -> Result<bool, StoreError> {
+    loop {
+        let Some((generation, mut journal)) = read(store, name)? else {
+            return Ok(false);
+        };
+        if !holds(&journal, me) {
+            return Ok(false);
+        }
+        let lease = journal.lease.as_mut().expect("held");
+        lease.renewed = Some(clock.now().as_secs());
+        if put(store, name, &journal, generation)? {
+            return Ok(true);
         }
     }
 }

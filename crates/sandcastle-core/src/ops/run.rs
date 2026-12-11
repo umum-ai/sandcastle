@@ -18,7 +18,7 @@ use crate::{
     providers::BuildLog,
     reclaim,
     staging::{Journal, StagingError, rfc3339},
-    store::StoreError,
+    store::{StoreError, faulted},
 };
 
 use super::{
@@ -69,7 +69,7 @@ impl Run<'_> {
     /// Reads the journal between steps: a newer seq, or a lease that is no
     /// longer this execution's, stops the run.
     fn check(&self) -> Result<(), Stop> {
-        match read(&*self.c.store, self.name()).map_err(Stop::Store)? {
+        match read(&*self.c.store, self.name()).map_err(Stop::store)? {
             Some((_, j)) if !holds(&j, &self.c.execution) => Err(Stop::Lost),
             Some((_, j)) if j.result.seq != self.seq() => Err(Stop::Newer(Box::new(j))),
             Some(_) => Ok(()),
@@ -155,14 +155,24 @@ impl Run<'_> {
         }
     }
 
+    /// The stop of a run at `step` by `e`: a fault of the Store crashes the
+    /// execution, any other error fails the seq.
+    pub(super) fn failed(&self, step: &str, e: anyhow::Error) -> Stop {
+        if faulted(&e).is_some() {
+            return Stop::Store(e.context(format!("at the step {step}")));
+        }
+        Stop::Failed(self.failure(step, &e))
+    }
+
     /// Runs one step between its start and end events and records how long
-    /// its phase took; its error is the step's failure.
+    /// its phase took; its error is the step's failure, or the Store's fault
+    /// ([`Run::failed`]).
     pub(super) async fn step<T>(
         &self,
         step: &str,
         job: Option<&str>,
         run: impl Future<Output = anyhow::Result<T>>,
-    ) -> Result<T, StagingError> {
+    ) -> Result<T, Stop> {
         let started = self.c.clock.now();
         let job = job.map(str::to_owned);
         let first = *self
@@ -183,7 +193,7 @@ impl Run<'_> {
             Err(e) => Err(e.into()),
         };
         let now = self.c.clock.now();
-        let outcome = outcome.map_err(|e| self.failure(step, &e));
+        let outcome = outcome.map_err(|e| self.failed(step, e));
         let links = std::mem::replace(&mut *self.links.lock().unwrap(), outer);
         let recorded = self
             .record(|j| {
@@ -208,7 +218,7 @@ impl Run<'_> {
             });
         match (outcome, recorded) {
             (Err(failure), _) => Err(failure),
-            (Ok(_), Err(e)) => Err(self.failure(step, &e.into())),
+            (Ok(_), Err(e)) => Err(self.failed(step, e.into())),
             (Ok(value), Ok(())) => Ok(value),
         }
     }
@@ -262,8 +272,10 @@ impl Run<'_> {
         let lock = self.hold("apply").await?;
         let applied = self.apply(built, resolved, &assets, &read);
         let output = self.step("apply", None, applied).await;
-        self.unhold(&lock).await?;
-        let output = output?.map_err(|outside| Stop::Attention(Why::Outside(outside)))?;
+        let released = self.unhold(&lock).await;
+        let output = output?;
+        released?;
+        let output = output.map_err(|outside| Stop::Attention(Why::Outside(outside)))?;
         self.check()?;
         for job in &output.migrate {
             self.step("migrate", Some(job), self.migrate(job)).await?;
