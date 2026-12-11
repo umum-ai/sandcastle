@@ -2,9 +2,12 @@
 //! left outside the state (`remnants.rs`): a job's delete with an `etag` no
 //! longer current is refused 409, and the job stays.
 
+use std::time::Duration;
+
 use anyhow::{Context, bail};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use super::{
     api::{AGAIN, ASKS, escape},
@@ -24,6 +27,10 @@ const BAD_REQUEST: &str = "a job's delete with a stale etag is refused 409: it w
 const BY_OPERATION: &str = "a job's delete with a stale etag is refused 409: it was accepted and \
     its operation refused it, so the double's 409 is wrong, and the adapter (remnants.rs), which \
     takes no operation's error as a refusal, is at fault too";
+
+/// No delete is sent again once the point has taken this long: an operation
+/// that never ends is waited for ten minutes each time.
+const LONGEST: Duration = Duration::from_secs(600);
 
 /// What Google's answer to a delete says of its `etag`.
 enum Says {
@@ -50,33 +57,52 @@ impl Changed {
         Ok(Self { url, uid, stale })
     }
 
-    /// Whether the job is still there, the same one.
-    async fn stays(&self, scope: &Scope<'_>) -> anyhow::Result<bool> {
-        let (status, read) = scope.api.send(Method::GET, &self.url, None).await?;
+    /// The job as it reads, `None` once the same one is there no more. Unless
+    /// the caller asks `again` itself, a 5xx or a 429 is asked again here.
+    async fn read(&self, scope: &Scope<'_>, again: bool) -> anyhow::Result<Option<Value>> {
+        let (status, read) = if again {
+            scope.api.once(Method::GET, &self.url, None).await?
+        } else {
+            scope.api.send(Method::GET, &self.url, None).await?
+        };
         match status {
-            StatusCode::NOT_FOUND => Ok(false),
-            s if s.is_success() => Ok(read["uid"] == self.uid && read["deleteTime"].is_null()),
+            StatusCode::NOT_FOUND => Ok(None),
+            s if s.is_success() => {
+                let same = read["uid"] == self.uid && read["deleteTime"].is_null();
+                Ok(same.then_some(read))
+            }
             s => bail!("GET {}: {s}: {read}", self.url),
         }
     }
 
     /// Sends one delete with `etag` and follows it to its end: what that says
-    /// of the `etag`, what was answered, and whether the job stayed.
-    async fn delete(&self, scope: &Scope<'_>, etag: &str) -> anyhow::Result<(Says, String, bool)> {
+    /// of the `etag`, what was answered, and whether the job stayed, `None`
+    /// when that could not be read.
+    async fn delete(
+        &self,
+        scope: &Scope<'_>,
+        etag: &str,
+    ) -> anyhow::Result<(Says, String, Option<bool>)> {
         let url = format!("{}?etag={}", self.url, escape(etag));
         let (status, body) = scope.api.once(Method::DELETE, &url, None).await?;
         let mut said = format!("{} {}", status.as_u16(), unnamed(body.clone()));
         let says = if status.is_success() {
-            let ended = scope.api.ended(&scope.bases.run, "v2", body).await;
-            let ended = ended.with_context(|| format!("the delete was answered {said}"))?;
-            said = format!("{said}; its operation's end: {}", unnamed(ended.clone()));
-            of_operation(&ended["error"])
+            let (says, end) = match scope.api.ended(&scope.bases.run, "v2", body).await {
+                Ok(ended) => (of_operation(&ended["error"]), unnamed(ended).to_string()),
+                Err(e) => (Says::Nothing, format!("not read: {e:#}")),
+            };
+            said = format!("{said}; its operation's end: {end}");
+            says
         } else {
             of_refusal(status, &body)
         };
-        let stayed = self.stays(scope).await;
-        let stayed = stayed.with_context(|| format!("the delete was answered {said}"))?;
-        let then = if stayed { "there with its uid" } else { "gone" };
+        // a delete that says nothing is sent again, and this read with it
+        let again = matches!(says, Says::Nothing);
+        let (then, stayed) = match self.read(scope, again).await {
+            Ok(Some(_)) => ("there with its uid".into(), Some(true)),
+            Ok(None) => ("gone".into(), Some(false)),
+            Err(e) => (format!("not read: {e:#}"), None),
+        };
         Ok((says, format!("{said}; the job then: {then}"), stayed))
     }
 
@@ -88,15 +114,25 @@ impl Changed {
             if ask > 0 {
                 tokio::time::sleep(AGAIN).await;
             }
-            let read = scope.api.ok(Method::GET, &self.url, None).await?;
+            let read = match self.read(scope, true).await {
+                Err(e) if ask + 1 < ASKS => {
+                    println!("contract: the job's etag not read: {e:#}");
+                    continue;
+                }
+                read => read.with_context(|| format!("not seen gone; {last}"))?,
+            };
+            let Some(read) = read else {
+                anyhow::ensure!(!last.is_empty(), "gone with no delete of its current etag");
+                return Ok(format!("{last}; read again: gone"));
+            };
             let current = read["etag"].as_str().context("no etag")?;
             let (_, said, stayed) = self.delete(scope, current).await?;
-            if !stayed {
-                return Ok(format!("the delete with the current etag: {said}"));
+            last = format!("the delete with the current etag: {said}");
+            if stayed == Some(false) {
+                return Ok(last);
             }
-            last = said;
         }
-        bail!("the delete with the current etag, {ASKS} times, the last: {last}")
+        bail!("not gone in {ASKS} asks, the last: {last}")
     }
 }
 
@@ -142,31 +178,35 @@ fn of_operation(error: &Value) -> Says {
 }
 
 /// The verdict of `contract_stale_job_delete`. An answer that says nothing of
-/// the `etag` is asked again, of a job made anew when that one is gone.
+/// the `etag`, or after which the job could not be read, is asked again, of a
+/// job made anew when that one is gone.
 pub async fn verdict(scope: &Scope<'_>) -> anyhow::Result<Verdict> {
     let mut job = Changed::made(scope).await?;
+    let began = Instant::now();
     let mut last = String::new();
-    for ask in 0..ASKS {
-        if ask > 0 {
+    let mut asked = 0;
+    while asked < ASKS && began.elapsed() < LONGEST {
+        if asked > 0 {
             tokio::time::sleep(AGAIN).await;
         }
         let (says, said, stayed) = job.delete(scope, &job.stale).await?;
+        asked += 1;
         let seen = format!("the delete with the stale etag: {said}");
-        match says {
-            Says::Refused(fault) if stayed => {
+        match (says, stayed) {
+            (Says::Refused(fault), Some(true)) => {
                 let removed = job.removed(scope).await.with_context(|| seen.clone())?;
                 return Ok(Verdict::of(
                     &[(fault.unwrap_or_default(), fault.is_none())],
                     format!("{seen}\n{removed}"),
                 ));
             }
-            Says::Accepted if !stayed => return Ok(Verdict::of(&[(ACCEPTED, false)], seen)),
+            (Says::Accepted, Some(false)) => return Ok(Verdict::of(&[(ACCEPTED, false)], seen)),
             _ => println!("contract: nothing said of the etag: {seen}"),
         }
-        if !stayed {
+        if stayed == Some(false) {
             job = Changed::made(scope).await.with_context(|| seen.clone())?;
         }
         last = seen;
     }
-    bail!("nothing said of the etag in {ASKS} deletes, the last: {last}")
+    bail!("nothing said of the etag in {asked} deletes, the last: {last}")
 }

@@ -40,6 +40,8 @@ struct Stale {
     error: Value,
     /// Whether the job is gone then.
     gone: bool,
+    /// The status of the reads after it, and of how many.
+    unread: (u16, usize),
 }
 
 const fn stale(status: u16, error: Value) -> Stale {
@@ -48,6 +50,23 @@ const fn stale(status: u16, error: Value) -> Stale {
         status,
         error,
         gone,
+        unread: (0, 0),
+    }
+}
+
+/// `answer`, and the next `reads` answered `status`.
+fn unread(status: u16, reads: usize, answer: Stale) -> Stale {
+    Stale {
+        unread: (status, reads),
+        ..answer
+    }
+}
+
+/// `answer`, and the job gone.
+fn gone(answer: Stale) -> Stale {
+    Stale {
+        gone: true,
+        ..answer
     }
 }
 
@@ -58,8 +77,11 @@ struct Run {
     job: Option<(usize, usize)>,
     jobs: usize,
     versions: usize,
-    /// The answers to come, the last one for good.
+    /// The answers to come to a stale `etag`, the last one for good.
     answers: VecDeque<Stale>,
+    /// Those to come to the current one, accepted after them.
+    removals: VecDeque<Stale>,
+    unread: (u16, usize),
     operation: Value,
     /// Each delete: whether its `etag` was the current one.
     deletes: Vec<bool>,
@@ -100,14 +122,13 @@ async fn serve(
             (StatusCode::OK, done)
         }
         Method::DELETE => {
-            let (_, version) = run.job.expect("a delete of no job");
-            let current = asked.etag == Some(etag(version));
+            let current = (run.job).is_some_and(|(_, version)| asked.etag == Some(etag(version)));
             run.deletes.push(current);
-            let answer = if current {
-                Stale {
-                    gone: true,
-                    ..stale(200, Value::Null)
-                }
+            let answer = if run.job.is_none() {
+                stale(404, json!({"error": {"code": 404}}))
+            } else if current {
+                let accepted = || gone(stale(200, Value::Null));
+                run.removals.pop_front().unwrap_or_else(accepted)
             } else {
                 let next = run.answers.pop_front().unwrap();
                 if run.answers.is_empty() {
@@ -115,6 +136,7 @@ async fn serve(
                 }
                 next
             };
+            run.unread = answer.unread;
             if answer.gone {
                 run.job = None;
             }
@@ -127,6 +149,11 @@ async fn serve(
                 (status, answer.error)
             }
         }
+        _ if run.unread.1 > 0 => {
+            run.unread.1 -= 1;
+            let status = StatusCode::from_u16(run.unread.0).unwrap();
+            (status, json!({"error": {"code": run.unread.0}}))
+        }
         _ if uri.path() == "/v2/operations/o" => (StatusCode::OK, run.operation.clone()),
         _ => said(&run),
     };
@@ -137,8 +164,15 @@ async fn serve(
 /// The point's verdict where the deletes with a stale `etag` are answered
 /// with `answers`, and the double then.
 async fn point(answers: &[Stale]) -> (anyhow::Result<Verdict>, Run) {
+    removing(answers, &[]).await
+}
+
+/// [`point`], where the deletes with the current `etag` are answered with
+/// `removals` first.
+async fn removing(answers: &[Stale], removals: &[Stale]) -> (anyhow::Result<Verdict>, Run) {
     let run = Arc::new(Mutex::new(Run {
         answers: answers.iter().cloned().collect(),
+        removals: removals.iter().cloned().collect(),
         ..Run::default()
     }));
     let app = Router::new().fallback(serve).with_state(run.clone());
@@ -192,11 +226,7 @@ async fn the_stale_job_point_holds_where_the_delete_is_refused_409() {
 
 #[tokio::test(start_paused = true)]
 async fn the_stale_job_point_fails_at_once_where_the_delete_is_accepted() {
-    let accepted = Stale {
-        gone: true,
-        ..stale(200, Value::Null)
-    };
-    let (verdict, run) = point(&[accepted]).await;
+    let (verdict, run) = point(&[gone(stale(200, Value::Null))]).await;
     let Verdict { holds, seen } = verdict.unwrap();
     assert!(!holds, "{seen}");
     let fault = "does not hold: a job's delete with a stale etag is refused: it was accepted and \
@@ -234,10 +264,6 @@ async fn the_stale_job_point_fails_where_the_delete_is_refused_another_way() {
 #[tokio::test(start_paused = true)]
 async fn the_stale_job_point_asks_again_what_says_nothing_of_the_etag() {
     let error = |code: u16, message: &str| json!({"error": {"code": code, "message": message}});
-    let gone = |answer| Stale {
-        gone: true,
-        ..answer
-    };
     let passing = [
         stale(503, error(503, "unavailable")),
         stale(429, error(429, "quota")),
@@ -263,4 +289,39 @@ async fn the_stale_job_point_asks_again_what_says_nothing_of_the_etag() {
         assert!(broke.contains(&said), "{broke}");
         assert_eq!(run.deletes, [false; 13], "{broke}");
     }
+}
+
+/// The same where the job cannot be read after the delete either, as when
+/// the suite's access is taken away.
+#[tokio::test(start_paused = true)]
+async fn the_stale_job_point_asks_again_where_the_job_cannot_be_read() {
+    let denied = |code: u16| unread(code, 2, stale(code, json!({"error": {"code": code}})));
+    let refused = stale(409, conflict(409));
+    for code in [401, 403, 503] {
+        let (verdict, run) = point(&[denied(code)]).await;
+        let broke = format!("{:#}", verdict.err().expect("no verdict"));
+        assert!(broke.contains("the job then: not read"), "{broke}");
+        assert_eq!(run.deletes, [false; 13], "{broke}");
+
+        // a denial that ends, of either delete
+        let (verdict, run) = removing(&[denied(code), refused.clone()], &[denied(code)]).await;
+        let Verdict { holds, seen } = verdict.unwrap();
+        assert!(holds, "{seen}");
+        assert_eq!(run.job, None);
+        assert_eq!(run.deletes, [false, false, true, true]);
+    }
+
+    // accepted, its operation and the job not read: asked of a job made anew
+    let accepted = gone(stale(200, Value::Null));
+    let untold = unread(401, 2, accepted.clone());
+    let (verdict, run) = point(&[untold.clone(), accepted]).await;
+    let Verdict { holds, seen } = verdict.unwrap();
+    assert!(!holds, "{seen}");
+    assert_eq!((run.jobs, run.deletes), (2, vec![false; 3]));
+
+    // the last delete took the job, which only a later read tells
+    let (verdict, run) = removing(&[refused], &[untold]).await;
+    let Verdict { holds, seen } = verdict.unwrap();
+    assert!(holds && seen.ends_with("read again: gone"), "{seen}");
+    assert_eq!((run.job, run.deletes), (None, vec![false, true]));
 }
