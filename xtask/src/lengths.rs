@@ -91,7 +91,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         write(root, "Cargo.lock", 4000);
-        write(root, "docs/architecture.md", 912);
+        write(root, "engineering/system/overview.md", 912);
         // A nested lockfile is still checked.
         write(root, "crates/a/Cargo.lock", 501);
         // untracked: not listed
@@ -102,14 +102,14 @@ mod tests {
         let tracked = listed(&[
             "Cargo.lock",
             "crates/a/Cargo.lock",
-            "docs/architecture.md",
+            "engineering/system/overview.md",
             "link.rs",
         ]);
         assert_eq!(
             over_limit(&tracked, root),
             Ok(vec![
                 "crates/a/Cargo.lock has 501 lines, over the limit of 500".to_owned(),
-                "docs/architecture.md has 912 lines, over the limit of 500".to_owned(),
+                "engineering/system/overview.md has 912 lines, over the limit of 500".to_owned(),
             ])
         );
     }

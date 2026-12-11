@@ -1,8 +1,9 @@
-//! An outcome an apply recorded counts before a pass publishes it
-//! (docs/root-applies.md#the-apply-run), under `serve`'s own loop: after a
-//! push or a hand merge delivered while the apply stands between its two
-//! roots, or once its run ended and no pass read it yet, after a merge no
-//! delivery tells of, and after its run is killed.
+//! Count recorded apply outcomes before a pass publishes them.
+//!
+//! Exercise pushes and manual merges between roots, after completion but before
+//! publication, after a missed delivery and after process death.
+//!
+//! See `engineering/roots.md#run-recovery`.
 
 use sandcastle_core::roots::drift_read;
 

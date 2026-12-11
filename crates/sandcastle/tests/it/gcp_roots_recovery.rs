@@ -1,8 +1,10 @@
-//! A dead run of the long-lived roots on Google Cloud
-//! (`docs/gcp-roots.md`): a plan run dead before its set is saved gets three
-//! starts, each an execution and a mark of its own, then its root reads
-//! failed until an approval starts it afresh; a dead apply keeps what it
-//! did and its holds. No run whose renewals are fresh is taken for dead.
+//! Check recovery after a root execution dies. Fresh lease renewals prevent
+//! premature replacement.
+//!
+//! An unsaved plan gets three starts with separate marks before it needs fresh
+//! approval. An interrupted apply keeps its outcomes and holds.
+//!
+//! See `engineering/gcp-recovery.md#launches-and-leases`.
 
 use std::time::Duration;
 

@@ -1,5 +1,5 @@
 # A part of scripts/stack-lib.sh, which sources it: the stand's example of
-# long-lived roots (docs/roots.md): the repository PLATFORM_REPO with the root
+# long-lived roots (engineering/roots.md): the repository PLATFORM_REPO with the root
 # network and the root app following it, the config's entries of both, and
 # the start's step that opens the example's pull requests and reads the
 # approval id each one's roots reply shows, and the stand's scripts that
@@ -359,7 +359,7 @@ base_move_body() { # commit | head <number>
 # it judges it: `commit` moves main to a new commit of its own, `head
 # <number>` to that PR's current head. Sandcastle's advance is then refused,
 # the base stays where the move put it, and the PR's roots read
-# applied_unmerged (docs/root-applies.md). Nothing moves until that update
+# applied_unmerged (engineering/roots.md#base-advancement). Nothing moves until that update
 # arrives; a later base-move replaces one armed before; a restart of the
 # fake GitHub forgets it.
 base_move() { # commit | head <number>

@@ -1,7 +1,7 @@
-//! The writes of the drift issue whose answer was lost
-//! (docs/root-drift.md#the-drift-issue): landed, landing late or never, each
-//! is settled whatever the drift plans found meanwhile, and an output opens
-//! as long as GitHub shows its link.
+//! Recover drift issue writes after a lost response, including delayed writes.
+//! Keep linked outputs available while GitHub displays them.
+//!
+//! See `engineering/roots.md#drift`.
 
 use std::{sync::Arc, time::Duration};
 

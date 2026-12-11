@@ -9,7 +9,7 @@
 # shell-quoted KEY=value per line, `eval`-able; logs go to stderr):
 #   SANDCASTLE_EPIC_ID, SANDCASTLE_URL (the instance URL, the tokens'
 #   audience), SANDCASTLE_MCP_URL, SANDCASTLE_REST_URL (REST's base,
-#   $SANDCASTLE_URL/v1: demo/README.md shows a call of each route),
+#   $SANDCASTLE_URL/v1: see docs/reference/rest.md),
 #   SANDCASTLE_HEALTH_URL,
 #   SANDCASTLE_TOKEN (a Sandcastle token of demo-agent, got by exchange at
 #   the start, once the first config is approved; it lasts an hour:
@@ -74,7 +74,7 @@
 #   SANDCASTLE_URL the stand's and SANDCASTLE_TOKEN_DIR the stand's
 #   throwaway token directory, each unless the caller exports another;
 #   SANDCASTLE_TOKEN, when exported, overrides the stored token, so unset
-#   it to use what login stored: demo/README.md walks each command),
+#   it to use what login stored: see docs/reference/commands.md),
 #   SANDCASTLE_CLI_TOKENS (that token directory, under SANDCASTLE_DATA_DIR,
 #   empty until a login; it goes with the stand),
 #   SANDCASTLE_LOGIN (the path of a script, run as copied: logs
@@ -125,7 +125,7 @@
 #   module's text: an approval of that component alone), escaping-module and
 #   remote-module (failed at trust). `main` switches back, e.g.
 #   "$SANDCASTLE_STACK_CHANGE" demo/web main; it holds through restarts of
-#   the fake GitHub; demo/README.md walks them)
+#   the fake GitHub; see demo/README.md)
 #   SANDCASTLE_CONFIG_CHANGE (the path of a script, run as copied, with one
 #   of main, no-agent, no-approver, low-stagings, missing-repo, tofu-older,
 #   tofu-missing, tofu-tampered, terraform, terraform-missing,
@@ -193,7 +193,7 @@
 #   opens once the config is approved, as demo-agent, and finds by their head
 #   branches, whatever their numbers: the first changes the root network
 #   alone, the second network and app, which follows it;
-#   stack-lib/roots.sh, demo/roots.md), SANDCASTLE_ROOTS_NETWORK_APPROVE,
+#   stack-lib/roots.sh, demo/README.md), SANDCASTLE_ROOTS_NETWORK_APPROVE,
 #   SANDCASTLE_ROOTS_BOTH_APPROVE (the approver's command approving each
 #   one's roots: SANDCASTLE_APPROVER_CLI's path, then approve <id>, the id
 #   its roots reply shows, read again at every start),

@@ -1,8 +1,9 @@
-//! The reads of GitHub a staging's run asks again (`docs/builds.md`, "The
-//! reads of a run"), in whole stagings: the run on the real client, as the
-//! App, against the fake GitHub over HTTP. A short fault of any of them
-//! changes nothing of the run but that one request; one that goes on fails
-//! the step, and no address GitHub redirected to is shown.
+//! Check staging reads against fake GitHub through the real App client.
+//!
+//! Retry only the failed request. A persistent fault fails the step without
+//! exposing redirect URLs.
+//!
+//! See `engineering/staging.md#retrying-external-reads`.
 
 use crate::common;
 

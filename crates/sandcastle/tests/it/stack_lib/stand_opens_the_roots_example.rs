@@ -1,9 +1,7 @@
-//! The local stand's roots example (docs/roots.md, demo/README.md): the
-//! start's own step of `scripts/stack-lib`, `roots_example`, run against the
-//! real fake GitHub and `serve` listening on 127.0.0.1 in the test's
-//! process, on the example's repository and the config as the stand writes
-//! them (`platform_repo`, `control_repo`): criterion 10, and the start
-//! criterion 11 approves from.
+//! Run the local stand's `roots_example` step against in-process fake GitHub
+//! and `serve` with the generated repository and config.
+//!
+//! See `engineering/roots.md` and `demo/README.md`.
 
 use super::*;
 use crate::common::{Extra, Harness, OnFake, roots_world::settings, send};

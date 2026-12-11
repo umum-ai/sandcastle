@@ -1,8 +1,10 @@
-//! `create-app`: an instance's GitHub App, created by GitHub's manifest flow
-//! (docs/app.md). The human opens the command's local [`page`], whose form
-//! hands GitHub the App's manifest, and confirms there; GitHub sends the
-//! browser back with a code, exchanged once for the App's id, key and
-//! secrets, which go into the new files of the [`Target`].
+//! Create a GitHub App using the manifest flow.
+//!
+//! The local [`page`] submits the manifest for user confirmation. Exchange the
+//! callback code once and write the App ID, key and secrets to new files in the
+//! [`Target`].
+//!
+//! See `engineering/interfaces.md`.
 //!
 //! Whatever can be refused is refused before GitHub is asked for anything.
 //! After that the App may exist while its values are lost (GitHub shows them

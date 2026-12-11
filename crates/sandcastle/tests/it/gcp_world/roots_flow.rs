@@ -179,11 +179,12 @@ impl Roots {
             .collect()
     }
 
-    /// PR `n`, which selects `names` in that order, went from its approval
-    /// to the merge as the product promises it however its passes overlapped
-    /// (`docs/gcp-passes.md`), so not how many merge commits were made: the
-    /// one recorded is one of them, `tofu` planned and applied each root once,
-    /// every run on that commit, and `main` was moved to it by one update.
+    /// Check that PR `n` planned and applied each root in `names` once on the
+    /// recorded commit and advanced `main` once.
+    ///
+    /// Overlapping passes can create additional merge commits.
+    ///
+    /// See `engineering/gcp-recovery.md#what-runs-the-next-pass`.
     pub async fn merged(&self, n: u64, names: &[&str]) {
         let record = self.record(n);
         let approved = record.approved.unwrap();

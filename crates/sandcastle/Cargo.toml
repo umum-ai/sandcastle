@@ -47,7 +47,7 @@ tower.workspace = true
 xtask = { path = "../../xtask" }
 
 # The end-to-end tests of the assembled product on its stands (`mise run e2e`,
-# docs/e2e.md): built and linted by the gate, never run by it.
+# engineering/testing.md#end-to-end-tests): built and linted by the gate, never run by it.
 [[example]]
 name = "e2e"
 path = "examples/e2e/main.rs"

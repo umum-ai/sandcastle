@@ -1,7 +1,7 @@
-//! Drift by a hand merge (docs/root-drift.md#a-pr-merged-by-hand): a PR
-//! merged by someone else before its roots were applied turns its merge's
-//! commit red and is recorded in the repository's one pinned drift issue,
-//! until each of those roots is applied.
+//! A manual merge before apply sets a failing commit status and adds a pinned
+//! drift issue entry until all affected roots have applied.
+//!
+//! See `engineering/roots.md#drift`.
 
 use std::sync::Arc;
 

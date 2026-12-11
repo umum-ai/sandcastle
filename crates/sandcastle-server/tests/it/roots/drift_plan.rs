@@ -1,7 +1,7 @@
-//! The daily drift plan (docs/root-drift.md#the-daily-drift-plan): claimed
-//! once a UTC day on the clock the test moves, or by the operator's
-//! command; what it finds listed in the drift issue, its outputs read
-//! behind the access tokens.
+//! Check daily UTC and operator-triggered drift plans, their issue entries and
+//! token-protected outputs.
+//!
+//! See `engineering/roots.md#drift`.
 
 use std::{sync::Arc, time::Duration};
 

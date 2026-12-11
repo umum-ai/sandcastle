@@ -1,10 +1,10 @@
-//! A failed apply is unlocked, planned again and merged
-//! (docs/root-locks.md#unlock): a root whose apply failed, by the tool's
-//! error or a saved plan gone stale, stays held, the reply naming the
-//! command that goes on; an approver's `unlock-root` plans it again with no
-//! push, what was applied stays applied, and the flow goes on to the
-//! dependent root and the merge. A moved base and a push meanwhile behave
-//! as they do for an interrupted apply; a closed PR is not planned again.
+//! Recover a failed apply by unlocking the root, planning again and merging.
+//!
+//! A tool error or stale plan keeps the hold. The reply names the unlock
+//! command. Preserve successful applies, plan dependents and handle base
+//! changes or pushes as for an interruption. Never replan a closed PR.
+//!
+//! See `engineering/roots.md#unlock`.
 
 use std::sync::Arc;
 

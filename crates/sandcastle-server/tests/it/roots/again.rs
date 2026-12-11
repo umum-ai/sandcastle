@@ -1,8 +1,8 @@
-//! The outside reads the runs of the roots ask again (`docs/builds.md`, "The
-//! reads of a run"): a plan, an apply and a drift plan, each on GitHub over
-//! HTTP. A short fault of one changes nothing but that request; one that
-//! goes on fails the roots read, and what a user is shown of it is the
-//! error's text, with no address GitHub redirected to.
+//! Check GitHub read retries for root plans, applies and drift plans.
+//! Persistent faults must fail the affected roots without leaking redirect
+//! URLs.
+//!
+//! See `engineering/staging.md#retrying-external-reads`.
 
 use std::{collections::BTreeMap, sync::Arc};
 

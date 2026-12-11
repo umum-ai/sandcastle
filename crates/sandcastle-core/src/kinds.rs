@@ -1,7 +1,7 @@
 //! The kinds of the Store's records, one list: the keys of each,
 //! which adapter writes it and the type the code reads it with.
 //!
-//! The recorded data of a version (`docs/upgrades.md`) holds a record of
+//! The recorded data of a version (`engineering/release.md#upgrade-checks`) holds a record of
 //! every kind its adapter writes, and the tests' Stores take no key of a kind
 //! this list lacks: a new kind cannot be missed.
 

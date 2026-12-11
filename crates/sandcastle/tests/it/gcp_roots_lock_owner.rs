@@ -1,7 +1,7 @@
-//! The questions whose the backend lock on a root's state is
-//! (`docs/gcp-root-locks.md`) meet a fault: the Store's is the run's own,
-//! Cloud Run's ends the look and leaves the lock, and no lock goes on what
-//! was known before a pause.
+//! Check lock ownership again after a pause. Handle Store errors within the run
+//! and leave the lock intact if the Cloud Run lookup fails.
+//!
+//! See `engineering/gcp-recovery.md#root-backend-locks`.
 
 use sandcastle_core::{
     clock::Clock,

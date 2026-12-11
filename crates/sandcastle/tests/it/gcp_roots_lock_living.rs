@@ -1,8 +1,9 @@
-//! The lock of a start of Sandcastle's that lives (`docs/gcp-root-locks.md`):
-//! the run that meets it waits, on the clock, until it is given back or its
-//! start is dead. That start tells by itself whether it lives, whatever
-//! became of its run's record. One that outlives the wait is
-//! [`super::gcp_roots_foreign_lock`]'s.
+//! Wait for a live holder to release its lock or die. Determine liveness
+//! independently of the run record.
+//!
+//! See [`super::gcp_roots_foreign_lock`] for a holder that outlives the wait.
+//!
+//! See `engineering/gcp-recovery.md#root-backend-locks`.
 
 use std::time::Duration;
 

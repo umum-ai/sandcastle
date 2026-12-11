@@ -1,7 +1,7 @@
-//! The last text of a PR's reply (docs/app.md): once an apply has ended and
-//! the passes it caused are over, the comment on GitHub shows its outcome,
-//! whichever of the passes that overlapped wrote it last, and whenever GitHub
-//! made an edit whose answer was lost.
+//! The final PR reply must show the apply outcome even when passes overlap or
+//! GitHub applies an edit after losing the response.
+//!
+//! See `engineering/interfaces.md`.
 
 use axum::http::StatusCode;
 use sandcastle_core::replies::{self, POST_GRACE};

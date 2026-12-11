@@ -1,14 +1,11 @@
-//! 49's failure on Google Cloud (`docs/gcp-recovery.md`): Cloud Run reports
-//! a create's execution cancelled, then runs its container, which takes the
-//! lease, applies and creates the staging's service, and is stopped before
-//! the state records it. The next start counts it dead and its replay
-//! removes that service (the instance's deployer created it since the
-//! seq's first start) at the `uid` found, then applies: `ready`, one
-//! service. A labelled service no start created stays and ends the seq
-//! `needs_attention`, as does one replaced under its name meanwhile. The
-//! same holds of the migration job the stack declares: the dead start's own
-//! is removed by its identity, another stays and is named with its own
-//! commands.
+//! Replay removes only services and jobs left outside state by the interrupted
+//! deployment.
+//!
+//! A cancelled container starts late and creates a resource before state is
+//! written. Check the deployer, creation time and UID before deletion. A
+//! foreign or replaced resource stays and requires attention.
+//!
+//! See `engineering/gcp-recovery.md`.
 
 use std::{sync::Arc, time::Duration};
 

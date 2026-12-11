@@ -1,5 +1,5 @@
 //! The outside reads of a run, asked again after a fault that may pass
-//! (`docs/builds.md`, "The reads of a run").
+//! (`engineering/staging.md#retrying-external-reads`).
 //!
 //! Only what runs inside [`reading`] (one execution of a staging,
 //! `Converge::run`, or of the roots, `RootRun` and `DriftExecution`) asks

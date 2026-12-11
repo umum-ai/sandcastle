@@ -11,7 +11,7 @@ repos:
       - id: check-xml
       - id: mixed-line-ending
         stage_fixed: true
-        # the recorded data is kept as the adapters stored it, byte for byte (docs/upgrades.md)
+        # the recorded data is kept as the adapters stored it, byte for byte (engineering/release.md#upgrade-checks)
         exclude: ^recorded/
       - id: end-of-file-fixer
         stage_fixed: true

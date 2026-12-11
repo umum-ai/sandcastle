@@ -1,9 +1,5 @@
-//! The stand's stack repository, `demo/repos/demo/infra`: each ref's tree
-//! read by the product's closure and digest, as a create's trust check
-//! reads it on the stand (the stand's config, each ref's tree and the
-//! remote modules of `demo/modules` as the fake GitHub serves them, at its
-//! SHAs; no tofu). Each ref shows one case of the stand's walk
-//! (demo/stacks.md), with the outcome it states.
+//! Verify trust, approval and deployment against the trees and commits
+//! that the fake GitHub serves from `demo/repos`.
 
 use crate::common;
 use crate::handler;
@@ -25,6 +21,7 @@ use serde_json::json;
 use handler::{FAKE, approve_variant, as_approver, create, refused, stack_change, stand_harness};
 
 mod providers;
+mod refusals;
 
 fn closure_of(r: &str) -> anyhow::Result<Closure> {
     stand::stack(&stand::config(), &stand::Fake::load(), r)
@@ -66,15 +63,6 @@ const REFS: [&str; 13] = [
     "remote-registry",
     "remote-other-host",
     "tf-module",
-];
-
-/// The refs the trust check refuses.
-const REFUSED: [&str; 5] = [
-    "remote-module",
-    "escaping-module",
-    "remote-unlisted",
-    "remote-registry",
-    "remote-other-host",
 ];
 
 #[test]
@@ -217,20 +205,9 @@ fn remote_unlisted_is_not_in_repos(config: &Config) {
 
 /// The refs that cannot be approved, with the messages a create gets.
 fn refused_refs_say_why() {
-    for r in REFUSED {
-        assert!(closure_of(r).is_err(), "{r}");
+    for (r, expected) in refusals::STACK {
+        assert_eq!(format!("{:#}", closure_of(r).unwrap_err()), expected, "{r}");
     }
-    let refused = |r: &str| format!("{:#}", closure_of(r).unwrap_err());
-    assert!(
-        refused("remote-module").starts_with(
-            "stack/remote.tf: module \"remote\" has the source \"git::https://github.com/demo/modules.git//notice?ref=v1\": its ref must be a full commit SHA"
-        )
-    );
-    let escaping = refused("escaping-module");
-    assert_eq!(
-        escaping,
-        "stack/escaping.tf: module \"escaping\" has the source \"../../outside\", which leaves the repository"
-    );
 }
 
 /// `read-outside`: the file it reads is in its tree, not in its closure.
@@ -283,17 +260,10 @@ fn every_pinned_sha_is_a_commit_of_the_module_repository() {
     assert!(pinned >= 4, "{pinned}");
 }
 
-const INFRA: &str = "## The stack: `demo/infra`";
-const WEB: &str = "## The service module: `demo/web`";
-
-/// The stand's refs as a create meets them: the config `stack_control`
-/// writes and every ref's tree and SHA as the fake GitHub serves them, on
-/// the real handler and converge (no tofu, no stand). Each pinned ref
-/// waits for an approval listing its `demo/modules` commit under the
-/// stack's component; each refusing ref of `demo/infra` and of `demo/web`
-/// fails at `trust` with exactly the message demo/stacks.md states for it.
+/// Pinned dependencies require approval. Invalid sources fail at trust
+/// before an unlisted repository can be queried.
 #[tokio::test]
-async fn each_stand_ref_creates_as_demo_readme_states() {
+async fn pinned_modules_need_approval_and_invalid_sources_fail_at_trust() {
     let h = stand_harness(&stand::yaml());
     let web = h.settings.github.web.clone().unwrap();
     let mut ids = BTreeSet::new();
@@ -319,10 +289,10 @@ async fn each_stand_ref_creates_as_demo_readme_states() {
     }
     assert_eq!(ids.len(), 2);
 
-    for r in REFUSED {
+    for (r, expected) in refusals::STACK {
         stack_change(&h, r);
         let message = refused(&h, json!({})).await;
-        assert_eq!(message, stand::trust_message(INFRA, r), "{r}");
+        assert_eq!(message, expected, "{r}");
     }
     let asked = h.github.resolves.lock().unwrap().clone();
     let fetched = h.github.fetches.lock().unwrap().clone();
@@ -332,9 +302,9 @@ async fn each_stand_ref_creates_as_demo_readme_states() {
 
     // web's refusing refs, on the stack's main
     stack_change(&h, "main");
-    for r in ["remote-module", "escaping-module"] {
+    for (r, expected) in refusals::WEB {
         let message = refused(&h, json!({"web": r})).await;
-        assert_eq!(message, stand::trust_message(WEB, r), "web={r}");
+        assert_eq!(message, expected, "web={r}");
         assert!(
             message.starts_with("the service web (demo/web): "),
             "{message}"
@@ -354,15 +324,13 @@ async fn approved(h: &common::Harness, overrides: serde_json::Value) -> (Approva
     (approval, h.run("walk", waiting.seq).await)
 }
 
-/// Every other fixed ref of the stand, created as `demo-agent` on the real
-/// handler and converge with the stand's config (builds, applies and probes
-/// the harness's doubles; the module refs of `demo/modules` are those the
-/// pinned stack refs above reach): the stack's refs that wait do so on
-/// ids of their own and, approved, reach the end the doubles give (ready;
-/// `read-outside` fails at apply, as demo/stacks.md states);
-/// `outside-change` needs no approval once `main` is approved; web's
-/// `module-change` waits on the service's component alone; every ref of
-/// web, hello and site resolves to the fake's SHA and passes trust.
+/// Check approvals and pinned commits for the remaining stand fixtures through
+/// the real handler and converge.
+///
+/// Each distinct stack change gets its own approval. After approval,
+/// `read-outside` fails at apply. A change outside the closure needs no
+/// approval. A web module change requires only service approval. Check each
+/// service ref against the fake GitHub commit.
 #[tokio::test]
 async fn each_other_stand_ref_creates_on_the_handler_and_converge() {
     let h = stand_harness(&stand::yaml());

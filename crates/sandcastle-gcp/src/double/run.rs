@@ -10,7 +10,7 @@
 //! gives the job a new `etag`, its `uid`, labels and `generation` kept). The
 //! request's `etag` is documented as a guard and is none: Cloud Run ignored
 //! one no longer current and one that never was (2026-12-10,
-//! `contract_stale_etag` in `docs/gcp-tests.md`), and so does the double.
+//! `contract_stale_etag` in `engineering/contracts.md#the-contract-tests`), and so does the double.
 //! Further as documented:
 //! `jobs.executions.get` (404 for an unknown one), `jobs.executions.list`
 //! (in pages, by `nextPageToken`, as its tasks' list), `jobs.executions.cancel` (`POST

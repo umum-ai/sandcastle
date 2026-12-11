@@ -1,4 +1,4 @@
-//! The module closure of a stack or service component (`docs/trust.md`).
+//! The module closure of a stack or service component (`engineering/staging.md`).
 //!
 //! A change in a transitive dependency can change what runs with deployer
 //! rights. Follow local module calls within each repository and permit

@@ -1,7 +1,7 @@
-//! A fault of the Store in a drift run (docs/root-drift.md), which no pass
-//! starts again: it asks again itself, and each root shows what its one plan
-//! gave; the Store down for longer ends it as the death of its process does,
-//! what it kept staying. Held at every call the run makes to the Store.
+//! Inject a fault at each Store call during drift. Retry the call without
+//! repeating a plan. Preserve saved results through a prolonged outage.
+//!
+//! See `engineering/roots.md#drift`.
 
 use std::sync::Arc;
 

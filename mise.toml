@@ -6,7 +6,7 @@ opentofu = "1.13.11"
 "github:docker/buildx" = { version = "0.39.1", bin = "buildx" }
 # The Google Cloud stand copies its instance image from ghcr by digest (gcp-up.sh).
 crane = "0.22.0"
-# demo/gcp.md's walk and inventory read JSON with it; so do the tests that run them.
+# The Google Cloud stand inventory and its tests read JSON with jq.
 jq = "1.8.2"
 # The commit hooks of .pre-commit-config.yaml, which the gate also runs over every file.
 prek = "0.6.1"
@@ -26,18 +26,18 @@ run = "./scripts/ci.sh test unit"
 [tasks."test:acceptance"]
 run = "./scripts/ci.sh test acceptance"
 
-# Makes the recorded data of the version in the code again, `recorded/<version>/` (docs/upgrades.md).
+# Makes the recorded data of the version in the code again, `recorded/<version>/` (engineering/release.md#upgrade-checks).
 [tasks.record]
 env = { SANDCASTLE_RECORD = "1" }
 run = "./scripts/ci.sh test acceptance the_code_writes_what_its_recording_holds"
 
 # The gcp adapter's contract tests against SANDCASTLE_GCP_TEST_PROJECT, never run by the gate, only on the owner's request:
-# `mise run contract -- [point…]` (docs/gcp-tests.md, "The contract tests").
+# `mise run contract -- [point…]` (engineering/contracts.md#the-contract-tests).
 [tasks.contract]
 run = "./scripts/contract.sh"
 
 # The end-to-end tests of the assembled product against the stand of EPIC_ID that is up, never run by
-# the gate, only on the owner's request: `mise run e2e -- [name…]` (docs/e2e.md).
+# the gate, only on the owner's request: `mise run e2e -- [name…]` (engineering/testing.md#end-to-end-tests).
 [tasks.e2e]
 run = "./scripts/stack-e2e.sh"
 

@@ -1,6 +1,7 @@
-//! A failed apply records the error and invalidates the set. A pass cannot
-//! rerun an interrupted apply safely. Roots with no recorded outcome must
-//! wait for an approver (`docs/root-applies.md`).
+//! A failed apply records the error and invalidates the set. An interrupted
+//! apply cannot safely restart. Roots without an outcome wait for an approver.
+//!
+//! See `engineering/roots.md#run-recovery`.
 
 use crate::common::{
     root_plans::FakePlans,

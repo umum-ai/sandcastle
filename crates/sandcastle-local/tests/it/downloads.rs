@@ -1,6 +1,6 @@
-//! The download of an `IaC` binary from its publisher, on the real client
-//! over HTTP ([`HttpFetch`]): in a run a read asked again (`docs/builds.md`,
-//! "The reads of a run"), outside one a single request.
+//! Exercise binary downloads through [`HttpFetch`]. Only reads inside a
+//! run can retry a transient failure.
+//! See `engineering/staging.md#retrying-external-reads`.
 
 use std::{
     path::{Path, PathBuf},

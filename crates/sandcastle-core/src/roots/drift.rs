@@ -6,8 +6,7 @@
 //! `roots/drift/<owner>.<repo>`, each write conditional on the generation
 //! read, so overlapping reports keep every entry; one publisher
 //! ([`super::drift_issue`]) renders the repository's drift issue and the
-//! commits' statuses from it. Nothing is recorded on Google Cloud, where no
-//! root runs.
+//! commits' statuses from it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

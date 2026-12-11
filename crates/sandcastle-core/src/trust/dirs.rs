@@ -1,5 +1,5 @@
 //! What an approval records of each directory it approves, and how a
-//! pending approval is shown against those records (`docs/trust.md`).
+//! pending approval is shown against those records (`engineering/staging.md`).
 //!
 //! Every directory of every component an approval approves (its own
 //! `directories` and its remote modules', the whole closure) gets a record

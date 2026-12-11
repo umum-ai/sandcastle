@@ -1,7 +1,8 @@
-//! Faults of the Store in the runs of the long-lived roots on Google Cloud
-//! (`docs/gcp-roots.md`): an apply waits one out from its first read on, no
-//! tool starts before the start's own record is there, and a saved plan is
-//! applied only by a run that still holds its lease then.
+//! Apply retries Store faults from its first read. Require a durable start
+//! record before running a tool and a current lease before applying a saved
+//! plan.
+//!
+//! See `engineering/roots.md#run-recovery`.
 
 use sandcastle_core::roots::keys;
 use sandcastle_gcp::double::{

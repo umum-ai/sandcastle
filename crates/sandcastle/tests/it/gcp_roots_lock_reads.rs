@@ -1,7 +1,7 @@
-//! The read of the lock a dead start may have left on a root's state on
-//! Google Cloud (`docs/gcp-root-locks.md`) meets a fault: one that passes is
-//! asked again and the plan is as without it; a lock that cannot be read
-//! stays, and the tool's own message stands.
+//! Retry transient backend lock reads. Preserve an unreadable lock and report
+//! the tool's own error.
+//!
+//! See `engineering/gcp-recovery.md#root-backend-locks`.
 
 use std::time::Duration;
 

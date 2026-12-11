@@ -1,6 +1,5 @@
-//! The `IaC` binary an execution runs (`docs/bundles.md`): the
-//! shipped `tofu`, a binary kept in the instance's data, or one downloaded
-//! from the release source, verified, then kept.
+//! Select the shipped `tofu`, a cached `IaC` binary or a verified download.
+//! See `engineering/staging.md`.
 //!
 //! - A download comes from the binary's release source, laid out as its
 //!   publisher lays it out ([`urls`]): `OpenTofu`'s `iac_releases`, `HashiCorp`'s

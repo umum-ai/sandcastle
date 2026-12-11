@@ -1,7 +1,7 @@
-//! A late container on Google Cloud (`docs/gcp-recovery.md`): Cloud Run
-//! may report an execution cancelled and still start its container. A
-//! start the pass counted dead is fenced by its launch key, the lease
-//! naming its successor's.
+//! Cloud Run can start a cancelled execution late. The successor's launch key
+//! prevents the stale container from taking the lease.
+//!
+//! See `engineering/gcp-recovery.md`.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 

@@ -1,7 +1,7 @@
-//! A drift plan asked for, its findings in the drift issue as soon as its
-//! run ends, under `serve`'s own loop (docs/root-drift.md): each link read
-//! from the issue's body answers the output it names, the entry's while it
-//! stands and after a later plan replaced or cleared it.
+//! Check that the `serve` loop publishes drift findings on completion and that
+//! output links survive later updates or removal from the issue.
+//!
+//! See `engineering/roots.md#drift`.
 
 use crate::common::{root_plans::FakePlans, roots_world::PLATFORM};
 

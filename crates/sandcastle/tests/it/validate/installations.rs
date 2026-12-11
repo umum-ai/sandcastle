@@ -1,7 +1,7 @@
-//! The installations of the GitHub App are no part of `validate`: it runs
-//! offline (its context holds no GitHub and no instance), so a config whose
-//! repositories span two installations, which `approve-config` refuses on
-//! `gcp` (docs/trust.md), passes it.
+//! Offline `validate` accepts repositories across App installations. Google
+//! Cloud checks that constraint at config approval.
+//!
+//! See `engineering/staging.md`.
 
 use super::*;
 

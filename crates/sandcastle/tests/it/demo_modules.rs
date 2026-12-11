@@ -64,7 +64,7 @@ fn each_ref_of_a_service_with_a_module_shows_its_case() {
         );
         // each refusal's message as a create gets it, prefixed by the
         // service and its repository: demo_infra's
-        // each_stand_ref_creates_as_demo_readme_states
+        // pinned_modules_need_approval_and_invalid_sources_fail_at_trust
     }
 }
 

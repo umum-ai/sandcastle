@@ -1,4 +1,4 @@
-# A release and its rehearsal (docs/release.md). A tag v<version> of the code's
+# A release and its rehearsal (engineering/release.md). A tag v<version> of the code's
 # version publishes: the binaries, their checksums, the adopter's documents,
 # the image. A push to rehearsal/**, or a run by hand on a branch, makes the
 # same builds and the stand's image on top, and publishes nothing. The jobs

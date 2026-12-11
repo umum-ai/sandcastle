@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The end-to-end tests of the assembled product (docs/e2e.md), against the
+# The end-to-end tests of the assembled product (engineering/testing.md#end-to-end-tests), against the
 # stand of EPIC_ID that is up (the stack-e2e of t3.json, `mise run e2e`): it
 # starts no stand and stops none.
 #
@@ -7,7 +7,7 @@
 #
 # The names run those tests, no name runs all, one at a time; --list prints
 # the names chosen and runs nothing. A contract_… name is a point of the gcp
-# adapter's contract tests (docs/gcp-tests.md), which needs no stand: its log
+# adapter's contract tests (engineering/contracts.md#the-contract-tests), which needs no stand: its log
 # is kept in EPIC_EVIDENCE when that is set. The last lines of a run name every
 # test and point that did not pass, each with one line of cause, or say that
 # all passed. Exits 1 when a test failed or the stand is not up, 2 for a name
@@ -128,7 +128,7 @@ if ((${#chosen[@]})); then
 fi
 if ((${#points[@]})); then
   status=0
-  CONTRACT_LOGS="${EPIC_EVIDENCE:-docs/contract}" scripts/contract.sh "${points[@]}" 2>&1 | tee "$out/contract" || status=$?
+  CONTRACT_LOGS="${EPIC_EVIDENCE:-engineering/contract}" scripts/contract.sh "${points[@]}" 2>&1 | tee "$out/contract" || status=$?
   red+="${red:+$'\n'}$(unpassed "$out/contract" "$status" contract "${points[@]}")"
 fi
 ran=$((${#chosen[@]} + ${#points[@]}))
