@@ -243,6 +243,10 @@ pub type Dispatch<'a> = dyn FnMut(Option<u64>) -> Result<()> + Send + 'a;
 pub trait Builder: Send + Sync {
     /// A composite selects one implementation per output. Recovery requests
     /// the recorded owner. Single implementations return themselves implicitly.
+    ///
+    /// # Errors
+    ///
+    /// When the recorded builder connection is unavailable.
     fn select(&self, _output: Output, _owner: Option<&str>) -> Result<Option<&dyn Builder>> {
         Ok(None)
     }
@@ -272,6 +276,10 @@ pub trait Builder: Send + Sync {
     }
 
     /// Resolve storage by the immutable reference, including retired repositories.
+    ///
+    /// # Errors
+    ///
+    /// When the repository no longer has a configured connection.
     fn image_store(&self, _reference: &str) -> Result<Option<&dyn Images>> {
         Ok(None)
     }

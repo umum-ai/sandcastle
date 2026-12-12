@@ -69,7 +69,7 @@ async fn omitted_builder_requires_actions_access_on_either_host() {
             assert!(format!("{error:#}").contains(expected), "{error:#}");
         }
     }
-    settings.builder.buildx = Some(Buildx {});
+    settings.builder.buildx = Some(Buildx);
     assert!(
         gcp::start(settings, &stand.world())
             .err()
@@ -228,7 +228,7 @@ async fn lost_dispatch_and_transient_poll_recover_on_docker_then_switch_and_clea
     );
     let previous = vec![settings];
     let buildx = Builders {
-        buildx: Some(Buildx {}),
+        buildx: Some(Buildx),
         previous,
         ..Builders::default()
     };
@@ -298,7 +298,7 @@ async fn changing_the_default_after_publication_recovers_the_original_attempt() 
     }
     h.executor.kill(&id);
     let switched = Builders {
-        buildx: Some(Buildx {}),
+        buildx: Some(Buildx),
         previous: vec![settings],
         ..Builders::default()
     };
@@ -418,7 +418,7 @@ async fn one_key_selects_each_builder_including_previous_connections() {
     assert_eq!(h.buildx.builds().len(), 1);
 
     let mut both = actions(h.data.path());
-    both.buildx = Some(Buildx {});
+    both.buildx = Some(Buildx);
     let mut previous = explicit;
     previous.previous.push(both.clone());
     for config in [both, previous] {

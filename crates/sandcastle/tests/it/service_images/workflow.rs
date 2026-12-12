@@ -158,5 +158,6 @@ async fn api(State(state): State<Arc<Workflow>>, request: Request) -> Response {
         }
         _ => panic!("{path}"),
     };
+    drop(build);
     Json(value).into_response()
 }

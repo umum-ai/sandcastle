@@ -1,6 +1,8 @@
-//! Composition for every instance process. Hosting supplies capabilities,
-//! including the existing asset path. Only instance builder settings choose
-//! an image executor. A retained connection can finish earlier claims.
+//! Builder selection for every instance process.
+//!
+//! The host supplies the asset exporter and delivery capabilities.
+//! Instance settings select the image executor. Retained connections
+//! let earlier claims finish after a switch.
 
 mod delivery;
 mod google;

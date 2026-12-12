@@ -1,11 +1,22 @@
 //! Operator settings. No tokens or service-controlled workflow references.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 /// Local `Buildx` takes no extra settings.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Buildx {}
+#[derive(Debug, Clone)]
+pub struct Buildx;
+
+impl<'de> Deserialize<'de> for Buildx {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let options = serde_yaml::Mapping::deserialize(d)?;
+        if !options.is_empty() {
+            return Err(serde::de::Error::custom(
+                "unexpected Buildx settings, use buildx: {}",
+            ));
+        }
+        Ok(Self)
+    }
+}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]

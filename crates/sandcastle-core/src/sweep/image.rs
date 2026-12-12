@@ -51,7 +51,7 @@ impl ImageSweep<'_> {
         let repository = id.split_once('@').map_or("", |(repo, _)| repo);
         if self.repository != repository {
             self.listed = None;
-            self.repository = repository.to_owned();
+            repository.clone_into(&mut self.repository);
         }
         // Only an image of this instance that carries tags Sandcastle
         // issued for it, and only those tags; of a destroyed incarnation,
