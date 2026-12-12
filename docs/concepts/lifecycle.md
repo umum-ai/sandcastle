@@ -38,10 +38,10 @@ service. An update can reuse a previous build of the **same live staging**
 when the build inputs match. Other stagings get their own artifacts and
 state. BuildKit can share its layer cache across builds.
 
-Local builds run on your Docker host. Google Cloud instances use Cloud
-Build by default. The operator can select [GitHub Actions for service
-images](../how-to/github-actions.md). Only the dedicated workflow
-repository needs Actions enabled. Use staging artifacts for testing
+Local builds run on your Docker host. Google Cloud instances use
+[GitHub Actions](../how-to/github-actions.md) for service images by
+default. The operator can select Cloud Build for images. Cloud Build
+always handles asset bundles on Google Cloud. Use staging artifacts for testing
 only. Sandcastle has no production promotion step.
 
 Before applying the stack, Sandcastle saves the code and inputs for that

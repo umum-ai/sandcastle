@@ -90,6 +90,9 @@ an interrupted dispatch it looks up the workflow by its unique run name.
 The workflow runs as the builder through Workload Identity Federation.
 Keep the dispatch token out of both secret lists and the GitHub App.
 
+GitHub Actions is the default for service images. The stand explicitly
+selects Cloud Build because its fake GitHub serves no workflows.
+
 **Secret delivery.** The deployer rechecks metadata before submitting.
 Each [fetch step](../crates/sandcastle-gcp/src/build/secrets.rs) runs as
 the builder and writes one distinct source to a build-local volume.

@@ -115,6 +115,7 @@ impl Install {
         let keys = keys.to_str().context("a path that is no text")?.to_owned();
         output(QUICK, &mut command(&binary, &["app-key", "--data", &keys])).await?;
         let app = json!({
+            "image_builder": {"kind": "cloud_build"},
             "github_url": "https://github.invalid/api/v3",
             "github_web": "https://github.invalid",
             "github_app_id": "1",

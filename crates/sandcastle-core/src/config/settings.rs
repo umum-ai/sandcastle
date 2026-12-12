@@ -1,8 +1,10 @@
 //! The instance settings: the local file `serve`, `reconcile` and `converge`
 //! start from.
 
+use std::collections::BTreeMap;
+
 use anyhow::Context;
-use serde::Deserialize;
+use serde::{Deserialize, de::IntoDeserializer};
 
 use super::{Client, Cloud, GitHub, LocalCloud, url};
 
@@ -81,7 +83,7 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// When the settings have no `cloud.gcp`.
+    /// When `cloud.gcp` is missing or the workflow settings are invalid.
     pub fn gcp(&self) -> anyhow::Result<&GcpCloud> {
         let gcp = self
             .cloud
@@ -100,7 +102,7 @@ impl Settings {
                     .split_once('/')
                     .is_some_and(|(owner, repo)| part(owner) && part(repo))
                     && actions.branch.split('/').all(part),
-                "image_builder needs an owner/repo and branch"
+                "image_builder defaults to github_actions and requires repo (owner/repo), branch and token_secret, or set kind to cloud_build"
             );
             let token = &actions.token_secret;
             anyhow::ensure!(
@@ -183,16 +185,38 @@ pub struct GcpCloud {
     pub read_state: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "BTreeMap<String, String>")]
 pub enum ImageBuilder {
-    #[default]
     CloudBuild,
     GithubActions(Actions),
 }
 
+impl Default for ImageBuilder {
+    fn default() -> Self {
+        // Settings::gcp checks the required workflow details before use.
+        Self::GithubActions(Actions::default())
+    }
+}
+
+impl TryFrom<BTreeMap<String, String>> for ImageBuilder {
+    type Error = String;
+
+    fn try_from(mut fields: BTreeMap<String, String>) -> Result<Self, Self::Error> {
+        match fields.remove("kind").as_deref() {
+            Some("cloud_build") if fields.is_empty() => Ok(Self::CloudBuild),
+            Some("cloud_build") => Err("cloud_build takes no workflow settings".into()),
+            None | Some("github_actions") if fields.is_empty() => Ok(Self::default()),
+            None | Some("github_actions") => Actions::deserialize(fields.into_deserializer())
+                .map(Self::GithubActions)
+                .map_err(|e: serde::de::value::Error| format!("image_builder github_actions: {e}")),
+            Some(kind) => Err(format!("unknown image_builder kind {kind}")),
+        }
+    }
+}
+
 /// The trusted workflow repository and its separate dispatch credential.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Actions {
     pub repo: String,

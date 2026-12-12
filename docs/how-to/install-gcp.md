@@ -112,8 +112,11 @@ approvers    = "alice bob"
 env_secrets  = ["demo-secret"]
 ```
 
-The default builder is Cloud Build. To run image builds on GitHub
-instead, follow [Build service images with GitHub Actions](github-actions.md).
+GitHub Actions is the default image builder. Before the first apply,
+[prepare the workflow and add its settings](github-actions.md).
+After the first apply, set the three repository variables in that guide.
+To use Cloud Build instead, add only `image_builder = { kind = "cloud_build" }`
+to the file and skip the workflow setup.
 
 For your own stack, omit `env_secrets` if unused. Grant only the
 `build_secrets`, `read_state` and `root_states` you need. See

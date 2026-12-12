@@ -97,6 +97,9 @@ Actions runners, including test images derived from `hello`. Publish to
 GHCR and pull from there. Build the release matrix for releases and only
 the required architecture for stands and QA.
 
+On Google Cloud, default to GitHub Actions for service images. Use Cloud
+Build for images only when the operator explicitly selects it.
+
 ## 21. Smoke tests
 
 Use fast live QA for the new work that could fail on a real stand. Leave

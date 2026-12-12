@@ -232,7 +232,10 @@ jobs alone. Each finishes on the image it started with.
 
 1. Unpack the new archive separately. Update the module's `*.tf` files and
    `.terraform.lock.hcl` in your existing `bootstrap/gcp` directory. Preserve
-   your own backend configuration and variables.
+   your own backend configuration and variables. If `image_builder` is
+   missing, [configure GitHub Actions](github-actions.md) or add
+   `image_builder = { kind = "cloud_build" }` to `instance.auto.tfvars`
+   to keep building images with Cloud Build.
 2. Install the new CLI on your workstation. From the parent of
    `bootstrap/`, copy the new Linux AMD64 image by digest.
 
@@ -295,8 +298,8 @@ design idle staging services to scale to zero.
 | `serve` | Active requests, including open MCP streams. The service scales between zero and one instance. |
 | Reconcile job | Scheduled runs every 5 minutes and additional passes for root operations. |
 | Converge and roots jobs | Execution time, up to 1 hour per converge task and 6 hours per roots task. Cleanup also uses the converge job. |
-| Cloud Build | Asset builds and, by default, image builds. |
-| GitHub Actions | Image builds when [configured](github-actions.md). |
+| GitHub Actions | [Service image builds](github-actions.md) by default. |
+| Cloud Build | Asset builds and any image builds assigned to Cloud Build. |
 | Your stack | Services, databases and traffic until successful destruction. Check failed and blocked stagings first. |
 | Artifact Registry | Staging images and assets, plus instance images. Remove obsolete instance images from `<prefix>-instance` after upgrading and draining old jobs. |
 | Buckets | States, records, logs and saved plans. Staging states go with their stagings. Records and logs can accumulate. |

@@ -3,26 +3,28 @@
 # from the App and unavailable to builds and user-configured environments.
 variable "image_builder" {
   type        = map(string)
-  description = "Image builder kind (cloud_build or github_actions). For Actions also set repo, repository_id, branch and token_secret."
-  default     = { kind = "cloud_build" }
+  description = "Image builds default to github_actions. Supply repo, repository_id, branch and token_secret or select cloud_build."
+  default     = { kind = "github_actions" }
   nullable    = false
 
   validation {
     condition = try(
-      var.image_builder.kind == "cloud_build" ? length(var.image_builder) == 1 : (
-        var.image_builder.kind == "github_actions" && length(var.image_builder) == 5 &&
+      lookup(var.image_builder, "kind", "github_actions") == "cloud_build" ? length(var.image_builder) == 1 : (
+        lookup(var.image_builder, "kind", "github_actions") == "github_actions" &&
+        length(merge({ kind = "github_actions" }, var.image_builder)) == 5 &&
         can(regex("^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$", var.image_builder.repo)) &&
         can(regex("^[1-9][0-9]*$", var.image_builder.repository_id)) &&
         can(regex("^[A-Za-z0-9_-][A-Za-z0-9_./-]*$", var.image_builder.branch)) &&
         can(regex("^[A-Za-z0-9_-]{1,255}$", var.image_builder.token_secret))
       ), false
     )
-    error_message = "Set kind to cloud_build alone or github_actions with repo (owner/name), numeric repository_id, branch and token_secret (secret ID)."
+    error_message = "The default github_actions image builder requires repo (owner/name), numeric repository_id, branch and token_secret (secret ID). For Cloud Build set only kind = cloud_build."
   }
 }
 
 locals {
-  actions = var.image_builder.kind == "github_actions" ? { images = var.image_builder } : {}
+  image_builder = merge({ kind = "github_actions" }, var.image_builder)
+  actions       = local.image_builder.kind == "github_actions" ? { images = local.image_builder } : {}
 }
 
 resource "google_secret_manager_secret_iam_member" "dispatch" {

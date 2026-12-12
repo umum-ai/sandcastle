@@ -206,6 +206,7 @@ fn bootstrapped(shims: &Shims, dir: &std::path::Path) -> String {
     assert_eq!(vars["prefix"], "sc-e4edd498");
     assert_eq!(vars["labels"], serde_json::json!({"sandcastle-stand": A}));
     assert_eq!(vars["github_url"], GITHUB_URL);
+    assert_eq!(vars["image_builder"]["kind"], "cloud_build");
     assert_eq!(vars["approvers"], "demo-approver");
     assert!(
         vars["github_app_key"]

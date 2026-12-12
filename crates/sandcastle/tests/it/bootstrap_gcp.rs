@@ -420,6 +420,16 @@ fn serve_scales_to_zero_with_cpu_only_during_requests() {
 #[test]
 fn github_actions_only_grants_the_selected_workflow_the_builder_identity() {
     let blocks = blocks();
+    let variable = blocks
+        .iter()
+        .find(|b| b.identifier.as_str() == "variable" && b.labels[0].as_str() == "image_builder")
+        .unwrap();
+    assert!(attr(&variable.body, "default").contains("\"github_actions\""));
+    assert!(
+        local(&blocks, "image_builder")
+            .to_string()
+            .contains("github_actions")
+    );
     let grant = resource(&blocks, "google_service_account_iam_member", "workflow");
     assert_eq!(attr(grant, "for_each"), "local.actions");
     assert_eq!(

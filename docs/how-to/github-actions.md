@@ -1,7 +1,8 @@
 # Build service images with GitHub Actions
 
-Use this option for a [Google Cloud instance](install-gcp.md). The operator
-chooses one image builder for all stagings. Both builders publish Linux
+GitHub Actions is the default image builder for a
+[Google Cloud instance](install-gcp.md). The operator chooses one
+image builder for all stagings. Both builders publish Linux
 amd64 images to the instance's Artifact Registry. Cloud Build handles
 `output: assets` in either case. Local instances use Docker Buildx.
 
@@ -40,14 +41,15 @@ read it. Keep it out of `env_secrets` and `build_secrets`. Rotate it by
 adding a new secret version before the token expires. The GitHub App
 keeps its existing permissions.
 
-## Select the builder
+## Configure the default builder
 
 Add this block to `bootstrap/gcp/instance.auto.tfvars` with your values.
-Use the secret's name here. Keep the token value out of the file.
+Omit `kind` or set it to `"github_actions"`. The four fields below are
+required in either case. Use the secret's name and keep its value out of
+the file.
 
 ```hcl
 image_builder = {
-  kind          = "github_actions"
   repo          = "acme/images"
   repository_id = "123456789"
   branch        = "main"
@@ -55,7 +57,9 @@ image_builder = {
 }
 ```
 
-Run `tofu -chdir=bootstrap/gcp apply` and review the plan before confirming.
+For a new installation, return to the [bootstrap step](install-gcp.md#4-apply-the-bootstrap)
+and run its first apply. For an existing instance, run
+`tofu -chdir=bootstrap/gcp apply` and review the plan before confirming.
 The bootstrap sets up Workload Identity Federation for this repository
 ID, workflow path, branch and dispatch event. It grants the workflow the
 builder identity. The runner needs no service account key.
@@ -81,8 +85,10 @@ If dispatch fails, check the workflow path, branch and token permissions.
 For an authentication failure on the runner, check the three variables
 and repository ID. A failed workflow stops the build.
 
-Before changing repositories or switching back, let outstanding workflows
-and staging runs finish. To restore Cloud Build, set
+## Select Cloud Build
+
+Before changing repositories or builders, let outstanding workflows
+and staging runs finish. To use Cloud Build, replace the block with
 `image_builder = { kind = "cloud_build" }` and apply again. This removes
 the workflow's access to the builder. Revoke the dedicated token when you
 no longer need it.

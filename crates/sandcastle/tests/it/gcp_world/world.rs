@@ -94,6 +94,7 @@ pub fn settings(secrets: &Path, github: &str) -> Settings {
 cloud:
   adapter: gcp
   gcp: {{project: {PROJECT}, region: {REGION}, secrets: '{secrets}', store_bucket: store,
+        image_builder: {{kind: cloud_build}},
         state_bucket: {STATE}, images_repository: {IMAGES}, source_bucket: {SOURCE},
         instance: {INSTANCE}, converge_job: converge, roots_job: roots,
         reconcile_job: reconcile,

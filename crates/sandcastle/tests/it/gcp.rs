@@ -90,6 +90,7 @@ async fn serve_on_gcp_settings_approves_a_config_and_signs_in() {
 cloud:
   adapter: gcp
   gcp: {{project: p, region: europe-west1, secrets: {secrets:?}, store_bucket: store,
+        image_builder: {{kind: cloud_build}},
         state_bucket: state, images_repository: images, source_bucket: source, instance: sc,
         converge_job: converge, roots_job: roots, reconcile_job: reconcile, roots_account: l@p.iam.gserviceaccount.com,
         service_account: s@p.iam.gserviceaccount.com, deployer_account: d@p.iam.gserviceaccount.com,

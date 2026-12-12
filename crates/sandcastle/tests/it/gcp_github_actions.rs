@@ -22,14 +22,14 @@ const LOG: &str = "https://github.com/acme/images/actions/runs/41";
 const TOKEN: &str = "dispatch-only";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn github_actions_builds_only_images_and_reuses_then_removes_the_digest() {
+async fn github_actions_by_default_builds_only_images_and_reuses_then_removes_the_digest() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let calls = Arc::new(Mutex::new(Vec::new()));
     let config = built_with(&two_services(), "hello", "pkg", "pkg: builder-access-token");
     let stand = Stand::configured(&config, |settings, google, fake| {
         settings.github.url = format!("http://{}", listener.local_addr().unwrap());
         settings.cloud.gcp.as_mut().unwrap().image_builder = serde_json::from_value(json!({
-            "kind":"github_actions","repo":"acme/images","branch":"main","token_secret":"dispatch"
+            "repo":"acme/images","branch":"main","token_secret":"dispatch"
         }))
         .unwrap();
         google.secrets.add(PROJECT, "dispatch", TOKEN);
@@ -120,6 +120,18 @@ fn github_actions_requires_a_repository_and_an_isolated_credential() {
         settings.gcp().unwrap().image_builder,
         ImageBuilder::CloudBuild
     ));
+    settings.cloud.gcp.as_mut().unwrap().image_builder = ImageBuilder::default();
+    assert!(matches!(
+        settings.cloud.gcp.as_ref().unwrap().image_builder,
+        ImageBuilder::GithubActions(_)
+    ));
+    assert!(
+        settings
+            .gcp()
+            .unwrap_err()
+            .to_string()
+            .contains("github_actions")
+    );
     for (repo, token) in [
         ("acme/images", "demo-key"),
         ("acme/images", "demo-pkg"),
@@ -136,6 +148,7 @@ fn github_actions_requires_a_repository_and_an_isolated_credential() {
     }
     for wrong in [
         json!({"kind":"missing"}),
+        json!({"kind":"cloud_build","repo":"acme/images"}),
         json!({"kind":"github_actions","repo":"acme/images","branch":"main"}),
         json!({"kind":"github_actions","repo":"acme/images","branch":"main","token_secret":"dispatch","token":"raw"}),
     ] {
