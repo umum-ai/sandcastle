@@ -22,6 +22,85 @@ use applying::{
 };
 use planning::{APPROVER, NET_DNS, published};
 
+/// Fail the next write to this set's admission, either before the
+/// write or after the Store committed it.
+fn fail_admission_write(w: &RootsWorld, set: &str, committed: bool) {
+    let write = format!("put {}{set}", keys::ROOT_APPLIES);
+    *w.h.store.watched.lock().unwrap() = Some(common::Watched {
+        faults: [(write, committed)].into(),
+        ..common::Watched::default()
+    });
+}
+
+fn assert_fault_taken(w: &RootsWorld) {
+    let watch = w.h.store.watched.lock().unwrap().take().unwrap();
+    assert!(watch.faults.is_empty(), "{:?}", watch.faults);
+}
+
+/// The claim failed before the executor was called. Only a set with
+/// no durable claim can still get its first launch.
+#[tokio::test]
+async fn a_lost_apply_claim_answer_does_not_wait_for_the_launcher_to_die() {
+    for committed in [false, true] {
+        let mut w = RootsWorld::new(&[NET_DNS]).await;
+        let plans = FakePlans::new();
+        let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
+        assert_eq!(rest_apply(&w, APPROVER, &set).await.0, 200);
+        fail_admission_write(&w, &set, committed);
+        w.pass().await;
+        assert_fault_taken(&w);
+        assert!(applies(&w).is_empty());
+        assert!(w.h.executor.lives(&w.f.ops.me));
+        w.h.clock.advance(sandcastle_core::ops::LEASE_LIVENESS);
+        holding::passes(&w, 2).await;
+        if !committed {
+            assert!(run_apply(&w, &apply_start(&w, &set), &plans).await);
+            both_applied(&w, n, &plans).await;
+            continue;
+        }
+        let body = w.reply(n).await;
+        for root in ["dns", "network"] {
+            assert!(shows(&body, root, "**apply interrupted**"), "{body}");
+            assert_eq!(holding::holder(&w, root), Some(holding::pr(n)));
+        }
+        assert!(applies(&w).is_empty());
+        assert!(plans.applies().is_empty());
+        let (code, released) = unlock::rest_unlock(&w, APPROVER, "network", None).await;
+        assert_eq!(code, 200, "{released}");
+    }
+}
+
+/// A second pass must distinguish a stalled launcher from a lost claim.
+/// After launch, the execution can still be found by key if its ID was
+/// never recorded on the admission.
+#[tokio::test]
+async fn a_live_apply_launch_and_its_unrecorded_execution_are_left_alone() {
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
+    let plans = FakePlans::new();
+    let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
+    assert_eq!(rest_apply(&w, APPROVER, &set).await.0, 200);
+    let (reached, release) = w.h.faults.hold("after-apply-claim");
+    let mut launch = Box::pin(w.pass());
+    tokio::select! {
+        _ = reached => {}
+        lines = &mut launch => panic!("missed the claim: {lines:?}"),
+    }
+    w.h.clock.advance(sandcastle_core::ops::LEASE_LIVENESS);
+    let other = Arc::new(ops_on(&w.h, w.f.ops.settings.clone(), &w.f.github));
+    assert_eq!(compete(&w, &other).await, 0);
+    assert!(applies(&w).is_empty());
+    assert!(shows(&w.reply(n).await, "dns", "applying"));
+
+    fail_admission_write(&w, &set, false);
+    release.send(()).unwrap();
+    launch.await;
+    assert_fault_taken(&w);
+    let start = apply_start(&w, &set);
+    assert_eq!(compete(&w, &other).await, 0);
+    assert!(run_apply(&w, &start, &plans).await);
+    both_applied(&w, n, &plans).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn apply_admitted_once_runs_once() {
     stopped_over_rest().await;

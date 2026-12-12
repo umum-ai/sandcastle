@@ -89,6 +89,75 @@ fn applied(plans: &FakePlans) -> Vec<String> {
     plans.applies().iter().map(name).collect()
 }
 
+/// Both tools succeeded, but the second outcome's write got no answer
+/// and the Store stayed unreachable until the process died.
+#[tokio::test]
+async fn a_lost_apply_outcome_is_settled_from_the_record_without_repeating_the_tool() {
+    for committed in [false, true] {
+        let (w, a) = due().await;
+        let set = &a.start.run;
+        let main = w.main().await;
+        a.plans.apply_fails.lock().unwrap().clear();
+        let store = w.h.store.clone();
+        let id = set.clone();
+        *a.plans.applying.lock().unwrap() = Some(Box::new(move || {
+            if states(&*store.inner, &id)[0].1 == ApplyState::Applied {
+                let key = format!("{}{id}", keys::APPLY_RUNS);
+                *store.watched.lock().unwrap() = Some(common::Watched {
+                    faults: [(format!("put {key}"), committed)].into(),
+                    ..common::Watched::default()
+                });
+            }
+        }));
+        let run = w.f.root_run(&w.h, &a.start, PLATFORM, &a.plans);
+        let fail = async || w.h.store.fail(|_| true);
+        let running = paused(&w, Box::pin(run.apply(set)), fail);
+        let error = w.h.driven(running).await.unwrap_err();
+        assert!(error.to_string().contains("unreachable"), "{error}");
+        w.h.executor.kill(&a.start.id);
+        w.h.store.heal();
+        watched(&w);
+        *a.plans.applying.lock().unwrap() = None;
+        let last = if committed {
+            ApplyState::Applied
+        } else {
+            ApplyState::Applying
+        };
+        assert_eq!(states(&*w.h.store, set)[1].1, last);
+        passes(&w, 3).await;
+        assert_eq!(applied(&a.plans), ["dns", "network"]);
+        assert_eq!(applies(&w).len(), 1);
+        assert_eq!(w.record(a.n).approved.unwrap().merged, committed);
+        assert_eq!(w.main().await != main, committed);
+        if !committed {
+            let (_, view) = status::status(&w, APPROVER, a.n).await;
+            assert_eq!(holding::root_of(&view, "dns")["state"], "applied");
+            assert_eq!(
+                holding::root_of(&view, "network")["state"],
+                "apply_interrupted"
+            );
+            for root in ["dns", "network"] {
+                assert_eq!(holder(&w, root), Some(pr(a.n)));
+            }
+            let (code, reply) = unlock::rest_unlock(&w, APPROVER, "network", None).await;
+            assert_eq!(code, 200, "{reply}");
+            w.pass().await;
+            assert_eq!(holding::last_plan(&w), ["network"]);
+            let next = holding::plan_next(&w, a.n, &a.plans).await;
+            assert_ne!(&next, set);
+            assert_eq!(rest_apply(&w, APPROVER, &next).await.0, 200);
+            w.pass().await;
+            assert!(applying::run_apply(&w, &apply_start(&w, &next), &a.plans).await);
+            passes(&w, 3).await;
+            assert!(w.record(a.n).approved.unwrap().merged);
+            assert_eq!(applied(&a.plans), ["dns", "network", "network"]);
+        }
+        for root in ["dns", "network"] {
+            assert_eq!(holder(&w, root), None);
+        }
+    }
+}
+
 /// What an apply run the Store failed at `at` leaves: what it leaves without
 /// the fault.
 async fn ends_as_without(w: &mut RootsWorld, a: &Applying, ended: Result<bool, String>, at: &str) {

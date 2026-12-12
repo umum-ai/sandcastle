@@ -287,7 +287,7 @@ async fn exchange(auth: &Auth, form: &HashMap<String, String>) -> Response {
             );
         }
     };
-    // A token GitHub refuses and an account outside `allow` get the same answer.
+    // A token GitHub refuses and an account with neither role get the same answer.
     let Some(account) = account.filter(|a| auth.allowed(a)) else {
         return bad("the subject_token names no account allowed on this instance");
     };

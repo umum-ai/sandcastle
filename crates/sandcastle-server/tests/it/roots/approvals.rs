@@ -15,6 +15,75 @@ use sandcastle_local::fake_github::USERS;
 const APPROVER: usize = 2;
 const AGENT: usize = 0;
 
+#[tokio::test]
+async fn an_approver_removed_from_allow_still_manages_roots_but_cannot_read_drift_output() {
+    let mut w = RootsWorld::new(&[APP]).await;
+    let plans = common::root_plans::FakePlans::new();
+    let current = sandcastle_core::control::current(&*w.h.store)
+        .unwrap()
+        .unwrap()
+        .1;
+    let token = crate::auth::exchanged(&w.f.router, USERS[APPROVER].1).await;
+    w.h.reconfigure(&current.content.replace("demo-approver,", ""));
+    let call = async |router: &axum::Router, method: &str, path: &str| {
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        send(router.clone(), request).await.0
+    };
+    let router = &w.f.router;
+    assert_eq!(call(router, "POST", "/v1/drift-plans").await, 200);
+    let drift = drift_plan::ran(&w, &plans).await;
+    let output = format!("/{}/network", drift.run);
+    assert_eq!(
+        drift_plan::rest(&w, "GET", Some(AGENT), &output).await.0,
+        200
+    );
+    let output = format!("/v1/drift-plans{output}");
+    assert_eq!(call(router, "GET", &output).await, 401);
+    for path in [
+        "/v1/stagings/demo/logs?seq=1",
+        "/v1/stagings/demo/wait?seq=1",
+    ] {
+        assert_eq!(call(router, "GET", path).await, 401);
+    }
+
+    let n = w.open(APP.name).await;
+    let router = &w.f.router;
+    let approve = format!("/v1/approvals/{}", w.id(n));
+    assert_eq!(call(router, "POST", &approve).await, 200);
+    w.pass().await;
+    let set = holding::plan_next(&w, n, &plans).await;
+    let status = format!("/v1/roots/{PLATFORM}/{n}");
+    let apply = format!("/v1/plan-sets/{set}/apply");
+    assert_eq!(call(router, "GET", &status).await, 200);
+    assert_eq!(call(router, "POST", &apply).await, 200);
+    w.pass().await;
+    w.h.executor.kill(&applying::apply_start(&w, &set).id);
+    w.pass().await;
+    let unlock = format!("/v1/root-locks/{PLATFORM}/app/unlock");
+    assert_eq!(call(router, "POST", &unlock).await, 200);
+    assert_eq!(holding::holder(&w, "app"), None);
+
+    // Restore allow and remove the approver role. The same token can
+    // inspect the replacement plan, but cannot apply it or release a hold.
+    w.h.reconfigure(&current.content);
+    let ops = common::ops_on(&w.h, w.f.ops.settings.clone(), &w.f.github);
+    let removed = sandcastle_server::router(Arc::new(ops), common::KEY, None, None);
+    w.pass().await;
+    let next = holding::plan_next(&w, n, &plans).await;
+    let apply = format!("/v1/plan-sets/{next}/apply");
+    assert_eq!(call(&removed, "GET", &status).await, 200);
+    assert_eq!(call(&removed, "POST", &apply).await, 403);
+    assert_eq!(holding::holder(&w, "app"), None);
+    assert_eq!(call(router, "POST", &apply).await, 200);
+    assert_eq!(call(&removed, "POST", &unlock).await, 403);
+    assert_eq!(holding::holder(&w, "app"), Some(holding::pr(n)));
+}
+
 /// A branch changing the root `app`.
 pub(super) const APP: Branch = Branch {
     name: "change-app",

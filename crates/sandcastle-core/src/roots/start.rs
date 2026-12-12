@@ -413,12 +413,16 @@ impl Ops {
     ) -> Result<Option<String>, OpError> {
         let key = crate::receipts::new_request_id()?;
         (apply.launcher, apply.key) = (Some(self.me.clone()), Some(key.clone()));
+        // Mark the launch before the claim can become visible. A Store
+        // error can leave the claim behind even if this pass never launches.
+        let _launch = self.launching.begin(&key);
         let claimed = admission_put(&*self.store, &apply, generation)?;
         // its one start, also when another's pass claimed it
         self.follow(Run::Apply, &apply.set, &key);
         if !claimed {
             return Ok(None);
         }
+        crate::faults::fault!(self.faults, "after-apply-claim");
         let start = self.executor.start_apply(&apply.set, &key, token);
         let started = start.await;
         if let Some((generation, claimed)) = apply_read(&*self.store, &apply.set)? {

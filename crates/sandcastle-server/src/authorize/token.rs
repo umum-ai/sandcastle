@@ -46,7 +46,7 @@ pub fn redeem(auth: &Auth, form: &HashMap<String, String>) -> Response {
 }
 
 /// `grant_type=refresh_token`: a live refresh token of the presenting
-/// client, whose account `allow` still holds, is used up for a new access
+/// client, whose account may still sign in, is used up for a new access
 /// token and a new refresh token. A refused one is not used up.
 pub fn rotate(auth: &Auth, form: &HashMap<String, String>) -> Response {
     let get = |name| form.get(name).map(String::as_str).filter(|v| !v.is_empty());

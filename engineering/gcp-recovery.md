@@ -75,9 +75,9 @@ key cannot take the [staging lease](../crates/sandcastle-core/src/ops/lease.rs).
 A [root execution](../crates/sandcastle-core/src/roots/lease.rs) also checks
 its own liveness before taking the lease, even if the key still matches.
 Automatic recovery allows up to three starts per staging sequence or
-root plan. The [current implementation](roots.md#run-recovery) retries
-Store calls inside an apply or drift run and never relaunches a dead
-one. See the [open question about apply recovery](assumptions.md#access-and-recovery).
+root plan. [Root runs](roots.md#run-recovery) retry Store calls inside
+an apply or drift run and never relaunch a dead one. See
+[decision 32](decisions.md#32-root-runs) for the apply recovery policy.
 
 ## Staging state and remnants
 

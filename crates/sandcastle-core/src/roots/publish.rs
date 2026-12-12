@@ -23,7 +23,8 @@ use super::{
     ApplyState, PlanSet, RootPr,
     admission::admission_of,
     apply::{
-        Admission, ApplyRecord, Outcomes, admission_put, apply_read, outcomes_put, outcomes_read,
+        Admission, ApplyRecord, Outcomes, admission_put, admission_read, apply_read, outcomes_put,
+        outcomes_read,
     },
     follow::Run,
     lease::Start,
@@ -155,8 +156,7 @@ impl Ops {
     }
 
     /// Ends the apply of `admission` when its run is dead: every root
-    /// without an outcome reads `interrupted`. A run whose start is under way
-    /// (its launcher alive, its execution not recorded yet) is left.
+    /// without an outcome reads `interrupted`. Leave a launch in flight alone.
     async fn interrupted(&self, admission: Admission) -> Result<Option<String>, OpError> {
         let key = admission.key.clone().unwrap_or_default();
         self.follow(Run::Apply, &admission.set, &key);
@@ -184,10 +184,27 @@ impl Ops {
     /// Whether the claimed run of `apply` is dead ([`Ops::start_dead`]).
     pub(super) async fn apply_dead(&self, apply: &ApplyRecord) -> Result<bool, OpError> {
         let admission = &apply.admission;
+        let key = admission.key.as_deref().unwrap_or_default();
+        let execution = apply.execution.as_deref().or(admission.started.as_deref());
+        let mut launcher = admission.launcher.as_deref();
+        if execution.is_none()
+            && admission.unanswered.is_none()
+            && launcher == Some(&self.me)
+            && !self.launching.contains(key)
+        {
+            // This process is alive but its launch future is gone. It may
+            // have recorded an execution or a launch error since our read.
+            let latest = admission_read(&*self.store, &admission.set)?;
+            if latest.as_ref().map(|(_, a)| a) != Some(admission) {
+                return Ok(false);
+            }
+            // Still look up the key: the executor may have started work.
+            launcher = None;
+        }
         self.start_dead(&Start {
-            execution: (apply.execution.as_deref()).or(admission.started.as_deref()),
-            launcher: admission.launcher.as_deref().unwrap_or_default(),
-            key: admission.key.as_deref().unwrap_or_default(),
+            execution,
+            launcher,
+            key,
             unanswered: admission.unanswered,
             renewed: apply.renewed,
         })

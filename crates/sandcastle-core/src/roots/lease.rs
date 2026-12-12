@@ -365,8 +365,8 @@ pub(super) fn fresh(now: Duration, at: Option<u64>) -> bool {
 pub(super) struct Start<'a> {
     /// The execution holding its lease, else the one its start returned.
     pub execution: Option<&'a str>,
-    /// The process that launched it, and its launch key.
-    pub launcher: &'a str,
+    /// The process that may still launch it, if any, and its launch key.
+    pub launcher: Option<&'a str>,
     pub key: &'a str,
     /// Since when its launcher, its request answered by an error, waits for
     /// no answer.
@@ -394,8 +394,10 @@ impl Ops {
         } else {
             // asked before the key: a launcher dead now launches nothing
             // after the look
-            let waits =
-                start.unanswered.is_none() && executor.alive(start.launcher).await.map_err(gone)?;
+            let waits = match (start.launcher, start.unanswered) {
+                (Some(launcher), None) => executor.alive(launcher).await.map_err(gone)?,
+                _ => false,
+            };
             match executor.launched(start.key).await.map_err(gone)? {
                 Launch::Execution(id) => id,
                 Launch::NotBegun | Launch::Lost => {

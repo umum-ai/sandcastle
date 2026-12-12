@@ -2,10 +2,10 @@
 //! A refresh consumes it and issues a new pair. Each token is bound to its
 //! client, lives 30 days on the injected clock and is stored only as a hash.
 
-use crate::common;
+use crate::{auth, common};
 
 use axum::Router;
-use common::{CONFIG, Fetched, Harness, KEY, browser::*};
+use common::{APPROVER, CONFIG, Fetched, GITHUB_USERS, Harness, KEY, browser::*, send};
 use sandcastle_core::clock::Clock;
 use serde_json::{Value, json};
 
@@ -60,6 +60,51 @@ async fn assert_refused(router: &Router, token: &str, client: &str) {
         "{body}"
     );
     assert!(body.get("access_token").is_none(), "{body}");
+}
+
+async fn config_status(router: &Router, token: &str) -> u16 {
+    let request = axum::http::Request::get("/v1/config")
+        .header("authorization", format!("Bearer {token}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    send(router.clone(), request).await.0
+}
+
+#[tokio::test]
+async fn an_approver_removed_from_allow_can_still_sign_in_and_refresh_until_both_roles_are_gone() {
+    let h = Harness::fresh(CONFIG);
+    let github = GITHUB_USERS[1].0;
+    let first = auth::exchanged(&h.router, github).await;
+    assert_eq!(config_status(&h.router, &first).await, 200);
+    h.reconfigure(CONFIG);
+    assert_eq!(mcp_status(&h.router, &first).await, 200);
+    let code = flow(&h, &mut Browser::new(&h.router), APPROVER).await;
+
+    h.reconfigure(&CONFIG.replace("demo-agent, second-agent", "demo-agent"));
+    let (status, pair) = redeem(&h.router, &code["code"], &[]).await;
+    assert_eq!(status, 200, "{pair}");
+    let (access, refresh) = tokens(&pair);
+    let (rotated, next) = refreshed(&h.router, &refresh, CLIENT).await;
+    let exchanged = auth::exchanged(&h.router, github).await;
+    let again = flow(&h, &mut Browser::new(&h.router), APPROVER).await;
+    assert_eq!(redeem(&h.router, &again["code"], &[]).await.0, 200);
+    for token in [&first, &access, &rotated, &exchanged] {
+        assert_eq!(config_status(&h.router, token).await, 200);
+        assert_eq!(mcp_status(&h.router, token).await, 401);
+    }
+
+    // Same signing key and Store, but the operator appointed someone else.
+    let ops = h.new_ops().with_approvers(vec!["demo-agent".into()]);
+    let removed = sandcastle_server::router(std::sync::Arc::new(ops), KEY, None, None);
+    assert_eq!(config_status(&removed, &rotated).await, 401);
+    assert_eq!(auth::exchange_at(&removed, github).await.0, 400);
+    assert_refused(&removed, &next, CLIENT).await;
+    let mut browser = Browser::new(&removed);
+    let url = to_github(&mut browser).await;
+    browser
+        .get(&h.github.approve(&url, APPROVER))
+        .await
+        .error_at_client("access_denied");
 }
 
 #[tokio::test]

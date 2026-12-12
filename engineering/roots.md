@@ -95,7 +95,15 @@ link does not erase an outcome.
 
 A launch error can hide a running execution. Resolve the launch key through
 the executor. If no execution is known, wait for the launcher to die or
-for the 90-second grace period after a launch error.
+for the 90-second grace period after a recorded launch error.
+
+For an apply claimed by this process, track the launch from before the
+claim write until the launch attempt ends. The Store can commit the claim
+and lose its reply before the executor is called. Once the attempt ends,
+recheck the admission and look up the key. If neither shows an execution
+and no launch error is pending, interrupt the apply even while the service
+process lives. A concurrent pass still waits for a launch in progress.
+
 A [lease](../crates/sandcastle-core/src/roots/lease.rs)
 requires the current launch key and a live execution. A second execution
 with the same key cannot take over. On [Google Cloud](gcp.md), a fresh
