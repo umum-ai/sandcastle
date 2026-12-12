@@ -99,16 +99,16 @@ async fn github_actions_by_default_builds_only_images_and_reuses_then_removes_th
     assert_eq!(next.builds["hello"].link, LOG);
     assert_eq!(calls.lock().unwrap().len(), 1);
     assert_eq!(stand.google.build.builds().len(), 1);
-    assert!(stand.google.names(SOURCE).is_empty());
+    assert_eq!(stand.google.names(SOURCE), Vec::<String>::new());
     assert_eq!(
         stand.google.secrets.versions(PROJECT, TOKEN_SECRET)[0].0,
         "DESTROYED"
     );
-    assert!(stand.holding(TOKEN).is_empty());
+    assert_eq!(stand.holding(TOKEN), Vec::<String>::new());
     destroyed(&stand, &serve, "first").await;
     pass(&stand).await;
     stand.removed().await.lines.unwrap();
-    assert!(stand.google.artifacts.versions().is_empty());
+    assert_eq!(stand.google.artifacts.versions(), Vec::<String>::new());
 }
 
 #[test]

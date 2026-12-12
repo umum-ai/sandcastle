@@ -16,7 +16,7 @@ use sandcastle_core::{
     config::{Actions, ImageBuilder},
     providers::{Attempt, BuildLog, Builder},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::build::{Stand, stand_with};
 
@@ -85,9 +85,9 @@ async fn github_actions_lost_dispatch_recovers_only_a_successful_run() {
             );
         } else {
             assert_eq!(recovered, Attempt::Absent);
-            assert!(s.google.artifacts.versions().is_empty());
+            assert_eq!(s.google.artifacts.versions(), Vec::<String>::new());
         }
-        assert!(s.google.names("source").is_empty());
+        assert_eq!(s.google.names("source"), Vec::<String>::new());
         assert_eq!(s.google.secrets.versions("p", TOKEN)[0].0, "DESTROYED");
         assert_eq!(submits.load(Ordering::SeqCst), 1);
     }
@@ -103,6 +103,6 @@ async fn github_actions_rejection_cleans_inputs_without_a_fallback_build() {
     let error = s.builder.build(&s.request(ATTEMPT)).await.unwrap_err();
     assert!(!error.is::<Unread>());
     assert!(error.to_string().contains("403"));
-    assert!(s.google.names("source").is_empty());
-    assert!(s.google.build.builds().is_empty());
+    assert_eq!(s.google.names("source"), Vec::<String>::new());
+    assert_eq!(s.google.build.builds(), Vec::<Value>::new());
 }
