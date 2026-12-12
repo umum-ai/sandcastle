@@ -23,13 +23,16 @@
 
 use std::path::Path;
 
-use anyhow::Context;
+use anyhow::{Context, bail, ensure};
 use sandcastle_core::{
     assets::pull_into,
     bundles,
     config::{Iac, Settings},
-    providers::{ApplyRequest, Builder, read_env_secrets, write_outputs},
-    staging::{Journal, journal_key},
+    providers::{
+        ApplyRequest, Builder, IacRunner, Remnants, StateBackend, Took, read_env_secrets,
+        write_outputs,
+    },
+    staging::{Cause, Journal, Status, journal_key},
 };
 
 use super::{
@@ -45,8 +48,9 @@ use super::{
 ///
 /// When the settings have no `cloud.gcp`, the staging or its bundle is not
 /// in the Store, an asset bundle cannot be pulled or unpacked, the bundle's
-/// binary cannot be verified, the tree cannot be written, or `init` or
-/// `import` fails.
+/// binary cannot be verified, the tree cannot be written, the state lock
+/// cannot be taken or released, the resource no longer matches the
+/// attention record, or `init` or `import` fails.
 pub async fn import(
     settings: Settings,
     world: &World,
@@ -86,6 +90,18 @@ pub async fn import(
             .with_context(|| format!("pulling the asset bundle of {svc}"))?;
         *asset = dest.display().to_string();
     }
+    let resource = journal
+        .result
+        .attention
+        .as_ref()
+        .filter(|a| {
+            journal.result.status == Status::NeedsAttention
+                && a.cause == Cause::OutsideState
+                && journal.bundles.last().is_some_and(|last| last == digest)
+                && inputs.name == name
+        })
+        .and_then(|a| a.resources.iter().find(|r| r.name == id))
+        .with_context(|| format!("no current outside_state entry for {id} and bundle {digest}"))?;
     // the bundle's binary at its version, built for this host: the bundle's
     // checksum is of the converge job's platform (amd64), which a host of
     // another (an aarch64 workstation) cannot run
@@ -118,5 +134,50 @@ pub async fn import(
         read_state: read,
         bundle: digest.into(),
     };
-    runner.import(&request, address, id).await
+    // Preparation can take time. Recheck the original journal and the live
+    // resource under the same lock as apply and destroy. The attention
+    // record alone cannot tell whether another import already succeeded.
+    with_import_lock(&world.state(&gcp), name, async {
+        let labelled = world.remnants(&gcp).containers(name).await?;
+        let outside = runner.outside(&request, &labelled).await?;
+        ensure!(
+            outside.iter().any(|r| r.name == id && r.id == resource.id),
+            "{id} no longer matches the resources outside the state of {name}"
+        );
+        ensure!(
+            store
+                .get(&journal_key(name))?
+                .is_some_and(|now| now.generation == record.generation),
+            "staging {name} changed during import preparation, check its status again"
+        );
+        runner.import(&request, address, id).await
+    })
+    .await
+}
+
+/// Release even on a failed check or tool error. A lost release response
+/// must leave the operator able to tell whether the import succeeded.
+async fn with_import_lock(
+    state: &dyn StateBackend,
+    name: &str,
+    run: impl Future<Output = anyhow::Result<String>>,
+) -> anyhow::Result<String> {
+    let lock = match state.take(name, "sandcastle import").await? {
+        Took::Mine(lock) => lock,
+        Took::Held(lock) => bail!("state of {name} locked by {} ({})", lock.holder, lock.id),
+    };
+    let outcome = run.await;
+    let reason = match state.release(name, lock.generation).await {
+        Ok(true) => return outcome,
+        Ok(false) => "lock changed".to_owned(),
+        Err(e) => e.to_string(),
+    };
+    let message = format!(
+        "could not confirm release of lock {} on {name}: {reason}",
+        lock.id
+    );
+    match outcome {
+        Ok(_) => bail!("import succeeded, but {message}"),
+        Err(e) => Err(e.context(message)),
+    }
 }

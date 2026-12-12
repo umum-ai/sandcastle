@@ -175,21 +175,32 @@ outage or a killed process can leave roots without recorded outcomes.
 2. Repair the cause. Let any active writer finish. A push may require
    approval of a new revision, but the stopped root still needs its own
    unlock.
-3. For **each** stopped root, an approver releases its hold using the
-   repository and root name from the reply. Run the command in a shell
-   or post it on a pull request in the same repository.
+3. Have one approver handle **each** stopped root. Immediately before
+   releasing a hold, check `holder` and `set` again. Stop if either changed.
+   The command targets the current hold by repository and root name.
+   Even a comment on the original PR can release another PR's hold.
+   Coordinate with other approvers to prevent a change during recovery.
+   Run this in a shell or post it on a PR in the same repository.
 
    ```comment
    sandcastle unlock-root <owner/repo> <root>
    ```
 
-   Check that `pr` and `set` identify the hold you meant to release.
-   `root_applying` means the apply still has outstanding work in its set.
-   Wait for it to finish and check again. `root_not_held` means there is
-   no hold to release. A retry with the same request ID returns the same
-   refusal. Use a new request for a later attempt.
-4. For an open pull request, `replanned: true` requests a new plan for
-   the released root. Check the latest approval and wait for the new
+   For a retryable CLI request, add `--request-id` with a unique value
+   per root. If the connection drops or the Store fails, check the hold
+   and retry the identical command with that ID. Check that `pr`, `root`
+   and `set` in the reply match your review.
+
+   `root_applying` means a root in the set still lacks an outcome. Wait
+   for the run to finish. If the process died, check Store access and
+   [reconciler logs](operations.md#run-the-reconciler-now). A pass must
+   confirm the process stopped before it records the interruption.
+   `root_not_held` means there is no hold to release. Repeating a request
+   ID returns the same refusal. Use a new ID after checking the hold again.
+4. For a failed or interrupted root on an open PR, expect
+   `replanned: true`. If it says `false`, stop and check the PR, its
+   revision and the hold with the operator. Never retry the interrupted
+   apply. Check the latest approval and wait for the new
    plan set. Review it and run `sandcastle apply <id>` with **that set's**
    ID. Roots already applied on this revision keep their outcomes.
    Follow dependent sets through to the merge.

@@ -101,6 +101,11 @@ An [import](../crates/sandcastle/src/gcp/import.rs) needs a human to map the
 resource to a stack address. It rebuilds the workspace from the recorded
 bundle, fetches assets by digest and reads secrets and shared state again.
 Use the recorded IaC version for the operator's host architecture.
+Import takes the same staging lock as apply and destroy. Under the lock
+it checks that the reported UID still has both labels and is outside
+state, and that the journal generation has stayed the same during setup.
+It releases only its own generation, including on failure. A killed
+import can leave a foreign lock for an approver to resolve.
 A surviving labelled job or service blocks `destroyed`.
 
 ## Migrations

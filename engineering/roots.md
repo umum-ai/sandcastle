@@ -126,6 +126,8 @@ Failed and interrupted roots remain blocked across pushes and approvals.
 even one root while any outcome in that apply is pending. The holds record
 stores the answer, including hold-related refusals, under the actor and
 command. Replaying an unlock cannot release a later holder.
+Read the holding PR before writing the release and its answer. If that
+read fails, leave the hold intact so a retry can still request a plan.
 
 On an open PR, unlock requests a new plan for a failed, interrupted or
 `applied_unmerged` root. If the base moved,

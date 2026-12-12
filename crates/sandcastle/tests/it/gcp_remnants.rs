@@ -21,6 +21,7 @@ use sandcastle_core::{
     providers::Fetch,
     staging::{ADDRESS, Cause, Outside, Status},
 };
+use sandcastle_gcp::double::faults::{Asked, Fault};
 use sandcastle_iac::gcs::BACKEND_FILE;
 use serde_json::{Value, json};
 
@@ -203,6 +204,132 @@ async fn a_service_outside_the_state_is_imported_from_the_recorded_bundle_in_a_c
     assert_eq!(status, 200, "{handle}");
     let result = stand.finished().await.result.unwrap();
     assert_eq!(result.status, Status::Ready, "{result:?}");
+}
+
+async fn import_stray(stand: &Stand, digest: &str, address: &str) -> anyhow::Result<String> {
+    let clean = tempfile::tempdir()?;
+    sandcastle::gcp::import(
+        stand.execution_settings(),
+        &stand.world(),
+        NAME,
+        digest,
+        address,
+        STRAY,
+        clean.path(),
+    )
+    .await
+}
+
+/// Pause after the lock is written, before the importer sees the response.
+async fn paused_import(
+    stand: &Arc<Stand>,
+    digest: String,
+) -> (
+    tokio::task::JoinHandle<anyhow::Result<String>>,
+    tokio::sync::mpsc::UnboundedSender<()>,
+) {
+    let faults = &stand.google.faults;
+    let taken = faults
+        .asked()
+        .iter()
+        .filter(|a| **a == Asked::TookLock)
+        .count();
+    let release = faults.slowly(Asked::TookLock);
+    let mut first = {
+        let stand = stand.clone();
+        tokio::spawn(async move { import_stray(&stand, &digest, AT).await })
+    };
+    tokio::select! {
+        () = faults.until(Asked::TookLock, taken + 1) => {}
+        result = &mut first => panic!("import finished without taking the lock: {result:?}"),
+    }
+    (first, release)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn imports_share_the_staging_lock_and_recheck_state() {
+    let stand = Stand::new(&config()).await;
+    let serve = stand.serve(Faults::default());
+    let (_, _, digest) = meets_it(&stand, &serve).await;
+    let lock = "first/sandcastle.lock";
+    let (first, release) = paused_import(&stand, digest.clone()).await;
+    let held = stand.google.object(STATE, lock).unwrap();
+    let other = "google_cloud_run_v2_service.other";
+    let error = import_stray(&stand, &digest, other).await.unwrap_err();
+    assert!(error.to_string().contains("locked"), "{error:#}");
+    assert_eq!(stand.google.object(STATE, lock), Some(held));
+    assert!(stand.tofu.imports.lock().unwrap().is_empty());
+    drop(release);
+    first.await.unwrap().unwrap();
+    assert_eq!(stand.google.object(STATE, lock), None);
+
+    // The attention record still lists the service. Its UID is now in state.
+    let error = import_stray(&stand, &digest, other).await.unwrap_err();
+    assert!(error.to_string().contains("outside"), "{error:#}");
+    assert_eq!(stand.tofu.imports.lock().unwrap().len(), 1);
+    assert_eq!(stand.google.object(STATE, lock), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_update_during_import_stops_at_the_lock_and_invalidates_the_import() {
+    let stand = Stand::new(&config()).await;
+    let serve = stand.serve(Faults::default());
+    let (_, _, digest) = meets_it(&stand, &serve).await;
+    let (first, release) = paused_import(&stand, digest).await;
+    let approver = exchange(&serve.router, APPROVER).await;
+    let update = json!({"name": NAME, "overrides": {}});
+    let (status, handle) = rest(&serve.router, "POST", "/v1/stagings", &approver, update).await;
+    assert_eq!(status, 200, "{handle}");
+    let result = stand.finished().await.result.unwrap();
+    assert_eq!(result.status, Status::NeedsAttention, "{result:?}");
+    let lock = result.attention.unwrap().lock.unwrap();
+    assert_eq!(lock.holder, "sandcastle import");
+    drop(release);
+    let error = first.await.unwrap().unwrap_err();
+    assert!(
+        error.to_string().contains("changed during import"),
+        "{error:#}"
+    );
+    assert!(stand.tofu.imports.lock().unwrap().is_empty());
+    assert_eq!(stand.google.object(STATE, "first/sandcastle.lock"), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn import_releases_the_lock_on_failure_and_refuses_a_replacement() {
+    let stand = Stand::new(&config()).await;
+    let serve = stand.serve(Faults::default());
+    let (_, _, digest) = meets_it(&stand, &serve).await;
+    let lock = "first/sandcastle.lock";
+    let error = import_stray(&stand, &digest, "invalid").await.unwrap_err();
+    assert!(error.to_string().contains("import failed"), "{error:#}");
+    assert_eq!(stand.google.object(STATE, lock), None);
+    let labels = [("sandcastle", NAME), ("sandcastle-instance", "sc")];
+    stand
+        .google
+        .services
+        .service(STRAY, &labels, DEPLOYER, stand.clock.now());
+    let error = import_stray(&stand, &digest, AT).await.unwrap_err();
+    assert!(error.to_string().contains("outside"), "{error:#}");
+    assert_eq!(stand.tofu.imports.lock().unwrap().len(), 1);
+    assert_eq!(stand.google.object(STATE, lock), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn import_reports_success_separately_from_a_failed_unlock() {
+    let stand = Stand::new(&config()).await;
+    let serve = stand.serve(Faults::default());
+    let (_, _, digest) = meets_it(&stand, &serve).await;
+    stand
+        .google
+        .faults
+        .meet(Asked::Unlock, Fault::Status(503), 1);
+    let error = import_stray(&stand, &digest, AT).await.unwrap_err();
+    let (_, bytes) = stand.google.object(STATE, "first/sandcastle.lock").unwrap();
+    let lock: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(lock["Who"], "sandcastle import");
+    assert!(error.to_string().contains("import succeeded"), "{error:#}");
+    assert!(error.to_string().contains(lock["ID"].as_str().unwrap()));
+    assert_eq!(stand.tofu.imports.lock().unwrap().len(), 1);
 }
 
 /// The stand's `tofu`, but the shipped one fails `version` (a shim that

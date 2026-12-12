@@ -64,13 +64,7 @@ pub async fn converge(
             world.credentials.clone(),
             world.clock.clone(),
         )),
-        remnants: Arc::new(CloudRunServices::new(
-            &world.apis.run,
-            (&gcp.project, &gcp.region),
-            (&gcp.instance, &gcp.deployer_account),
-            world.credentials.clone(),
-            world.clock.clone(),
-        )),
+        remnants: Arc::new(world.remnants(&gcp)),
         iac: Arc::new(runner(world, &gcp, work)),
         binaries: Arc::new(binaries(world, &settings, work)),
         prober: world.prober.clone(),
@@ -88,6 +82,18 @@ pub async fn converge(
         github: Arc::new(github),
     };
     converge.run(name, seq).await
+}
+
+impl World {
+    pub(super) fn remnants(&self, gcp: &GcpCloud) -> CloudRunServices {
+        CloudRunServices::new(
+            &self.apis.run,
+            (&gcp.project, &gcp.region),
+            (&gcp.instance, &gcp.deployer_account),
+            self.credentials.clone(),
+            self.clock.clone(),
+        )
+    }
 }
 
 /// The `IaC` runner on the state bucket of `gcp`, its scratch space under

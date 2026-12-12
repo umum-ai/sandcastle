@@ -12,7 +12,13 @@ Reusing a name updates the existing environment.
 
 ```sh
 sandcastle create checkout-76 'api=#76' web=main
-sandcastle wait checkout-76
+```
+
+Use the `seq` from the receipt to follow your request, even if someone
+else updates the staging. For example, if the receipt says `seq: 3`, run
+
+```sh
+sandcastle wait checkout-76 --seq 3
 ```
 
 A `ready` result includes the URLs. If the infrastructure needs review,
