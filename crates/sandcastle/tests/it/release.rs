@@ -230,6 +230,45 @@ fn githubs_ci_has_its_own_budget_and_a_longer_guard() {
     }
 }
 
+/// Only the rendered handbook goes to Pages. Keep deployment rights
+/// out of the build, including when someone runs it on a work branch.
+#[test]
+fn github_pages_publishes_the_rendered_handbook_from_main() {
+    let pages = workflow("pages");
+    let branches = pages["on"]["push"]["branches"].as_sequence().unwrap();
+    assert_eq!(branches, &[Value::from("main")]);
+    let build = &pages["jobs"]["build"];
+    assert!(
+        build["permissions"]
+            .as_mapping()
+            .unwrap()
+            .values()
+            .all(|v| v == "read")
+    );
+    let steps = steps(&pages, "build");
+    let upload = steps
+        .iter()
+        .position(|step| {
+            step["uses"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("actions/upload-pages-artifact@"))
+        })
+        .unwrap();
+    assert!(
+        steps[..upload]
+            .iter()
+            .any(|step| step["run"] == "mise run --skip-tools docs:build")
+    );
+    assert_eq!(steps[upload]["with"]["path"], "target/book/docs");
+
+    let deploy = &pages["jobs"]["deploy"];
+    assert_eq!(deploy["needs"], "build");
+    assert_eq!(deploy["if"], "github.ref == 'refs/heads/main'");
+    assert_eq!(deploy["environment"]["name"], "github-pages");
+    assert_eq!(deploy["permissions"]["pages"], "write");
+    assert_eq!(deploy["permissions"]["id-token"], "write");
+}
+
 /// Adding a public chapter, a bootstrap resource or a file used by an
 /// example should require an explicit change to the release manifest.
 /// An internal document or a private stand fixture must stay out.

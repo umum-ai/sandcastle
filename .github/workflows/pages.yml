@@ -1,0 +1,55 @@
+name: Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: github:rust-lang/mdBook
+      - uses: actions/configure-pages@v6
+        id: pages
+      - run: mise run --skip-tools docs:build
+        env:
+          MDBOOK_OUTPUT__HTML__SITE_URL: ${{ steps.pages.outputs.base_path }}/
+      # The offline book links to sibling directories. Pages has no directory
+      # listings, so open those examples at the commit that built the book.
+      - name: Link bootstrap and demo sources on GitHub
+        run: |
+          repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
+          find target/book/docs -name '*.html' -exec sed -Ei \
+            "s@href=\"(\.\./)+(bootstrap|demo)/@href=\"$repo/\2/@g" {} +
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: target/book/docs
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deployment
