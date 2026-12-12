@@ -140,10 +140,15 @@ the instance access only to the sources it needs.
   still save them in state or print them. Mark secret variables
   `sensitive = true` and inspect what tools log.
 - `build_secrets` supplies BuildKit secret mounts. A Dockerfile can copy
-  the data into an image or print it. The local adapter removes literal
-  secret values from build output. Google Cloud uses Cloud Build's logs.
-  Never rely on masking. On Google Cloud, `builder-access-token` requests
-  a short-lived builder credential for a build.
+  the data into an image or print it. Buildx removes literal secret values
+  from build output. Cloud Build keeps its own logs and can mint
+  `builder-access-token`. Never rely on masking.
+- [GitHub Actions](../how-to/image-builders.md) runs a protected workflow
+  outside the service repository. It verifies the pinned archive and
+  builds without registry login. A later step publishes with the workflow
+  token. Approved infrastructure runs with the host's privileges and can
+  access the separate dispatch and package credentials. Protect those
+  credentials and limit who can edit the workflow and its variables.
 - `read_state` supplies local copies of outputs, including sensitive ones.
   On Google Cloud the service and deployer can read the complete listed
   state objects. Consider all their contents when granting access.

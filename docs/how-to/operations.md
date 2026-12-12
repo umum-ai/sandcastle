@@ -237,6 +237,13 @@ Each release can read the previous release's records and destroy its
 stagings with their original infrastructure binaries. Skipping releases
 and downgrading are unsupported.
 
+Before restarting, [configure the image builder](image-builders.md).
+To keep existing behavior, select `buildx` on Docker hosts or set
+`image_builder = "gcp_cloud_build"` in the bootstrap. Leave the original
+repository in place for old bundles containing only digests. Keep previous
+connections through cleanup. For dispatch errors or a retained tag,
+[check the run and package](image-builders.md#verify-a-change-and-recover).
+
 ### Google Cloud
 
 Keep the original bootstrap directory, private variables and state. The
@@ -312,11 +319,16 @@ design idle staging services to scale to zero.
 | `serve` | Active requests, including open MCP streams. The service scales between zero and one instance. |
 | Reconcile job | Scheduled runs every 5 minutes and additional passes for root operations. |
 | Converge and roots jobs | Execution time. Each staging task can run up to `limits.hard_timeout` (1 hour by default). Longer limits can increase costs. Cleanup also uses the converge job. Each roots task can run up to 6 hours. |
-| Cloud Build | Image and asset builds. |
+| Cloud Build | Asset exports and explicitly selected service image builds. |
 | Your stack | Services, databases and traffic until successful destruction. Check failed and blocked stagings first. |
 | Artifact Registry | Staging images and assets, plus instance images. Remove obsolete instance images from `<prefix>-instance` after upgrading and draining old jobs. |
 | Buckets | States, records, logs and saved plans. Staging states go with their stagings. Records and logs can accumulate. |
 | Other services | Secret Manager, the Scheduler job and Cloud Logging. |
+
+For public projects, use standard GitHub-hosted runners and public GHCR
+packages. Private workflow minutes, package storage and transfer can
+consume your GitHub allowance. Check the organization's billing settings.
+A hosting job still runs while it waits for an external build.
 
 Cleanup starts by the next reconciler pass after destruction. A live
 staging's unused artifacts become eligible after more than twice the

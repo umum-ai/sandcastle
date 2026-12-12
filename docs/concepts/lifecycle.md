@@ -40,9 +40,9 @@ service. An update can reuse a previous build of the **same live staging**
 when the build inputs match. Other stagings get their own artifacts and
 state. BuildKit can share its layer cache across builds.
 
-Builds run on your Docker host or in Cloud Build. Sandcastle requires no
-GitHub Actions workflow or minutes in your repositories. Your own workflows
-can still respond to repository events. Use staging artifacts for testing
+GitHub Actions builds service images by default in a dedicated workflow
+repository. The operator can [select Cloud Build or local Buildx](../how-to/image-builders.md)
+independently of the stack. Use staging artifacts for testing
 only. Sandcastle has no production promotion step.
 
 Before applying the stack, Sandcastle saves the code and inputs for that

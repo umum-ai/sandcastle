@@ -4,7 +4,7 @@
 use anyhow::Context;
 use serde::Deserialize;
 
-use super::{Client, Cloud, GitHub, LocalCloud, url};
+use super::{Client, Cloud, GitHub, LocalCloud, builder::Builders, url};
 
 /// The instance settings: a local file, written at install.
 #[derive(Debug, Clone, Deserialize)]
@@ -12,7 +12,7 @@ pub struct Settings {
     pub version: u32,
     pub cloud: Cloud,
     #[serde(default)]
-    pub builder: Box<super::builder::Builders>,
+    pub builder: Box<Builders>,
     /// The instance's public URL (no trailing `/`): the issuer and audience
     /// of its access tokens, and the prefix of the links it answers.
     #[serde(deserialize_with = "url")]

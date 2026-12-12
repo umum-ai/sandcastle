@@ -37,8 +37,9 @@ A key rename can give the code under review permission to approve itself.
 - **Secrets.** The [image](../bootstrap/gcp/Dockerfile) links each
   credential under `/var/lib/sandcastle/secrets` to a separate Cloud Run
   mount at `/secrets/<file>/<file>`. When password protection is off,
-  the password link points to a missing file. Converge and roots mount
-  only the settings. Keep the
+  the password link points to a missing file. Roots mounts only settings. Converge also mounts separately
+  provisioned dispatch and package credentials when an Actions connection
+  needs them. Keep the
   [secret names](../bootstrap/gcp/secrets.tf) and image links in sync.
   Bootstrap excludes instance secrets from both adopter lists.
   The service checks `latest` version metadata for an enabled secret at
@@ -75,7 +76,9 @@ a start for that sequence.
 
 ## Builds and artifacts
 
-The [deployer](../crates/sandcastle-gcp/src/build.rs) stages the context at
+[Image selection](staging.md#selecting-and-recovering-the-image-executor)
+is independent of Cloud Run. For Cloud Build images and asset exports,
+the [deployer](../crates/sandcastle-gcp/src/build.rs) stages the context at
 `contexts/<attempt>.tgz` and pins its generation in the Cloud Build request.
 The builder publishes for `linux/amd64`. The result links to Cloud Build's
 `logUrl`. Reuse depends on the [build index](staging.md).

@@ -16,7 +16,7 @@ In a key, `<name>` stands for a map key you choose and `[]` means each item
 in a list. A required child key is mandatory when you supply its parent.
 A default of *none* means the key can be absent and has no fallback value in
 the file. Check spelling carefully. The parser rejects unknown fields in
-`roots` entries and `cloud.gcp`, but ignores them elsewhere.
+`roots` entries, `builder` and `cloud.gcp`, but ignores them elsewhere.
 
 ## The config
 
@@ -69,9 +69,9 @@ as keys.
 - `CLOUDFLARE_API_TOKEN`, `DATADOG_API_KEY`, `DATADOG_APP_KEY`
 - `DIGITALOCEAN_TOKEN`, `GITHUB_TOKEN`, `HCLOUD_TOKEN`, `VAULT_TOKEN`
 
-On Google Cloud, `builder-access-token` gives the build a short-lived token
-for the builder account. Locally it names an ordinary entry in the secrets
-file. Grant only the secrets each service needs. Its Dockerfile can read
+With Cloud Build, `builder-access-token` supplies a short-lived token
+for the builder account. With Buildx it names an entry in the secrets
+file. GitHub Actions rejects this source. Grant only the secrets each service needs. Its Dockerfile can read
 them during the build.
 
 For `read_state`, use an absolute file path locally or
@@ -99,7 +99,7 @@ entry appears in `images` or `assets`.
 | `services.<name>.build.secrets` | `[]` | `[npm]` | IDs from `build_secrets` to mount in the build, for example with `RUN --mount=type=secret,id=npm`. |
 
 The build key covers the context tree, Dockerfile, target, expanded
-arguments, output kind and builder version. It excludes the commit SHA
+arguments, output kind, builder identity, repository and builder version. It excludes the commit SHA
 and build secret IDs, sources and values. Rotating a secret or moving a
 base image tag alone can leave an earlier build in use. Pin base images
 by digest when you need a change to trigger a rebuild.
@@ -172,6 +172,7 @@ to `bootstrap/gcp` and apply again. The module generates the settings.
 
 ```yaml
 version: 1
+builder: {provider: buildx}
 cloud:
   adapter: local
   local:
@@ -212,6 +213,35 @@ control: {repo: acme/infra, path: sandcastle.yaml}
 | `cloud` | required | `{adapter: local}` | Adapter selection and the corresponding settings block. |
 | `cloud.adapter` | required | `local` | Either `local` or `gcp`. |
 
+### Service image builders
+
+[Set up the selected builder](../how-to/image-builders.md) independently
+of `cloud.adapter`. These settings affect only service images. The operator
+supplies credentials outside YAML. The `previous` list accepts earlier
+builder configurations with the same fields.
+
+| Key | Default | Example | Meaning |
+|---|---|---|---|
+| `builder` | `{}` | `{provider: buildx}` | Instance image builder settings. |
+| `builder.provider` | `github_actions` | `gcp_cloud_build` | Choose `github_actions`, `gcp_cloud_build` or `buildx`. |
+| `builder.previous` | `[]` | `[{provider: buildx}]` | Connections retained for recovery and removal. |
+| `builder.github_actions` | none | `{}` | Required for GitHub Actions. |
+| `builder.github_actions.repository` | required | `acme/image-workflows` | Trusted workflow repository under an organization. |
+| `builder.github_actions.tag` | required | `trusted-v1` | Protected workflow tag without slashes. |
+| `builder.github_actions.commit` | required | `"0123456789abcdef0123456789abcdef01234567"` | Full SHA of the reviewed workflow commit. |
+| `builder.github_actions.package` | required | `previews` | Dedicated lowercase GHCR package under the workflow owner. |
+| `builder.github_actions.credentials` | required | `/srv/sandcastle/actions` | Absolute directory containing `dispatch/dispatch` and `packages/packages`. |
+| `builder.github_actions.private` | `false` | `true` | Require a private workflow and package. Needs a Docker consumer. |
+| `builder.github_actions.build_secrets` | `[]` | `[npm-token]` | Permitted source names in the workflow's build secret map. |
+| `builder.gcp_cloud_build` | none | `{}` | Required for Google Cloud Build. |
+| `builder.gcp_cloud_build.project` | required | `builds-project` | Build project ID. |
+| `builder.gcp_cloud_build.region` | required | `europe-west1` | Build region. |
+| `builder.gcp_cloud_build.builder_account` | required | `build@builds-project.iam.gserviceaccount.com` | Dedicated builder service account. |
+| `builder.gcp_cloud_build.source_bucket` | required | `acme-build-contexts` | Bucket for build archives. |
+| `builder.gcp_cloud_build.images_repository` | required | `europe-west1-docker.pkg.dev/builds-project/images` | Artifact Registry repository in that region and project. |
+| `builder.gcp_cloud_build.build_secrets` | `[]` | `[npm-token]` | Secret Manager IDs granted to the builder. |
+| `builder.gcp_cloud_build.build_token_secret` | none | `acme-build-token` | Dedicated secret for short-lived builder tokens. |
+
 ### The local adapter
 
 | Key | Default | Example | Meaning |
@@ -240,14 +270,14 @@ for your staging services.
 | `cloud.gcp.secrets` | required | `/var/lib/sandcastle/secrets` | Directory in the image for the instance's secret files. |
 | `cloud.gcp.store_bucket` | required | `sandcastle-store-123456789012` | Bucket for instance records. |
 | `cloud.gcp.state_bucket` | required | `sandcastle-state-123456789012` | Bucket for staging state. |
-| `cloud.gcp.source_bucket` | required | `sandcastle-source-123456789012` | Bucket for Cloud Build source archives. |
+| `cloud.gcp.source_bucket` | none | `sandcastle-source-123456789012` | Cloud Build source bucket for asset exports and earlier builds. |
 | `cloud.gcp.images_repository` | required | `europe-west1-docker.pkg.dev/acme-staging/sandcastle-images` | Artifact Registry repository for images and asset bundles. |
 | `cloud.gcp.converge_job` | required | `sandcastle-converge` | Cloud Run job that deploys and destroys stagings. |
 | `cloud.gcp.roots_job` | required | `sandcastle-roots` | Job for long-lived root plans and applies. |
 | `cloud.gcp.reconcile_job` | required | `sandcastle-reconcile` | Job for reconciliation passes. |
 | `cloud.gcp.service_account` | required | `sandcastle-service@acme-staging.iam.gserviceaccount.com` | Identity for serving requests and running reconciliation. |
 | `cloud.gcp.deployer_account` | required | `sandcastle-deployer@acme-staging.iam.gserviceaccount.com` | Identity for applying and destroying stacks. |
-| `cloud.gcp.builder_account` | required | `sandcastle-builder@acme-staging.iam.gserviceaccount.com` | Identity for builds. |
+| `cloud.gcp.builder_account` | none | `sandcastle-builder@acme-staging.iam.gserviceaccount.com` | Identity for asset exports and earlier builds. |
 | `cloud.gcp.runtime_account` | required | `sandcastle-runtime@acme-staging.iam.gserviceaccount.com` | Identity for staging services and jobs. |
 | `cloud.gcp.roots_account` | required | `sandcastle-roots@acme-staging.iam.gserviceaccount.com` | Identity for long-lived root runs. |
 | `cloud.gcp.env_secrets` | `[]` | `[db-password]` | Secret Manager IDs allowed in `env_secrets`. |

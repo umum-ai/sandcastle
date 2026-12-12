@@ -75,7 +75,7 @@ expires_at: '2026-12-07T10:00:00Z'
 | `composition` | The selected ref (`requested`) and pinned commit (`sha`) per service. A failed run can show commits that never ran. |
 | `urls` | Addresses from the stack's `sandcastle` output. During an update these can still point to the preceding deployment. Teardown clears them on success. |
 | `phases` | Whole seconds per recorded phase. Some runs skip phases. A teardown can include `iac` time within `destroy`, so adding the values can double-count time. |
-| `builds` | Each available image or asset bundle has a `digest`, build origin (`from`) and output `link`. Asset bundles also have a registry `reference`. |
+| `builds` | Each available image or asset bundle has a `digest`, build origin (`from`) and output `link`. Published images and asset bundles also have an immutable registry `reference`. |
 | `expires_at` | UTC time in RFC 3339 format. Each accepted create or update resets the deadline using `limits.ttl`. |
 | `error`, `approval`, `attention` | Details for `failed`, `awaiting_approval` and `needs_attention` respectively. Each is null for other statuses. |
 

@@ -78,6 +78,12 @@ backoff so tests can advance time without waiting.
 
 ## 3. Connect builds and cleanup
 
+Pass the adapter's Docker or registry capabilities and its asset exporter
+to `builders::Connections::compose` in the binary. Reuse the configured
+[image builders](image-builders.md). Verify that the deployment can pull
+each supported immutable reference. Reject incompatible access before
+dispatch or implement delivery by digest and verify the destination.
+
 Keep each staging's artifacts in its own **incarnation**, the lifetime
 from creation through destruction. Recreating a deleted name starts a new
 incarnation. Only the builder's layer cache may be shared between stagings.

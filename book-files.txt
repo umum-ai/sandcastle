@@ -37,6 +37,7 @@ docs/SUMMARY.md
 docs/concepts/lifecycle.md
 docs/concepts/security.md
 docs/how-to/cloud-adapter.md
+docs/how-to/image-builders.md
 docs/how-to/install-cli.md
 docs/how-to/install-gcp.md
 docs/how-to/install-local.md
