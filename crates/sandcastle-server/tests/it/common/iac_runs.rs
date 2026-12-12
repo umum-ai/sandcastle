@@ -375,17 +375,11 @@ impl FakeIac {
                     log,
                 ));
             }
+            let contains = self.probe_contains.lock().unwrap().clone();
             output.probes.push(Probe {
                 url: format!("{url}/"),
                 status: vec![200],
-                contains: Some(
-                    self.probe_contains
-                        .lock()
-                        .unwrap()
-                        .as_ref()
-                        .unwrap_or(sha)
-                        .clone(),
-                ),
+                contains: Some(contains.unwrap_or_else(|| sha.clone())),
                 timeout: Duration::from_secs(30),
             });
             output.urls.insert(svc.clone(), url);

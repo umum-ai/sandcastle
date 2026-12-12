@@ -16,7 +16,7 @@ async fn an_init_that_reaches_the_reserve_must_not_start_apply() {
     let stand = Stand::new(CONFIG).await;
     let serve = stand.serve(Faults::default());
     ready(&stand, &serve, "first", json!({})).await;
-    *stand.tofu.init_delay.lock().unwrap() = Duration::from_secs(3000);
+    *stand.tofu.init_delay.lock().unwrap() = Duration::from_mins(50);
     let result = create(&stand, &serve, "first", json!({})).await;
     assert_eq!(result.status, Status::Failed);
     let error = result.error.unwrap();
@@ -81,7 +81,7 @@ async fn apply_and_destroy_stop_once_and_keep_the_lease_until_exit() {
         admit(&serve, destroy).await;
         stand
             .clock
-            .until_sleeping_for(Duration::from_secs(3000))
+            .until_sleeping_for(Duration::from_mins(50))
             .await;
         let lock = stand.google.object(STATE, LOCK).unwrap();
         let execution = last_execution(&stand);
@@ -118,7 +118,7 @@ async fn apply_and_destroy_stop_once_and_keep_the_lease_until_exit() {
         let journal = stand.journal("first");
         assert!(journal["pending"].is_null());
         assert!(journal["lease"].is_null());
-        assert!(!journal["bundles"].as_array().unwrap().is_empty());
+        assert_eq!(journal["bundles"].as_array().unwrap().len(), 2);
         let log = events(&serve, "first", result.seq).await;
         assert_eq!(log[log.len() - 2]["event"], "failed");
         assert_eq!(log.last().unwrap()["status"], "failed");
@@ -141,11 +141,11 @@ async fn a_new_seq_in_the_same_task_cannot_reset_the_deadline() {
     admit(&serve, false).await;
     stand
         .clock
-        .until_sleeping_for(Duration::from_secs(3000))
+        .until_sleeping_for(Duration::from_mins(50))
         .await;
     let execution = last_execution(&stand);
     admit(&serve, true).await;
-    stand.clock.advance(Duration::from_secs(3000));
+    stand.clock.advance(Duration::from_mins(50));
     stand.tofu.interrupted.notified().await;
     exit.send(true).unwrap();
     let result = stand.finished().await.result.unwrap();
@@ -195,15 +195,15 @@ async fn a_tool_ignoring_the_interrupt_leaves_the_lock_and_pending_bundle_until_
     admit(&serve, false).await;
     stand
         .clock
-        .until_sleeping_for(Duration::from_secs(3000))
+        .until_sleeping_for(Duration::from_mins(50))
         .await;
     let execution = last_execution(&stand);
     let lock = stand.google.object(STATE, LOCK).unwrap();
-    stand.clock.advance(Duration::from_secs(3000));
+    stand.clock.advance(Duration::from_mins(50));
     stand.tofu.interrupted.notified().await;
     let pending = stand.journal("first")["pending"]["bundle"].clone();
     assert!(pending.is_string());
-    stand.clock.advance(Duration::from_secs(600));
+    stand.clock.advance(Duration::from_mins(10));
     stand.cancel(&execution).await;
     assert_eq!(stand.google.object(STATE, LOCK), Some(lock.clone()));
     let lines = pass(&stand).await;

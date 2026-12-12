@@ -163,7 +163,7 @@ mod tests {
         let What::NeedsAttention(attention) = &log.events[0].what else {
             panic!("lost attention")
         };
-        assert!(attention.resources.is_empty());
+        assert_eq!(attention.resources, []);
         assert!(attention.message.as_ref().unwrap().contains("truncated"));
         assert_eq!(log.events[1].what, What::Truncated { dropped: 0 });
         assert_eq!(log.events[2], end);

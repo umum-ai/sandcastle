@@ -136,7 +136,7 @@ async fn a_cancelled_execution_that_renews_its_lease_is_dead_only_once_its_renew
     approve(&serve, &waiting.approval.unwrap().id).await;
     stand
         .clock
-        .until_sleeping_for(Duration::from_secs(3000))
+        .until_sleeping_for(Duration::from_mins(50))
         .await;
     let (first, launched) = (last_execution(&stand), converges(&stand));
     stand.google.run.end(&first, End::Cancelled);

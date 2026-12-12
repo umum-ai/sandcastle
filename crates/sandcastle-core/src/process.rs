@@ -150,7 +150,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_exit_ready_at_the_cutoff_wins_over_the_interrupt() {
-        let clock = ManualClock::new(Duration::from_secs(3000));
+        let clock = ManualClock::new(Duration::from_mins(50));
         let stop = StopAt {
             clock: &clock,
             at: clock.now(),
