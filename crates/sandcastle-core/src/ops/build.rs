@@ -67,6 +67,10 @@ impl Run<'_> {
             );
             let secrets = self.config.build_secrets_of(svc)?;
             let request = BuildRequest {
+                source: Some(Box::new(crate::providers::BuildSource {
+                    repository: service.repo.clone(),
+                    commit: pinned.sha.clone(),
+                })),
                 context,
                 dockerfile: build.dockerfile.clone(),
                 target: build.target.clone(),
@@ -90,36 +94,26 @@ impl Run<'_> {
                 version
             };
             let key = builds::key(&request, &version)?;
-            let step = Step {
-                run: self,
-                builder,
-                repo: &service.repo,
-                sha: &pinned.sha,
-            };
+            let step = Step { run: self, builder };
             let mut image = step.image(svc, &key, request).await?;
             // a service sharing its key with an earlier one of this run reuses its image
             image.built &= keys.insert(key);
             if build.output == Output::Assets {
                 image.reference = Some(self.c.registry.reference(&self.inc(), &image.digest));
             }
-            let (service, digest) = (svc.clone(), image.digest.clone());
-            if build.output == Output::Image
-                && let Some((_, hash)) = digest.split_once('@')
-            {
-                image.digest = hash.to_owned();
-                image.reference = Some(digest.clone());
-            }
+            let service = svc.clone();
             self.record(|j| {
                 j.result.builds.insert(svc.clone(), image.clone());
             })?;
             match build.output {
                 Output::Image => {
+                    let pinned = image.reference.as_ref().unwrap_or(&image.digest);
+                    images.insert(svc.clone(), pinned.clone());
                     self.event(What::Image { service, image })?;
-                    images.insert(svc.clone(), digest);
                 }
                 Output::Assets => {
+                    assets.insert(svc.clone(), image.digest.clone());
                     self.event(What::Asset { service, image })?;
-                    assets.insert(svc.clone(), digest);
                 }
             }
         }

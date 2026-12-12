@@ -191,13 +191,15 @@ impl Local {
     ///
     /// Invalid builder settings or missing local capabilities.
     pub fn builders(&self) -> anyhow::Result<Arc<crate::builders::Catalog>> {
+        let buildx = Arc::new(self.buildx());
         crate::builders::Connections {
             instance: self.instance(),
             clock: Arc::new(SystemClock),
             github_api: self.settings.github.url.clone(),
             google: None,
-            docker: Some(self.launcher.clone()),
-            assets: Arc::new(self.buildx()),
+            delivery: Arc::new(crate::builders::DockerPull(self.launcher.clone())),
+            buildx: Some(buildx.clone()),
+            assets: buildx,
             secrets: self.env_secrets(),
         }
         .compose(&self.settings.builder)

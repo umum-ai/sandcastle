@@ -127,7 +127,7 @@ fn built_and_applied(stand: &Stand, ready: &ResultBlock) -> (Value, Applied) {
     assert_eq!(bundle.inputs.images["hello"], applied.images["hello"]);
     let indexed = store.iter().filter(|k| k.starts_with("builds/")).any(|k| {
         let entry = serde_json::from_slice(&stand.google.object("store", k).unwrap().1);
-        matches!(entry.unwrap(), Entry::Built { digest: d, .. } if d == applied.images["hello"])
+        matches!(entry.unwrap(), Entry::Built { digest: d, reference: Some(r), .. } if d == digest && r == applied.images["hello"])
     });
     assert!(indexed, "no index entry holds {digest}: {store:?}");
     (build.clone(), applied.clone())

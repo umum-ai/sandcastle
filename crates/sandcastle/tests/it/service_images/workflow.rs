@@ -45,11 +45,26 @@ struct Build {
     tag: String,
     deleted: bool,
     fail: bool,
-    lost: bool,
-    retry: bool,
+    response: Reply,
+    extra_tags: Vec<String>,
+    hidden: bool,
+}
+
+#[derive(Default)]
+enum Reply {
+    #[default]
+    Acknowledge,
+    Lost,
+    Retry,
 }
 
 impl Workflow {
+    pub fn hidden(&self, hidden: bool) {
+        self.0.lock().unwrap().hidden = hidden;
+    }
+    pub fn tags(&self, tags: Vec<String>) {
+        self.0.lock().unwrap().extra_tags = tags;
+    }
     pub fn inputs(&self) -> Vec<Value> {
         self.0.lock().unwrap().inputs.clone()
     }
@@ -60,7 +75,7 @@ impl Workflow {
         self.0.lock().unwrap().fail = true;
     }
     pub fn lose_response(&self) {
-        self.0.lock().unwrap().lost = true;
+        self.0.lock().unwrap().response = Reply::Lost;
     }
     pub fn router(self: &Arc<Self>) -> Router {
         Router::new()
@@ -113,14 +128,17 @@ async fn api(State(state): State<Arc<Workflow>>, request: Request) -> Response {
             assert_eq!(spec["image"], PACKAGE);
             assert_eq!(spec["tree"].as_str().unwrap().len(), 64);
             build.inputs.push(spec);
-            if build.lost {
-                build.retry = true;
+            if matches!(build.response, Reply::Lost) {
+                build.response = Reply::Retry;
                 return StatusCode::BAD_GATEWAY.into_response();
             }
             json!({"workflow_run_id":42})
         }
         "/repos/operator/images/actions/workflows/sandcastle-image.yml/runs" => {
-            if std::mem::take(&mut build.retry) {
+            if build.hidden {
+                return Json(json!({"workflow_runs":[]})).into_response();
+            }
+            if matches!(std::mem::take(&mut build.response), Reply::Retry) {
                 return StatusCode::TOO_MANY_REQUESTS.into_response();
             }
             json!({"workflow_runs":[run]})
@@ -131,7 +149,9 @@ async fn api(State(state): State<Arc<Workflow>>, request: Request) -> Response {
             if build.deleted {
                 json!([])
             } else {
-                json!([{"id":17,"name":format!("sha256:{}","a".repeat(64)),"metadata":{"container":{"tags":[build.tag]}}}])
+                let mut tags = build.extra_tags.clone();
+                tags.push(build.tag.clone());
+                json!([{"id":17,"name":format!("sha256:{}","a".repeat(64)),"metadata":{"container":{"tags":tags}}}])
             }
         }
         "/orgs/operator/packages/container/sandcastle/versions/17" => {

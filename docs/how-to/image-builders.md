@@ -127,7 +127,9 @@ Use a dedicated Secret Manager secret for minted tokens and grant
 token creation on just the build account if you enable that feature.
 See [the example grants](../../bootstrap/gcp/identities.tf).
 
-The client uses `GOOGLE_OAUTH_ACCESS_TOKEN`, an authorized user file
+To use separate credentials, set `credentials_file` under `gcp_cloud_build`
+to the absolute path of an owner-only authorized user ADC file. Otherwise
+the client uses `GOOGLE_OAUTH_ACCESS_TOKEN`, an authorized user file
 named by `GOOGLE_APPLICATION_CREDENTIALS`, or the metadata server.
 Configure Docker's credential helper for the same registry hostname.
 The builder needs no Cloud Run jobs or staging state bucket.

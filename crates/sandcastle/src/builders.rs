@@ -2,6 +2,7 @@
 //! including the existing asset path. Only instance builder settings choose
 //! an image executor. A retained connection can finish earlier claims.
 
+mod delivery;
 mod google;
 mod storage;
 
@@ -15,12 +16,12 @@ use sandcastle_core::{
         Output,
         builder::{Builders, Provider},
     },
-    process::{Cmd, Launcher},
     providers::{Attempt, BuildLog, BuildRequest, Builder, Images, Result, Secrets},
 };
 use sandcastle_github::actions::Workflow;
 use sandcastle_local::secrets::secret;
 
+pub use delivery::{Delivery, Direct, DockerPull};
 pub use google::Google;
 use storage::Repository;
 
@@ -30,7 +31,8 @@ pub struct Connections {
     /// Separate from any App installation or service token.
     pub github_api: String,
     pub google: Option<Google>,
-    pub docker: Option<Arc<dyn Launcher>>,
+    pub delivery: Arc<dyn Delivery>,
+    pub buildx: Option<Arc<dyn Builder>>,
     pub assets: Arc<dyn Builder>,
     pub secrets: Arc<dyn Secrets>,
 }
@@ -46,7 +48,7 @@ pub struct Catalog {
     previous: Vec<Route>,
     assets: Arc<dyn Builder>,
     secrets: Arc<dyn Secrets>,
-    docker: Option<Arc<dyn Launcher>>,
+    delivery: Arc<dyn Delivery>,
 }
 
 impl Connections {
@@ -55,34 +57,37 @@ impl Connections {
     /// Missing provider settings or capabilities. No provider fallback.
     pub fn compose(&self, settings: &Builders) -> Result<Arc<Catalog>> {
         let active = self.route(settings)?;
-        let previous = settings
-            .previous
-            .iter()
-            .map(|c| self.route(c))
-            .collect::<Result<_>>()?;
+        let mut previous = Vec::new();
+        for connection in &settings.previous {
+            ensure!(
+                connection.previous.is_empty(),
+                "builder.previous cannot be nested"
+            );
+            previous.push(self.route(connection)?);
+        }
         Ok(Arc::new(Catalog {
             active,
             previous,
             assets: self.assets.clone(),
             secrets: self.secrets.clone(),
-            docker: self.docker.clone(),
+            delivery: self.delivery.clone(),
         }))
     }
 
     fn route(&self, settings: &Builders) -> Result<Route> {
-        let repository = |executor: &dyn Builder, images: Arc<dyn Images>| Repository {
-            name: executor.reference("").trim_end_matches('@').into(),
+        let repository = |name, images: Arc<dyn Images>| Repository {
+            name,
             images,
-            docker: self.docker.clone(),
+            delivery: self.delivery.clone(),
         };
         match settings.provider {
             Provider::Buildx => {
-                ensure!(
-                    self.docker.is_some(),
-                    "builder.provider buildx requires a local Docker daemon"
-                );
+                let buildx = self
+                    .buildx
+                    .as_ref()
+                    .context("builder.provider buildx requires a local Docker daemon")?;
                 Ok(Route {
-                    executor: self.assets.clone(),
+                    executor: buildx.clone(),
                     repository: None,
                     access: self.secrets.clone(),
                 })
@@ -92,13 +97,14 @@ impl Connections {
                     .gcp_cloud_build
                     .as_ref()
                     .context("builder.gcp_cloud_build is required for Cloud Build")?;
-                let google = match &self.google {
-                    Some(g) => g.clone(),
-                    None => Google::environment(self.clock.clone())?,
-                };
+                self.delivery.check(&config.images_repository, true)?;
+                let google = Google::for_build(config, self.google.as_ref(), self.clock.clone())?;
                 let (build, images) = google.connect(config, &self.instance, self.clock.clone())?;
                 Ok(Route {
-                    repository: Some(repository(&build, Arc::new(images))),
+                    repository: Some(repository(
+                        format!("{}/build", config.images_repository),
+                        Arc::new(images),
+                    )),
                     access: build.secrets.clone(),
                     executor: Arc::new(build),
                 })
@@ -107,10 +113,6 @@ impl Connections {
                 let config = settings.github_actions.as_ref().context(
                     "builder.github_actions is required for the default GitHub Actions builder",
                 )?;
-                ensure!(
-                    !config.private || self.docker.is_some(),
-                    "this consumer cannot pull private GHCR images directly"
-                );
                 let dir = config.credentials.clone();
                 let workflow = Arc::new(Workflow {
                     config: config.clone(),
@@ -124,8 +126,13 @@ impl Connections {
                     }),
                 });
                 workflow.validate()?;
+                self.delivery
+                    .check(&workflow.packages().repository(), config.private)?;
                 Ok(Route {
-                    repository: Some(repository(&*workflow, Arc::new(workflow.packages()))),
+                    repository: Some(repository(
+                        workflow.packages().repository(),
+                        Arc::new(workflow.packages()),
+                    )),
                     executor: workflow,
                     access: Arc::new(Allowed(config.build_secrets.clone())),
                 })
@@ -174,18 +181,17 @@ impl Builder for Catalog {
     }
 
     async fn prepare(&self, reference: &str) -> Result<()> {
-        if let Some(launcher) = &self.docker
-            && reference.contains('@')
-        {
-            self.image_store(reference)?;
-            let cmd = Cmd::new("docker").args(["pull", "--platform", "linux/amd64", reference]);
-            launcher.run(&cmd).await?.check("docker pull by digest")?;
+        if reference.contains('@') {
+            self.delivery.prepare(reference).await?;
         }
         Ok(())
     }
 
     async fn build(&self, request: &BuildRequest) -> Result<(String, BuildLog)> {
-        self.selected_route(request.output).build(request).await
+        self.select(request.output, None)?
+            .context("no builder for this output")?
+            .build(request)
+            .await
     }
 
     async fn version(&self) -> Result<String> {
@@ -205,16 +211,6 @@ impl Builder for Catalog {
     }
     fn publishes(&self) -> bool {
         self.assets.publishes()
-    }
-}
-
-impl Catalog {
-    fn selected_route(&self, output: Output) -> &dyn Builder {
-        if output == Output::Assets {
-            &*self.assets
-        } else {
-            &*self.active.executor
-        }
     }
 }
 

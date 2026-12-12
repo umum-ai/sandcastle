@@ -234,6 +234,7 @@ builder configurations with the same fields.
 | `builder.github_actions.private` | `false` | `true` | Require a private workflow and package. Needs a Docker consumer. |
 | `builder.github_actions.build_secrets` | `[]` | `[npm-token]` | Permitted source names in the workflow's build secret map. |
 | `builder.gcp_cloud_build` | none | `{}` | Required for Google Cloud Build. |
+| `builder.gcp_cloud_build.credentials_file` | none | `/srv/sandcastle/build-adc.json` | Absolute path to a private authorized user ADC file for this connection only. |
 | `builder.gcp_cloud_build.project` | required | `builds-project` | Build project ID. |
 | `builder.gcp_cloud_build.region` | required | `europe-west1` | Build region. |
 | `builder.gcp_cloud_build.builder_account` | required | `build@builds-project.iam.gserviceaccount.com` | Dedicated builder service account. |

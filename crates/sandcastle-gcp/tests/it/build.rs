@@ -83,6 +83,7 @@ pub async fn stand_with(token_secret: Option<&str>) -> Stand {
 impl Stand {
     pub fn request(&self, attempt: &str) -> BuildRequest {
         BuildRequest {
+            source: None,
             context: self.dir.path().join("ctx"),
             dockerfile: "Dockerfile".into(),
             target: Some("app".into()),

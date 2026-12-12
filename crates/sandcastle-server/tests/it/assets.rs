@@ -228,6 +228,7 @@ async fn an_asset_miss_builds_and_pushes_once_and_its_events_name_its_reference(
         index(&h)[&keys_of(&h, &site.digest)[0]],
         Entry::Built {
             owner: None,
+            reference: None,
             digest: site.digest.clone(),
             link: site.link.clone(),
             from: from("aa", 1),

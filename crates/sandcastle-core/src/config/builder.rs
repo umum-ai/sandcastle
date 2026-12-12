@@ -42,6 +42,8 @@ pub struct Actions {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GoogleBuild {
+    /// An optional authorized-user ADC file just for the build connection.
+    pub credentials_file: Option<String>,
     pub project: String,
     pub region: String,
     pub builder_account: String,

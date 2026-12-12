@@ -1,7 +1,7 @@
 //! `remove` on the `gcp` adapter: the remover, one execution of the
 //! converge job that a reconciler pass launched when it found a removal
-//! owed. It runs as the deployer, which may delete images, with no GitHub
-//! access: it reads `config/current` and writes `sweep/`, `builds/` and
+//! owed. It runs as the deployer, which may delete images, with no service source
+//! access. Separate builder credentials support recovery. It reads `config/current` and writes `sweep/`, `builds/` and
 //! `bundles/`, and deletes images and asset bundles, all within that
 //! identity's grant.
 

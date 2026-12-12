@@ -18,7 +18,7 @@ use sandcastle_core::{
     clock::Clock,
     config::{Output, builder::Actions},
     ops::POLL,
-    providers::{Attempt, BuildLog, BuildRequest, Builder, Images, Passing, Result},
+    providers::{Attempt, BuildLog, BuildRequest, Builder, Dispatch, Images, Passing, Result},
 };
 use serde_json::{Value, json};
 
@@ -153,7 +153,13 @@ impl Workflow {
         get(&self.api, path, &(self.credential)("dispatch")?).await
     }
 
-    async fn dispatch(&self, r: &BuildRequest, repo: &str, sha: &str) -> Result<Option<u64>> {
+    async fn dispatch(
+        &self,
+        r: &BuildRequest,
+        repo: &str,
+        sha: &str,
+        record: &mut Dispatch<'_>,
+    ) -> Result<Option<u64>> {
         let c = &self.config;
         ensure!(
             r.output == Output::Image && repository(repo) && commit(sha),
@@ -224,6 +230,7 @@ impl Workflow {
         .header("Content-Type", "application/json")
         .body(body.to_string());
         // A lost response is recovered by the unique run-name, never another POST.
+        record(None)?;
         let Ok(response) = send.send().await else {
             return Ok(None);
         };
@@ -235,6 +242,16 @@ impl Workflow {
         Ok(serde_json::from_slice::<Value>(&bytes)
             .ok()
             .and_then(|v| v["workflow_run_id"].as_u64()))
+    }
+
+    async fn run(&self, attempt: &str, id: Option<u64>) -> Result<Value> {
+        match id {
+            Some(id) => {
+                self.read(&format!("{}/actions/runs/{id}", self.repo()))
+                    .await
+            }
+            None => again::read("locating dispatched workflow", || self.lookup(attempt)).await,
+        }
     }
 
     async fn lookup(&self, attempt: &str) -> Result<Value> {
@@ -285,10 +302,11 @@ impl Workflow {
             packages.untag(&self.tag(attempt)).await?;
             return Ok(Attempt::Absent);
         }
-        let digest = packages
-            .digest(&self.tag(attempt))
-            .await?
-            .context("successful workflow has no GHCR tag")?;
+        let Some(digest) = packages.digest(&self.tag(attempt)).await? else {
+            // A sweep may have already removed this version after a crash
+            // between the image hold and its index write.
+            return Ok(Attempt::Absent);
+        };
         let id = run["id"].as_u64().context("missing workflow run id")?;
         let link = format!(
             "https://github.com/{}/actions/runs/{id}",
@@ -317,43 +335,57 @@ impl Builder for Workflow {
         true
     }
 
-    async fn build(&self, _: &BuildRequest) -> Result<(String, BuildLog)> {
-        bail!("GitHub Actions needs pinned source coordinates")
+    async fn build(&self, r: &BuildRequest) -> Result<(String, BuildLog)> {
+        self.submit(r, &mut |_| Ok(())).await
     }
 
-    async fn build_pinned(
+    async fn submit(
         &self,
         r: &BuildRequest,
-        repo: &str,
-        sha: &str,
+        record: &mut Dispatch<'_>,
     ) -> Result<(String, BuildLog)> {
-        let id = self.dispatch(r, repo, sha).await?;
+        let source = r
+            .source
+            .as_ref()
+            .context("GitHub Actions needs pinned source coordinates")?;
+        let mut id = self
+            .dispatch(r, &source.repository, &source.commit, record)
+            .await?;
         let unknown = || Unread(format!("unknown GitHub workflow outcome for {}", r.attempt));
+        if id.is_some() {
+            record(id).with_context(unknown)?;
+        }
         loop {
-            let run = match id {
-                Some(id) => {
-                    self.read(&format!("{}/actions/runs/{id}", self.repo()))
-                        .await
-                }
-                None => {
-                    again::read("locating dispatched workflow", || self.lookup(&r.attempt)).await
+            let run = self.run(&r.attempt, id).await.with_context(unknown)?;
+            if id.is_none() {
+                id = run["id"].as_u64();
+                if id.is_some() {
+                    record(id).with_context(unknown)?;
                 }
             }
-            .with_context(unknown)?;
             match self.result(&r.attempt, &run).await.with_context(unknown)? {
                 Attempt::Running => self.clock.sleep(POLL).await,
                 Attempt::Finished {
                     digest,
                     log: Some(log),
                 } => return Ok((digest, log)),
-                _ => bail!("GitHub Actions image workflow failed for {}", r.attempt),
+                _ => bail!(
+                    "GitHub Actions image workflow failed or produced no image for {} (https://github.com/{}/actions/runs/{})",
+                    r.attempt,
+                    self.config.repository,
+                    run["id"]
+                ),
             }
         }
     }
 
     async fn find(&self, attempt: &str) -> Result<Attempt> {
-        let run = again::read("locating dispatched workflow", || self.lookup(attempt)).await?;
-        self.result(attempt, &run).await
+        self.recover(attempt, None).await
+    }
+
+    async fn recover(&self, attempt: &str, run_id: Option<u64>) -> Result<Attempt> {
+        self.result(attempt, &self.run(attempt, run_id).await?)
+            .await
     }
 
     async fn version(&self) -> Result<String> {

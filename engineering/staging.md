@@ -185,7 +185,8 @@ records its owner. A missing previous connection stops recovery.
 protected workflow tag once. The second conditional claim write marks
 dispatch possible, even if the reply never arrives. Before this mark a
 dead attempt can be replaced. After it, a missing run is ambiguous.
-Search by workflow, event, reviewed commit and attempt title. Check the
+Save the run ID when known. Otherwise search by workflow, event,
+reviewed commit and attempt title. Check the
 run conclusion before looking up the package version. The workflow
 checks the same ordered, length-prefixed tree hash as the build key.
 The archive reader, dispatch credential, GHCR management token and

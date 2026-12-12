@@ -79,7 +79,7 @@ impl ImageSweep<'_> {
                 continue;
             }
             self.listed = None;
-            if let Err(e) = images.untag(&tag).await {
+            if let Err(e) = images.untag_from(&tag, &id).await {
                 anyhow::bail!("image {id}: untagging {tag}: {e:#}; a later pass tries again");
             }
         }

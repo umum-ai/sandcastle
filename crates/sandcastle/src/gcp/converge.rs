@@ -2,9 +2,9 @@
 //!
 //! It does not act as the App: it reads GitHub with the token `serve` minted
 //! for the repositories of the seq it was launched for, given in its
-//! environment, and reads no secret file. Its state is in the state bucket
-//! (`GcsTofu`), its lock records there (`GcsState`), its builds on Cloud
-//! Build, its remnants the labelled Cloud Run services and jobs, its
+//! environment, and can read separate image credentials. Its state is in the state bucket
+//! (`GcsTofu`), its lock records there (`GcsState`), its images built by the
+//! configured executor, its remnants the labelled Cloud Run services and jobs, its
 //! migrations executions of Cloud Run jobs.
 
 use std::{path::Path, sync::Arc};

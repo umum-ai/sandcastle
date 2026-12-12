@@ -1,5 +1,5 @@
 //! Cloud Build connections require no deployment adapter.
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use anyhow::ensure;
 use sandcastle_core::{clock::Clock, config::builder::GoogleBuild, providers::Result};
@@ -7,7 +7,7 @@ use sandcastle_gcp::{
     Endpoints,
     assets::{ArtifactAssets, Tokens},
     build::CloudBuild,
-    credentials::Credentials,
+    credentials::{Credentials, TOKEN_URL},
     images::ArtifactImages,
     secrets::SecretManager,
     storage::GcsStore,
@@ -20,7 +20,25 @@ pub struct Google {
 }
 
 impl Google {
-    pub(super) fn environment(clock: Arc<dyn Clock>) -> Result<Self> {
+    pub(super) fn for_build(
+        config: &GoogleBuild,
+        host: Option<&Self>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self> {
+        if let Some(file) = &config.credentials_file {
+            let path = Path::new(file);
+            ensure!(
+                path.is_absolute(),
+                "builder.gcp_cloud_build.credentials_file must be absolute"
+            );
+            return Ok(Self {
+                apis: Endpoints::google(),
+                credentials: Arc::new(Credentials::authorized_user(path, TOKEN_URL, clock)?),
+            });
+        }
+        if let Some(google) = host {
+            return Ok(google.clone());
+        }
         Ok(Self {
             apis: Endpoints::google(),
             credentials: Arc::new(Credentials::from_env(clock)?),
@@ -56,6 +74,15 @@ impl Google {
                     .split_once('@')
                     .is_some_and(|(user, domain)| segment(user) && segment(domain)),
             "invalid builder.gcp_cloud_build project, region, source_bucket or builder_account"
+        );
+        ensure!(
+            c.build_secrets
+                .iter()
+                .all(|s| sandcastle_core::config::secret_name(s))
+                && c.build_token_secret.as_ref().is_none_or(
+                    |s| sandcastle_core::config::secret_name(s) && !c.build_secrets.contains(s)
+                ),
+            "invalid Cloud Build secret name or shared token secret"
         );
         let credentials = &self.credentials;
         let apis = &self.apis;

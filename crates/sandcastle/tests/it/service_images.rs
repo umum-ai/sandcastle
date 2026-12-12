@@ -1,5 +1,6 @@
 //! Real composition, server, core and transport clients. Only GitHub,
 //! Google, Docker and the infrastructure tool are doubles.
+mod recovery;
 mod workflow;
 use std::{
     path::Path,
@@ -83,7 +84,7 @@ async fn default_workflow_and_explicit_cloud_build_on_the_same_host() {
     let workflow = Arc::new(Workflow::default());
     let actions = actions(dir.path());
     let stand = Stand::with_workflow(CONFIG, workflow.router(), |settings| {
-        settings.builder = Box::new(actions);
+        *settings.builder = actions;
     })
     .await;
     let serve = stand.serve(Faults::default());
@@ -158,7 +159,8 @@ fn local() -> (Harness, Arc<Docker>, Connections) {
         clock: h.clock.clone(),
         assets: h.build_with.clone(),
         secrets: Arc::new(NoSecrets),
-        docker: Some(docker.clone()),
+        delivery: Arc::new(sandcastle::builders::DockerPull(docker.clone())),
+        buildx: Some(h.build_with.clone()),
         google: None,
         github_api: String::new(),
     };
@@ -195,7 +197,7 @@ gcp_cloud_build:
         "us-east1-docker.pkg.dev/producer/staging/build@{}",
         result.builds["hello"].digest
     );
-    assert_eq!(google.artifacts.versions(), [image.clone()]);
+    assert_eq!(google.artifacts.versions(), std::slice::from_ref(&image));
     assert_eq!(docker.calls.lock().unwrap()[0].args[3], image);
     assert_eq!(
         h.iac.applies.lock().unwrap()[0].request.inputs.images["hello"],
@@ -329,7 +331,7 @@ async fn actions_images_and_cloud_build_assets_have_separate_keys_and_cleanup() 
         )
         .replace("limits:", "build_secrets: {npm: npm-token}\nlimits:");
     let stand = Stand::with_workflow(&config, workflow.router(), |settings| {
-        settings.builder = Box::new(builders);
+        *settings.builder = builders;
     })
     .await;
     stand.export_site();
@@ -352,4 +354,56 @@ async fn actions_images_and_cloud_build_assets_have_separate_keys_and_cleanup() 
     stand.removed().await.lines.unwrap();
     assert!(workflow.deleted());
     assert!(stand.google.artifacts.versions().is_empty());
+}
+
+#[test]
+fn shipped_workflow_keeps_publication_separate_and_bootstrap_scopes_access() {
+    use crate::bootstrap_gcp::{attr, blocks, local, nested, resource};
+    let workflow: serde_json::Value = serde_yaml::from_str(include_str!(
+        "../../../../bootstrap/github/sandcastle-image.yml"
+    ))
+    .unwrap();
+    assert_eq!(workflow["permissions"], json!({"packages":"write"}));
+    assert_eq!(workflow["run-name"], "sandcastle-${{ inputs.attempt }}");
+    let inputs = &workflow["on"]["workflow_dispatch"]["inputs"];
+    assert_eq!(inputs.as_object().unwrap().len(), 2);
+    for key in ["attempt", "spec"] {
+        assert_eq!(inputs[key]["required"], true);
+    }
+    let steps = workflow["jobs"]["image"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 3);
+    for step in steps {
+        assert_eq!(step["shell"], "python");
+        assert!(!step["run"].as_str().unwrap().contains("${{"));
+    }
+    assert!(
+        steps[0]["run"]
+            .as_str()
+            .unwrap()
+            .contains("tree.hexdigest()")
+    );
+    assert_eq!(
+        steps[0]["env"]["SOURCE_TOKEN"],
+        "${{ secrets.SANDCASTLE_SOURCE_READ }}"
+    );
+    assert!(!steps[1].to_string().contains("github.token"));
+    assert_eq!(steps[2]["env"]["TOKEN"], "${{ github.token }}");
+    let module = blocks();
+    let grant = resource(
+        &module,
+        "google_secret_manager_secret_iam_member",
+        "image_builder",
+    );
+    assert_eq!(
+        attr(grant, "member"),
+        "google_service_account.deployer.member"
+    );
+    assert_eq!(attr(grant, "for_each"), "local.action_credentials");
+    let credentials = local(&module, "action_credentials").to_string();
+    assert!(credentials.contains("var.github_actions != null"));
+    let job = resource(&module, "google_cloud_run_v2_job", "converge");
+    let template = nested(job, &["template", "template"]);
+    let mounts = hcl::format::to_string(template).unwrap();
+    assert!(mounts.contains("local.action_credentials"));
+    assert!(!mounts.contains("github-app-key"));
 }

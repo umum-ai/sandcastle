@@ -147,7 +147,7 @@ async fn the_stack_bundle_and_index_keep_the_same_immutable_reference() {
     assert_eq!(bundles.len(), 1);
     assert_eq!(bundles[0].inputs.images["hello"], images["hello"]);
     let built = dump.iter().filter(|(k, _)| k.starts_with("builds/")).any(|(_, v)| {
-        matches!(serde_json::from_slice(&v.value).unwrap(), Entry::Built { digest: d, .. } if d == images["hello"])
+        matches!(serde_json::from_slice(&v.value).unwrap(), Entry::Built { digest: d, reference: Some(r), .. } if d == *digest && r == images["hello"])
     });
     assert!(built, "no index entry holds {digest}");
 }

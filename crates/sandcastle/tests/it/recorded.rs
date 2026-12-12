@@ -53,6 +53,7 @@ fn unfinished(
     let claim = builds::Entry::Claimed {
         owner: builder.selected(Output::Image, None).unwrap().owner(),
         dispatched: true,
+        run_id: Some(42),
         execution: "ended".into(),
         attempt: "a".repeat(32),
         from: BuildRef {

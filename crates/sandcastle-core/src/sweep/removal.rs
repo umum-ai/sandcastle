@@ -181,7 +181,8 @@ impl Sweeper<'_> {
                     let made = if self.builder.publishes() {
                         None
                     } else {
-                        self.made(of.inc, &attempt, Output::Image, None).await?
+                        self.made(of.inc, &attempt, Output::Image, None, None)
+                            .await?
                     };
                     if let Some((gone @ Some(_), image)) = made {
                         let output = Output::Image;
@@ -202,6 +203,7 @@ impl Sweeper<'_> {
                     output,
                     owner,
                     dispatched,
+                    run_id,
                     ..
                 } => {
                     // a local build runs while its execution lives, though
@@ -215,7 +217,7 @@ impl Sweeper<'_> {
                     let made = if fenced && !dispatched {
                         Some((None, None))
                     } else {
-                        self.made(of.inc, &attempt, output, owner).await?
+                        self.made(of.inc, &attempt, output, owner, run_id).await?
                     };
                     let Some((gone, image)) = made else {
                         return Ok(Left::Stays);
@@ -256,29 +258,8 @@ impl Sweeper<'_> {
                     image,
                 } => {
                     let claim = format!("{key} (claim of attempt {attempt}");
-                    match (output, gone) {
-                        (_, None) => format!("{claim})"),
-                        // named only when this pass untagged it: an image
-                        // record that issued it may have removed it first
-                        // the claim owns the tag: the pass that wins the
-                        // delete names it, whichever untagged it
-                        (Output::Image, Some(tag)) => {
-                            let store = self
-                                .builder
-                                .image_store(image.as_deref().unwrap_or_default())?
-                                .unwrap_or(self.images);
-                            store.untag(&tag).await?;
-                            fault!(self.faults, "after-untag");
-                            if let Some(image) = &image {
-                                store.delete(image).await?;
-                            }
-                            format!("{claim}; untagged {tag})")
-                        }
-                        (Output::Assets, Some(digest)) => {
-                            self.hand_over(of, &digest, done).await?;
-                            format!("{claim})")
-                        }
-                    }
+                    self.remove_claim(of, &claim, output, gone, image.as_deref(), done)
+                        .await?
                 }
             };
             fault!(self.faults, "remove-after-claim");
@@ -287,6 +268,39 @@ impl Sweeper<'_> {
             }
             return Ok(Left::Gone);
         }
+    }
+
+    /// Finish only the tag or asset recorded by the pass that marked this claim.
+    async fn remove_claim(
+        &self,
+        of: &Of<'_>,
+        claim: &str,
+        output: Output,
+        gone: Option<String>,
+        image: Option<&str>,
+        done: &mut Vec<String>,
+    ) -> anyhow::Result<String> {
+        let Some(gone) = gone else {
+            return Ok(format!("{claim})"));
+        };
+        if output == Output::Assets {
+            self.hand_over(of, &gone, done).await?;
+            return Ok(format!("{claim})"));
+        }
+        let store = self
+            .builder
+            .image_store(image.unwrap_or_default())?
+            .unwrap_or(self.images);
+        if let Some(id) = image {
+            store.untag_from(&gone, id).await?;
+        } else {
+            store.untag(&gone).await?;
+        }
+        fault!(self.faults, "after-untag");
+        if let Some(id) = image {
+            store.delete(id).await?;
+        }
+        Ok(format!("{claim}; untagged {gone})"))
     }
 
     /// The manifest `digest` a claim's attempt pushed is removed through its
@@ -334,6 +348,7 @@ impl Sweeper<'_> {
         attempt: &str,
         output: Output,
         owner: Option<&str>,
+        run_id: Option<u64>,
     ) -> anyhow::Result<Option<(Option<String>, Option<String>)>> {
         let builder = if owner.is_some() {
             self.builder.selected(output, owner)?
@@ -341,7 +356,7 @@ impl Sweeper<'_> {
             self.builder
         };
         Ok(Some(match output {
-            Output::Image => match builder.find(attempt).await? {
+            Output::Image => match builder.recover(attempt, run_id).await? {
                 Attempt::Running => return Ok(None),
                 Attempt::Finished { digest, .. } => {
                     let tag = builder.tag(attempt);

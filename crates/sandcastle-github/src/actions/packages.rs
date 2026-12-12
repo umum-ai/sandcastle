@@ -96,8 +96,12 @@ impl Images for Packages {
     }
 
     async fn untag(&self, tag: &str) -> Result<bool> {
+        self.untag_from(tag, "").await
+    }
+
+    async fn untag_from(&self, tag: &str, id: &str) -> Result<bool> {
         for (version, image) in self.versions().await? {
-            if !image.tags.iter().any(|t| t == tag) {
+            if (!id.is_empty() && image.id != id) || !image.tags.iter().any(|t| t == tag) {
                 continue;
             }
             ensure!(

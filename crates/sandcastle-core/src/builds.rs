@@ -60,6 +60,9 @@ pub enum Entry {
         /// A dispatch may have been accepted. Never infer absence from an empty list.
         #[serde(default)]
         dispatched: bool,
+        /// Workflow run identifier, when the dispatch reply arrived.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<u64>,
         attempt: String,
         from: BuildRef,
         /// An image's attempt is found by the builder, an asset bundle's in
@@ -71,7 +74,10 @@ pub enum Entry {
     Built {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         owner: Option<String>,
-        /// The image ID, or the asset artifact's digest.
+        /// Publication location for images consumed through a registry.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+        /// The image digest, local ID, or asset digest.
         digest: String,
         /// The build's full output, or the note that it was lost.
         link: String,
@@ -270,6 +276,7 @@ mod tests {
 
     fn request_of(context: PathBuf) -> BuildRequest {
         BuildRequest {
+            source: None,
             context,
             dockerfile: "Dockerfile".into(),
             target: None,

@@ -4,16 +4,16 @@
 //! the Store on Cloud Storage, GitHub as the App (its secrets read from the
 //! files Cloud Run mounts, `cloud.gcp.secrets`, the layout of
 //! `sandcastle-local`'s secret area), executions on the converge job
-//! (`CloudRun`, which mints each one's GitHub token), builds on Cloud Build
+//! (`CloudRun`, which mints each one's GitHub token), the selected image builder
 //! and the state locks on the state bucket. Each is a process of its own
 //! identity ([`Process`]), kept alive by its record in the Store.
 //! `converge` ([`converge()`]) is one execution of the job: it reads GitHub
-//! only with the token it was given, never as the App; `remove`
+//! with a scoped service token and separate builder access; `remove`
 //! ([`remove()`]) is another, the remover a pass launches when a removal is
 //! owed (a pass here only judges: the service identity may not remove
 //! images). [`root_plan()`], [`root_apply()`] and [`drift_run()`] are the executions of the
 //! roots job. [`import()`] is a human's: it imports a service outside a
-//! staging's state from the staging's recorded bundle. Images and asset
+//! staging's state from the staging's recorded bundle. Asset
 //! bundles are on Artifact Registry; migrations are executions of the
 //! stack's Cloud Run jobs, their output read from Cloud Logging.
 
@@ -132,7 +132,8 @@ impl World {
             instance: gcp.instance.clone(),
             github_api: settings.github.url.clone(),
             clock: self.clock.clone(),
-            docker: None,
+            delivery: Arc::new(crate::builders::Direct),
+            buildx: None,
             google: Some(crate::builders::Google {
                 apis: self.apis.clone(),
                 credentials: self.credentials.clone(),
