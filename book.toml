@@ -8,6 +8,7 @@ build-dir = "target/book/docs"
 create-missing = false
 
 [output.html]
+additional-css = ["book.css"]
 no-section-label = true
 site-url = "./"
 

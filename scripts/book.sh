@@ -9,7 +9,7 @@ trap 'rm -rf "$work"' EXIT
 
 while IFS= read -r file; do
     case "$file" in
-        book.toml|docs/*) destination="$work/source/$file" ;;
+        book.toml|book.css|docs/*) destination="$work/source/$file" ;;
         bootstrap/*|demo/*) destination="$work/site/$file" ;;
         *) continue ;;
     esac
