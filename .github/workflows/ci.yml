@@ -1,8 +1,7 @@
 name: ci
 on:
   push:
-    # these only bring a commit to image.yml and to release.yml
-    branches-ignore: ['stand/**', 'rehearsal/**']
+    branches: [main]
   pull_request:
 jobs:
   ci:
