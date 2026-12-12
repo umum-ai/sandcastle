@@ -6,9 +6,10 @@ use std::{sync::Arc, time::Duration};
 use sandcastle_core::clock::Clock;
 use tokio::sync::oneshot;
 
-/// Drop this sender to disarm the watchdog after the execution ends.
-/// At the deadline terminate the whole execution without unwinding the run
-/// or releasing its lock. Linux kills its tools via their parent-death signal.
+/// Calls `terminate` at the deadline unless the caller drops the returned sender.
+///
+/// The local executor exits without unwinding the run or releasing its lock.
+/// Linux kills its tools via their parent-death signal.
 ///
 /// # Errors
 ///
