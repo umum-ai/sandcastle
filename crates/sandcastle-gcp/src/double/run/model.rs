@@ -16,6 +16,13 @@ use super::{End, Pause, Ran};
 
 pub(super) type Change = Box<dyn FnOnce(&super::Runs) + Send>;
 
+pub(super) struct Lost {
+    pub job: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub timeout: Option<Duration>,
+}
+
 #[derive(Default)]
 pub(super) struct Inner {
     /// Each job by its full name.
@@ -30,7 +37,7 @@ pub(super) struct Inner {
     pub fail: Option<(StatusCode, u32)>,
     /// The last run request lost before its execution was created: its job,
     /// arguments and environment.
-    pub lost: Option<(String, Vec<String>, BTreeMap<String, String>)>,
+    pub lost: Option<Lost>,
     pub page: Option<usize>,
     /// What happens to a job right before its next run ([`super::Runs::before_run`]).
     pub before: Option<(String, Change)>,
@@ -64,7 +71,6 @@ pub(super) struct Execution {
     pub created: String,
     /// Each task's end, `None` while it runs.
     pub tasks: Vec<Option<End>>,
-    pub timeout: u64,
     /// When the last task ended.
     pub ended: Option<String>,
     /// Cancelled by `jobs.executions.cancel` ([`Execution::cancel`]).
@@ -130,7 +136,13 @@ impl Inner {
     /// A new execution of `job`, named as Cloud Run names them: the job's
     /// name, `-`, five lowercase letters or digits. It leaves its trace on
     /// the job: its latest execution and a new `etag`, nothing else.
-    pub fn create(&mut self, job: &str, args: Vec<String>, env: BTreeMap<String, String>) -> Ran {
+    pub fn create(
+        &mut self,
+        job: &str,
+        args: Vec<String>,
+        env: BTreeMap<String, String>,
+        timeout: Option<Duration>,
+    ) -> Ran {
         self.made += 1;
         // An odd constant: a bijection, so no two executions share a suffix
         // within 36^5 of them.
@@ -143,16 +155,17 @@ impl Inner {
         let short = job.rsplit('/').next().unwrap_or(job);
         let ran = Ran {
             name: format!("{short}-{suffix}"),
+            timeout: timeout.unwrap_or_else(|| {
+                Duration::from_secs(self.jobs.get(job).map_or(600, |j| j.timeout))
+            }),
             job: job.into(),
             args,
             env,
         };
         let created = rfc3339(self.now());
         let mut tasks = 1;
-        let mut timeout = 600;
         if let Some(job) = self.jobs.get_mut(job) {
             tasks = job.tasks;
-            timeout = job.timeout;
             job.etag = format!("\"j{}\"", self.made);
             job.latest = Some((ran.name.clone(), created.clone()));
             job.runs += 1;
@@ -163,7 +176,6 @@ impl Inner {
             uid: uid(self.made),
             created,
             tasks: vec![None; tasks],
-            timeout,
             ended: None,
             cancelled: false,
             deleted: false,
@@ -216,7 +228,7 @@ impl Execution {
             "createTime": self.created,
             "startTime": self.created,
             "taskCount": self.tasks.len(),
-            "template": {"containers": [container], "timeout": format!("{}s", self.timeout)},
+            "template": {"containers": [container], "timeout": format!("{}.{:03}s", self.ran.timeout.as_secs(), self.ran.timeout.subsec_millis())},
             "logUri": format!("https://console.cloud.google.com/logs/viewer?execution={}", self.ran.name),
         });
         let mut counts = BTreeMap::<&str, usize>::new();

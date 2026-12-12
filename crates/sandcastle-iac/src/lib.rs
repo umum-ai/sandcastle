@@ -16,7 +16,8 @@ use anyhow::{Context, anyhow, bail};
 use async_trait::async_trait;
 pub use sandcastle_core::config::parse_duration;
 use sandcastle_core::{
-    process::{Cmd, Launcher, ToolFailed},
+    clock::Clock,
+    process::{Cmd, Launcher, Output, StopAt, ToolFailed},
     providers::{
         ApplyRequest, IacRunner, Labelled, LeftLocks, Logged, PlanRequest, Probe, StackOutput,
         StillLeads, read_state,
@@ -32,6 +33,7 @@ mod plan;
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct Tofu {
+    pub clock: Arc<dyn Clock>,
     pub launcher: Arc<dyn Launcher>,
     /// Holds `<name>.tfstate` of each staging.
     pub state_dir: PathBuf,
@@ -116,6 +118,19 @@ impl Tofu {
         Ok(output)
     }
 
+    async fn execute(&self, request: &ApplyRequest, cmd: &Cmd) -> anyhow::Result<Output> {
+        if let Some(at) = request.stop_at {
+            let stop = StopAt {
+                clock: &*self.clock,
+                at,
+            };
+            stop.check()?;
+            self.launcher.run_stoppable(cmd, stop).await
+        } else {
+            self.launcher.run(cmd).await
+        }
+    }
+
     /// `init`, then `args` (`apply` or `destroy` and `-auto-approve`, or
     /// `import`) with the state and the inputs, then `tail`; returns the
     /// state argument and the output of both.
@@ -131,8 +146,7 @@ impl Tofu {
         let state = format!("-state={}", self.state_file(&inputs.name).display());
         let init = self.cmd(request, &["init", "-input=false", "-no-color"]);
         let init = self
-            .launcher
-            .run(&init)
+            .execute(request, &init)
             .await?
             .check(&format!("{iac} init"))?;
         let run = (self.cmd(request, args))
@@ -140,7 +154,7 @@ impl Tofu {
             .args(vars(inputs))
             .args(tail.iter().copied());
         let init = init.combined();
-        let ran = self.launcher.run(&run).await?;
+        let ran = self.execute(request, &run).await?;
         let output = format!("{init}{}", ran.combined());
         if !ran.success() {
             return Err(ToolFailed {

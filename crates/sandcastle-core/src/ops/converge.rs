@@ -101,6 +101,9 @@ pub struct Converge {
     pub remnants: Arc<dyn Remnants>,
     pub prober: Arc<dyn Prober>,
     pub clock: Arc<dyn Clock>,
+    /// Taken from the launch, even when a new config has since been approved.
+    pub soft_timeout: Duration,
+    pub started: Duration,
     /// Scratch space for the fetched sources: `<work>/<name>/<seq>/`.
     pub work: PathBuf,
     /// This execution's id, as the Executor that launched it returned it.
@@ -280,8 +283,8 @@ impl Converge {
         // Read once, before any step, and kept across handoffs to newer seqs:
         // a config approved later applies to the next execution.
         let runtime = self.runtime()?;
-        let deadline = self.executor.timeout_at(me).await?;
-        let stop_at = deadline.map(|end| end.saturating_sub(Duration::from_mins(10)));
+        let started = self.executor.started_at(me).await?.unwrap_or(self.started);
+        let stop_at = started + self.soft_timeout;
         fault!(self.faults, "after-lease");
         // The first seq whose log this execution has yet to end.
         let mut from = journal.lease.as_ref().map_or(launched, |l| l.seq);

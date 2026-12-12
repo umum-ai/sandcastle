@@ -22,6 +22,15 @@ pub struct Composed {
 
 #[async_trait]
 impl Launcher for Composed {
+    async fn run_stoppable(
+        &self,
+        cmd: &Cmd,
+        stop: sandcastle_core::process::StopAt<'_>,
+    ) -> anyhow::Result<Output> {
+        stop.check()?;
+        self.run(cmd).await
+    }
+
     async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
         self.cmds.lock().unwrap().push(cmd.clone());
         let stdout = r#"{"sandcastle":{"value":{"urls":{},"migrate":[],"probes":[]}}}"#;
@@ -44,6 +53,7 @@ impl Launcher for Composed {
 pub async fn composed_names_only_own_state(h: &Harness, request: &ApplyRequest, sources: &[&str]) {
     let launcher = Arc::new(Composed::default());
     let tofu = sandcastle_iac::Tofu {
+        clock: h.clock.clone(),
         launcher: launcher.clone(),
         state_dir: h.iac.state_dir.clone(),
         plugin_cache: h.data.path().join("plugins"),

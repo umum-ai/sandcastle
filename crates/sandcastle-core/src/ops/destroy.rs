@@ -48,7 +48,7 @@ impl Run<'_> {
             }
             // Do not replace an interrupted attempt's output with a refusal
             // to start the next bundle. Still check state and inventory below.
-            if binary.is_some() && self.stop_at.is_some_and(|at| self.c.clock.now() >= at) {
+            if binary.is_some() && self.c.clock.now() >= self.stop_at {
                 break;
             }
             let bundle = bundles::read(store, &self.inc(), digest)?;

@@ -128,6 +128,7 @@ fn request() -> ApplyRequest {
 
 fn tofu(launcher: Arc<Recorder>, data: &Path) -> Tofu {
     Tofu {
+        clock: Arc::new(sandcastle_core::clock::ManualClock::new(Duration::ZERO)),
         launcher,
         state_dir: data.join("state"),
         plugin_cache: data.join("plugins"),

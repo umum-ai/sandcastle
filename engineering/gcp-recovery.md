@@ -81,19 +81,24 @@ an apply or drift run and never relaunch a dead one. See
 
 ## Staging task timeout
 
+At each staging launch, set [`jobs.run` overrides.timeout](https://docs.cloud.google.com/run/docs/reference/rest/v2/projects.locations.jobs/run)
+to the approved `limits.hard_timeout`. Pass the soft timeout in the
+container arguments, including on a destroy without a token. The
+[task maximum](https://docs.cloud.google.com/run/docs/configuring/task-timeout)
+is 168 hours. The remover keeps the job's template timeout.
+
 After taking the lease, read the current
 [execution](https://docs.cloud.google.com/run/docs/reference/rest/v2/projects.locations.jobs.executions)
-once under the run's read retry policy. Add its [task timeout](https://docs.cloud.google.com/run/docs/reference/rest/v2/TaskTemplate)
-to `startTime`. If the start time has yet to appear, use the earlier
-`createTime`. Keep that deadline across sequence changes and bundles.
+under the run's read retry policy. Add the soft timeout to `startTime`.
+If the start time has yet to appear, use the earlier `createTime`.
+Keep that deadline across sequence changes and bundles.
 
-Reserve the last ten minutes for shutdown. Before the cutoff, the
-[launcher](../crates/sandcastle-local/src/process.rs) can start a staging
-apply or destroy. At the cutoff, request a graceful stop of an active
-command or its preparatory `init` with one `SIGINT`. Keep draining both
-pipes and renewing the lease until exit. Use the [usual outcome and
-recovery rules](staging.md#the-apply-boundary), including state and
-inventory checks after destroy. A signal alone never authorizes replay.
+At the soft timeout, the [launcher](../crates/sandcastle-local/src/process.rs)
+sends one `SIGINT` to an active apply, destroy or its preparatory `init`.
+Keep draining both pipes and renewing the lease until exit. Use the
+[usual outcome and recovery rules](staging.md#the-apply-boundary),
+including state and inventory checks after destroy. A signal alone never
+authorizes replay.
 
 ## Staging state and remnants
 

@@ -67,6 +67,10 @@ applies and drift plans. See `sandcastle-gcp/src/executor.rs` under `crates/`.
    unique across restarts. If a container can start late or outlive a
    cancellation report, enable `Converge::renews` and use the launch key
    to prevent a replaced execution from taking the lease.
+5. Set the [staging timeouts](../reference/configuration.md#staging-limits)
+   at launch, including for a destroy without a GitHub token. Measure both
+   from the same execution start across all steps and sequence changes.
+   Enforce the hard timeout on the entire staging execution.
 
 Keep retries under Sandcastle's control. Disable automatic retries of the
 platform job. Use the injected `Clock` for polling, timeouts, leases and
@@ -126,6 +130,11 @@ destroy with the recorded inputs, list state, and match managed resources
 by immutable ID when checking for resources outside state. Supply import
 instructions for those resources. Keep sensitive output such as the raw
 JSON from `tofu output` out of logs.
+
+At the soft timeout, prevent new staging applies and destroys. Send one
+interrupt to a running apply, destroy or its preparatory `init`. Keep the
+state lock until the tool exits. If the execution dies, use the usual
+lock recovery checks before resuming work.
 
 [Long-lived roots](roots.md) use their own declared backends. Save each
 plan and its dependency lock file. Check `StillLeads` immediately before

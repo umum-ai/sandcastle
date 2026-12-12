@@ -95,7 +95,6 @@ struct Execution {
 
 #[derive(Deserialize, Default)]
 struct Template {
-    timeout: Option<String>,
     #[serde(default)]
     containers: Vec<Container>,
 }
@@ -251,13 +250,21 @@ impl CloudRun {
         mut mark: Value,
         args: &[&str],
         env: Option<Value>,
+        timeout: Option<Duration>,
     ) -> anyhow::Result<String> {
         let marked = self.store.put(record, mark.to_string().as_bytes(), 0)?;
         let mut container = json!({ "args": args });
         if let Some(env) = env {
             container["env"] = env;
         }
-        let body = json!({"overrides": {"containerOverrides": [container]}});
+        let mut body = json!({"overrides": {"containerOverrides": [container]}});
+        if let Some(timeout) = timeout {
+            body["overrides"]["timeout"] = json!(format!(
+                "{}.{:03}s",
+                timeout.as_secs(),
+                timeout.subsec_millis()
+            ));
+        }
         let url = self.url(job, ":run");
         let answer = self.call::<Operation>(Method::POST, &url, Some(&body));
         let id = match answer.await {
@@ -278,9 +285,10 @@ impl CloudRun {
         key: &str,
         args: &[&str],
         env: Option<Value>,
+        timeout: Option<Duration>,
     ) -> anyhow::Result<String> {
         let record = format!("{LAUNCHED}{key}");
-        self.run((&self.job, &record, key), json!({}), args, env)
+        self.run((&self.job, &record, key), json!({}), args, env, timeout)
             .await
     }
 
@@ -305,7 +313,7 @@ impl CloudRun {
         let env = json!([{"name": var, "value": token}]);
         let record = format!("{LAUNCHES}{key}");
         let job = (self.roots_job.as_str(), record.as_str(), key);
-        self.run(job, serde_json::to_value(&mark)?, &args, Some(env))
+        self.run(job, serde_json::to_value(&mark)?, &args, Some(env), None)
             .await
     }
 
@@ -335,6 +343,7 @@ impl Executor for CloudRun {
         seq: u64,
         key: &str,
         repos: &[String],
+        limits: &sandcastle_core::config::Limits,
     ) -> anyhow::Result<String> {
         let token = match (&self.tokens, repos) {
             (_, []) => None,
@@ -344,6 +353,7 @@ impl Executor for CloudRun {
             ),
         };
         let seq = seq.to_string();
+        let soft = limits.soft_timeout.as_millis().to_string();
         let args = [
             "converge",
             "--settings",
@@ -354,6 +364,8 @@ impl Executor for CloudRun {
             &seq,
             "--launch",
             key,
+            "--soft-timeout-ms",
+            &soft,
         ];
         let env = token.map(|token| {
             json!([
@@ -361,7 +373,8 @@ impl Executor for CloudRun {
                 {"name": REPOS_VAR, "value": repos.join(" ")},
             ])
         });
-        self.converge(key, &args, env).await
+        self.converge(key, &args, env, Some(limits.hard_timeout))
+            .await
     }
 
     async fn start_root(
@@ -398,7 +411,7 @@ impl Executor for CloudRun {
         Ok(self.execution(id).await?.is_some_and(|e| !e.ended()))
     }
 
-    async fn timeout_at(&self, id: &str) -> anyhow::Result<Option<Duration>> {
+    async fn started_at(&self, id: &str) -> anyhow::Result<Option<Duration>> {
         let execution = self
             .execution(id)
             .await?
@@ -411,17 +424,7 @@ impl Executor for CloudRun {
             .as_deref()
             .and_then(sandcastle_core::staging::parse_rfc3339)
             .context("missing or invalid Cloud Run execution start time")?;
-        let timeout = execution.template.timeout.as_deref().unwrap_or("600s");
-        let duration = timeout
-            .strip_suffix('s')
-            .and_then(|n| n.parse().ok())
-            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-            .context("invalid Cloud Run task timeout")?;
-        Ok(Some(
-            start
-                .checked_add(duration)
-                .context("Cloud Run timeout overflow")?,
-        ))
+        Ok(Some(start))
     }
 
     async fn launched(&self, key: &str) -> anyhow::Result<Launch> {
@@ -449,7 +452,7 @@ impl Executor for CloudRun {
 impl Remover for CloudRun {
     async fn launch(&self, key: &str) -> anyhow::Result<String> {
         let args = ["remove", "--settings", &self.settings, "--launch", key];
-        self.converge(key, &args, None).await
+        self.converge(key, &args, None, None).await
     }
 }
 

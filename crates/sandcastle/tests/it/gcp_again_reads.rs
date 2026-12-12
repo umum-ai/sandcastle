@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::{
     gcp_migrations::opened,
     gcp_world::{
-        APPROVER, CONFIG, JOB, PROJECT, Serve, Stand,
+        APPROVER, CONFIG, PROJECT, Serve, Stand,
         assets::{SITE, files},
         exchange,
         read_state::FOUNDATION,
@@ -114,12 +114,9 @@ async fn one_short_fault_on_each_read_leaves_the_create_ready() {
 /// A build of an hour whose poll meets a short fault every ten minutes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_long_build_with_a_fault_now_and_then_is_ready() {
-    let stand = Stand::new(SITE).await;
     // Leave room for the hour of polling, retries and the ten-minute shutdown reserve.
-    stand
-        .google
-        .run
-        .timeout(JOB, Duration::from_mins(75).as_secs());
+    let config = SITE.replace("limits: {", "limits: {hard_timeout: 75m, ");
+    let stand = Stand::new(&config).await;
     stand.export_site();
     let serve = stand.serve(Faults::default());
     let build = building(&stand, &serve).await;

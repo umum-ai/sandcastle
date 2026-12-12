@@ -105,7 +105,7 @@ impl StopAt<'_> {
     pub fn check(self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.clock.now() < self.at,
-            "not starting IaC within ten minutes of the execution timeout"
+            "not starting IaC at or after the staging soft timeout"
         );
         Ok(())
     }

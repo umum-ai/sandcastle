@@ -1,7 +1,10 @@
-//! The last ten minutes of the Cloud Run task are for stopping `IaC`.
+//! Staging timeouts follow the launch through every sequence and bundle.
 use std::time::Duration;
 
-use sandcastle_core::ops::LEASE_RENEW;
+use sandcastle_core::{
+    clock::Clock,
+    ops::{LEASE_LIVENESS, LEASE_RENEW},
+};
 use sandcastle_core::{faults::Faults, staging::Status};
 use sandcastle_gcp::double::run::End;
 use serde_json::{Value, json};
@@ -134,18 +137,19 @@ async fn apply_and_destroy_stop_once_and_keep_the_lease_until_exit() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_new_seq_in_the_same_task_cannot_reset_the_deadline() {
-    let stand = Stand::new(CONFIG).await;
+    let stand = Stand::new(&CONFIG.replace("ttl: 1h", "ttl: 1h, soft_timeout: 30m")).await;
     let serve = stand.serve(Faults::default());
     ready(&stand, &serve, "first", json!({})).await;
     let exit = stand.tofu.hold_change();
     admit(&serve, false).await;
     stand
         .clock
-        .until_sleeping_for(Duration::from_mins(50))
+        .until_sleeping_for(Duration::from_mins(30))
         .await;
     let execution = last_execution(&stand);
+    stand.approve_config(CONFIG);
     admit(&serve, true).await;
-    stand.clock.advance(Duration::from_mins(50));
+    stand.clock.advance(Duration::from_mins(30));
     stand.tofu.interrupted.notified().await;
     exit.send(true).unwrap();
     let result = stand.finished().await.result.unwrap();
@@ -167,11 +171,13 @@ async fn a_late_container_uses_its_own_task_timeout_even_after_a_template_change
     let stand = Stand::new(CONFIG).await;
     let serve = stand.serve(Faults::default());
     ready(&stand, &serve, "first", json!({})).await;
-    stand.google.run.timeout(JOB, 650);
+    stand.approve_config(&CONFIG.replace("ttl: 1h", "ttl: 1h, hard_timeout: 650s"));
     stand.runs(Runs::Idle);
     admit(&serve, true).await;
     let ran = stand.google.run.executions().pop().unwrap();
-    stand.google.run.timeout(JOB, 3600);
+    assert_eq!(ran.timeout, Duration::from_secs(650));
+    stand.google.run.timeout(JOB, 7200);
+    stand.approve_config(CONFIG);
     stand.clock.advance(Duration::from_secs(51));
     let result = stand.container(&ran).await.unwrap();
     assert_eq!(result.status, Status::Failed);
@@ -187,24 +193,44 @@ async fn a_late_container_uses_its_own_task_timeout_even_after_a_template_change
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tool_ignoring_the_interrupt_leaves_the_lock_and_pending_bundle_until_death() {
+    use crate::gcp_world::Runs;
     // Its lifetime extends past the execution and the lease liveness window.
-    let stand = Stand::new(&CONFIG.replace("ttl: 1h", "ttl: 2h")).await;
+    let config = CONFIG.replace("ttl: 1h", "ttl: 2h, soft_timeout: 30m, hard_timeout: 75m");
+    let stand = Stand::new(&config).await;
     let serve = stand.serve(Faults::default());
     ready(&stand, &serve, "first", json!({})).await;
     let _exit = stand.tofu.hold_change();
+    stand.runs(Runs::Idle);
     admit(&serve, false).await;
+    let ran = stand.google.run.executions().pop().unwrap();
+    assert_eq!(ran.timeout, Duration::from_mins(75));
+    let execution = ran.name.clone();
+    // Model the platform ending this container from its actual jobs.run
+    // override. A later approval cannot extend the execution.
+    stand.approve_config(CONFIG);
+    let running = stand.clone();
+    let task = tokio::spawn(async move {
+        tokio::select! {
+            biased;
+            result = running.container(&ran) => panic!("exited before hard timeout: {result:?}"),
+            () = running.clock.sleep(ran.timeout) => {}
+        }
+    });
     stand
         .clock
-        .until_sleeping_for(Duration::from_mins(50))
+        .until_sleeping_for(Duration::from_mins(30))
         .await;
-    let execution = last_execution(&stand);
+    stand.clock.until_sleeping(3).await;
     let lock = stand.google.object(STATE, LOCK).unwrap();
-    stand.clock.advance(Duration::from_mins(50));
+    stand.clock.advance(Duration::from_mins(30));
     stand.tofu.interrupted.notified().await;
     let pending = stand.journal("first")["pending"]["bundle"].clone();
     assert!(pending.is_string());
-    stand.clock.advance(Duration::from_mins(10));
-    stand.cancel(&execution).await;
+    stand.clock.advance(Duration::from_mins(45));
+    task.await.unwrap();
+    stand.google.run.end(&execution, End::Failed);
+    stand.clock.advance(LEASE_LIVENESS);
+    stand.runs(Runs::Converge);
     assert_eq!(stand.google.object(STATE, LOCK), Some(lock.clone()));
     let lines = pass(&stand).await;
     assert!(
@@ -224,4 +250,24 @@ async fn a_tool_ignoring_the_interrupt_leaves_the_lock_and_pending_bundle_until_
     );
     assert!(stand.journal("first")["pending"].is_null());
     assert_eq!(changes(&stand, "apply"), 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn staging_timeouts_for_destroy_are_fixed_when_launched_without_a_token() {
+    use crate::gcp_world::Runs;
+    let config = CONFIG.replace("ttl: 1h", "ttl: 2h, soft_timeout: 30m, hard_timeout: 1h");
+    let stand = Stand::new(&config).await;
+    let serve = stand.serve(Faults::default());
+    ready(&stand, &serve, "first", json!({})).await;
+    stand.runs(Runs::Idle);
+    admit(&serve, true).await;
+    let ran = stand.google.run.executions().pop().unwrap();
+    assert!(ran.env.is_empty(), "{ran:?}");
+    assert_eq!(ran.timeout, Duration::from_hours(1));
+    stand.approve_config(CONFIG);
+    stand.clock.advance(Duration::from_mins(30));
+    let result = stand.container(&ran).await.unwrap();
+    assert_eq!(result.status, Status::Failed);
+    assert!(result.error.unwrap().message.contains("timeout"));
+    assert_eq!(changes(&stand, "destroy"), 0);
 }

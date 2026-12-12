@@ -32,7 +32,7 @@ use super::{
 /// One run of a seq: the journal it started from and what its steps share.
 pub(super) struct Run<'a> {
     pub(super) c: &'a Converge,
-    pub(super) stop_at: Option<Duration>,
+    pub(super) stop_at: Duration,
     /// The seq's admitted sources with the runtime settings it started on.
     pub(super) config: Arc<Config>,
     pub(super) journal: Journal,

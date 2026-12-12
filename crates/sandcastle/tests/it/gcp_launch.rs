@@ -212,6 +212,7 @@ async fn converge_takes_the_lease_as_the_recorded_execution_only() {
     let ran = stand.google.run.executions()[0].clone();
     let execution = |id: &str| Execution {
         id: id.into(),
+        soft_timeout: Duration::from_mins(50),
         token: ran.env.get(TOKEN_VAR).cloned(),
         repos: ran.env[REPOS_VAR].split(' ').map(str::to_owned).collect(),
         launch: ran.args[ran.args.iter().position(|a| a == "--launch").unwrap() + 1].clone(),

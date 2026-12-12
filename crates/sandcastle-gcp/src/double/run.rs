@@ -5,7 +5,8 @@
 //! `createTime`, `etag`, `generation`, `template.taskCount`, and once it ran
 //! `latestCreatedExecution` and `executionCount`); `jobs.run` (`POST
 //! …/jobs/{job}:run`, a `RunJobRequest` whose `overrides.containerOverrides[0]`
-//! replaces the container's `args` and adds its `env`; it answers a
+//! replaces the container's `args` and adds its `env`. The optional
+//! `overrides.timeout` replaces the job template timeout. It answers a
 //! long-running `Operation` whose `metadata` is the new `Execution`, and
 //! gives the job a new `etag`, its `uid`, labels and `generation` kept). The
 //! request's `etag` is documented as a guard and is none: Cloud Run ignored
@@ -76,6 +77,8 @@ pub struct Ran {
     pub args: Vec<String>,
     /// Its container's environment, the overrides'.
     pub env: BTreeMap<String, String>,
+    /// Task timeout fixed by the execution's override or its job template.
+    pub timeout: Duration,
 }
 
 /// How a task ends.
@@ -342,8 +345,8 @@ impl Runs {
     /// When no such request was lost, or the lock is poisoned.
     pub fn land(&self) -> Ran {
         let mut state = self.state.lock().unwrap();
-        let (job, args, env) = state.lost.take().expect("a run request lost");
-        state.create(&job, args, env)
+        let lost = state.lost.take().expect("a run request lost");
+        state.create(&lost.job, lost.args, lost.env, lost.timeout)
     }
 
     /// Returns once a run request is held at the pause of the last

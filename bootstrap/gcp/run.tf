@@ -79,7 +79,9 @@ resource "google_cloud_run_v2_job" "converge" {
       service_account = google_service_account.deployer.email
       max_retries     = 0
       # an execution waits on Cloud Build and runs tofu with the google
-      # provider (its plugin alone is a few hundred MB in memory)
+      # provider (its plugin alone is a few hundred MB in memory).
+      # Staging launches override this fallback with limits.hard_timeout.
+      # The remover shares this job and keeps the template timeout.
       timeout = "3600s"
       containers {
         image = var.image

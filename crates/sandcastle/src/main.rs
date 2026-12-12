@@ -7,23 +7,22 @@ use std::{
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use sandcastle::{
-    gcp::{self, Execution, World},
+    gcp::{self, World},
     local::{
         Local,
         root_run::{self as local_run, Own},
     },
 };
 use sandcastle_core::{
-    clock::SystemClock,
     config::Settings,
-    faults::Faults,
-    ops::{APPROVERS, Converge, approvers},
+    ops::{APPROVERS, approvers},
     roots::Run,
 };
-use sandcastle_gcp::executor::{REPOS_VAR, TOKEN_VAR, TOKENS_VAR};
+use sandcastle_gcp::executor::{TOKEN_VAR, TOKENS_VAR};
 
 use crate::fake_github::{FakeGithubArgs, fake_github};
 
+mod converge;
 mod fake_github;
 #[cfg(test)]
 #[path = "../tests/it/guides/text.rs"]
@@ -33,11 +32,7 @@ mod tests;
 
 /// The variable in which Cloud Run gives a job's execution its own name.
 const EXECUTION: &str = "CLOUD_RUN_EXECUTION";
-use sandcastle_local::{
-    adapters::{DockerJobs, DockerRemnants, HttpProber, LocalExecutor, LocalState},
-    process::identity,
-    secrets::app_key,
-};
+use sandcastle_local::secrets::app_key;
 
 #[derive(Parser)]
 #[command(name = "sandcastle", version, about = "Throwaway staging environments")]
@@ -119,18 +114,7 @@ enum Command {
     },
     /// Run one staging's execution: build, apply, migrate, probe (started by
     /// `serve`).
-    Converge {
-        #[arg(long)]
-        settings: PathBuf,
-        #[arg(long)]
-        name: String,
-        #[arg(long)]
-        seq: u64,
-        /// The key it was launched with: a reconciler finds it by its argv
-        /// when its launcher died before recording it.
-        #[arg(long)]
-        launch: String,
-    },
+    Converge(converge::Args),
     /// Run the root run of a plan set (started by a pass): plan its roots
     /// on its merge commit with the token of `SANDCASTLE_GITHUB_TOKEN`
     /// alone, save the plan set, and exit.
@@ -220,12 +204,7 @@ async fn main() -> anyhow::Result<()> {
             print!("{output}");
             return Ok(());
         }
-        Command::Converge {
-            settings,
-            name,
-            seq,
-            launch,
-        } => return converge(&settings, &name, seq, launch).await,
+        Command::Converge(args) => return args.run().await,
         Command::RootRun {
             settings,
             run,
@@ -307,84 +286,11 @@ fn execution_id() -> anyhow::Result<String> {
         .with_context(|| format!("{EXECUTION} is not set: this runs as a Cloud Run job execution"))
 }
 
-/// `converge`: the execution of the staging `name` at `seq`.
-async fn converge(settings: &Path, name: &str, seq: u64, launch: String) -> anyhow::Result<()> {
-    let settings = std::path::absolute(settings)?;
-    if is_gcp(&settings) {
-        return converge_gcp(&settings, name, seq, launch).await;
-    }
-    let local = Local::load(&settings)?;
-    let (builder, iac, binaries) = (local.buildx(), local.tofu(&settings), local.binaries()?);
-    let executor = LocalExecutor {
-        launcher: local.launcher.clone(),
-        exe: std::env::current_exe().context("the path of this binary")?,
-        settings,
-        logs: local.data.join("logs"),
-    };
-    let instance = local.instance();
-    let converge = Converge {
-        secrets: local.env_secrets(),
-        states: local.states(),
-        registry: Arc::new(local.oci_registry()),
-        builder: Arc::new(builder),
-        jobs: Arc::new(DockerJobs {
-            launcher: local.launcher.clone(),
-            binary: "docker".into(),
-            instance: instance.clone(),
-        }),
-        remnants: Arc::new(DockerRemnants {
-            launcher: local.launcher.clone(),
-            binary: "docker".into(),
-            instance,
-        }),
-        iac: Arc::new(iac),
-        binaries: Arc::new(binaries),
-        prober: Arc::new(HttpProber::new()?),
-        clock: Arc::new(SystemClock),
-        work: local.data.join("work"),
-        execution: identity(std::process::id())?,
-        launch,
-        // docker's report of a container's end is its proof of death
-        renews: false,
-        executor: Arc::new(executor),
-        state: Arc::new(LocalState {
-            state_dir: local.data.join("state"),
-        }),
-        faults: Faults::default(),
-        settings: local.settings,
-        store: local.store,
-        github: local.github,
-    };
-    let result = converge.run(name, seq).await?;
-    eprintln!("{name} seq {seq}: {:?} {:?}", result.status, result.error);
-    Ok(())
-}
-
 /// Whether the instance settings at `settings` are of the `gcp` adapter
 /// (unreadable ones are not: the local adapter's load names why).
 fn is_gcp(settings: &Path) -> bool {
     let text = std::fs::read_to_string(settings).unwrap_or_default();
     Settings::from_yaml(&text).is_ok_and(|s| s.cloud.adapter == "gcp")
-}
-
-/// `converge` as an execution of the converge job: its name and GitHub
-/// access from the environment Cloud Run gives it.
-async fn converge_gcp(settings: &Path, name: &str, seq: u64, launch: String) -> anyhow::Result<()> {
-    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-    let execution = Execution {
-        id: execution_id()?,
-        token: var(TOKEN_VAR),
-        repos: var(REPOS_VAR)
-            .unwrap_or_default()
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect(),
-        launch,
-    };
-    let world = World::google(settings)?;
-    let result = gcp::converge(gcp::read(settings)?, &world, execution, name, seq).await?;
-    eprintln!("{name} seq {seq}: {:?} {:?}", result.status, result.error);
-    Ok(())
 }
 
 /// On gcp, launches the pass that follows this execution of the run `id` of

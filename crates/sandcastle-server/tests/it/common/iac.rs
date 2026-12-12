@@ -198,6 +198,7 @@ impl IacRunner for IacAs {
         labelled: &[Labelled],
     ) -> anyhow::Result<Vec<Outside>> {
         let tofu = sandcastle_iac::Tofu {
+            clock: self.iac.clock.clone(),
             launcher: Arc::new(NoRuns),
             state_dir: self.iac.state_dir.clone(),
             plugin_cache: self.iac.state_dir.with_file_name("plugins"),

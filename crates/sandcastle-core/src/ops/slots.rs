@@ -319,7 +319,11 @@ impl Ops {
         let seq = claim.seq;
         let mine = |j: &Journal| j.lease.as_ref().is_some_and(|l| l.key == claim.key);
         let started = self.clock.now();
-        let e = match self.executor.start(name, seq, &claim.key, repos).await {
+        let limits = self
+            .current()?
+            .map_or_else(crate::config::Limits::default, |c| c.limits.clone());
+        let launch = self.executor.start(name, seq, &claim.key, repos, &limits);
+        let e = match launch.await {
             Ok(id) => {
                 fault!(self.faults, "after-launch");
                 let launched = format!("launched start {}", claim.start);

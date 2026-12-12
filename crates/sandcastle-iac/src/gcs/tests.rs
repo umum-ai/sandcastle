@@ -67,10 +67,10 @@ fn world() -> World {
     let data = tempfile::tempdir().unwrap();
     let (launcher, objects) = (Arc::new(Recorder::default()), Arc::new(MemStore::bucket()));
     let runner = GcsTofu {
-        clock: Arc::new(sandcastle_core::clock::ManualClock::new(
-            std::time::Duration::ZERO,
-        )),
         tofu: Tofu {
+            clock: Arc::new(sandcastle_core::clock::ManualClock::new(
+                std::time::Duration::ZERO,
+            )),
             launcher: launcher.clone(),
             state_dir: data.path().join("unused"),
             plugin_cache: data.path().join("plugins"),

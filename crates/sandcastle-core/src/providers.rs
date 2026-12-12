@@ -57,10 +57,17 @@ pub trait Executor: Send + Sync {
     /// config `seq` was admitted under, none for a destroy (it runs from its
     /// bundles). An adapter whose executions do not act as the App gives them
     /// access to exactly these; the local one ignores it.
-    async fn start(&self, name: &str, seq: u64, key: &str, repos: &[String]) -> Result<String>;
-    /// Absolute end of the staging task, including time spent before the
-    /// container entered converge. Local executions have no timeout.
-    async fn timeout_at(&self, _id: &str) -> Result<Option<Duration>> {
+    /// Use this launch's approved limits even for a destroy without repositories.
+    async fn start(
+        &self,
+        name: &str,
+        seq: u64,
+        key: &str,
+        repos: &[String],
+        limits: &crate::config::Limits,
+    ) -> Result<String>;
+    /// The platform's execution start, when it predates container entry.
+    async fn started_at(&self, _id: &str) -> Result<Option<Duration>> {
         Ok(None)
     }
     /// Whether the execution (or the process of `serve` or `sandcastle

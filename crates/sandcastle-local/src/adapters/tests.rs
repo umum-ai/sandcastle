@@ -7,6 +7,7 @@ use std::{
 };
 
 use sandcastle_core::{
+    config::Limits,
     process::{Output, ToolFailed},
     providers::{Attempt, BuildLog, BuildRequest, Builder, Exit, Images, JobRun, Jobs, Remnants},
 };
@@ -189,7 +190,10 @@ async fn buildx_and_docker_run_as_tools_that_die_with_the_execution_and_converge
         settings: "/state/epic-a/settings.yaml".into(),
         logs: logs.path().into(),
     };
-    let id = executor.start("demo", 1, "demo.1.1.k", &[]).await.unwrap();
+    let id = executor
+        .start("demo", 1, "demo.1.1.k", &[], &Limits::default())
+        .await
+        .unwrap();
     assert!(executor.alive(&id).await.unwrap());
     // the launch is recorded: found by its key, also once it is dead
     let found = executor.launched("demo.1.1.k").await.unwrap();
@@ -225,7 +229,7 @@ fn the_converge_argv_names_the_settings_and_the_staging() {
         settings: "/state/epic-a/settings.yaml".into(),
         logs: "/state/epic-a/data/logs".into(),
     };
-    let cmd = executor.command("demo", 1, "demo.1.1.k");
+    let cmd = executor.command("demo", 1, "demo.1.1.k", &Limits::default());
     assert_eq!(cmd.program, PathBuf::from("/state/epic-a/bin/sandcastle"));
     assert_eq!(
         cmd.args,
@@ -238,7 +242,11 @@ fn the_converge_argv_names_the_settings_and_the_staging() {
             "--seq",
             "1",
             "--launch",
-            "demo.1.1.k"
+            "demo.1.1.k",
+            "--soft-timeout-ms",
+            "3000000",
+            "--hard-timeout-ms",
+            "3600000",
         ]
     );
 }
@@ -257,7 +265,11 @@ impl Launcher for KilledAtSpawn {
         unreachable!()
     }
     async fn spawn(&self, cmd: &Cmd, _: &std::path::Path) -> anyhow::Result<String> {
-        let key = cmd.args.last().unwrap();
+        let key = &cmd
+            .args
+            .windows(2)
+            .find(|args| args[0] == "--launch")
+            .unwrap()[1];
         let found = executor(Arc::new(Never), &self.logs).launched(key).await?;
         *self.seen.lock().unwrap() = Some(found);
         anyhow::bail!("the launcher was killed before the spawn")
@@ -289,7 +301,7 @@ async fn a_launch_is_marked_before_its_spawn_and_costs_its_start_from_then_on() 
         seen: Mutex::default(),
     });
     let e = executor(killed.clone(), logs)
-        .start("demo", 1, "demo.1.1.k", &[])
+        .start("demo", 1, "demo.1.1.k", &[], &Limits::default())
         .await
         .unwrap_err();
     assert!(e.to_string().contains("killed"), "{e}");

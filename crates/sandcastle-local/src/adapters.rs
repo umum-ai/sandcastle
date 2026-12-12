@@ -49,7 +49,13 @@ pub struct LocalExecutor {
 
 impl LocalExecutor {
     #[must_use]
-    pub fn command(&self, name: &str, seq: u64, key: &str) -> Cmd {
+    pub fn command(
+        &self,
+        name: &str,
+        seq: u64,
+        key: &str,
+        limits: &sandcastle_core::config::Limits,
+    ) -> Cmd {
         Cmd::new(&self.exe).args([
             "converge".into(),
             "--settings".into(),
@@ -60,6 +66,10 @@ impl LocalExecutor {
             seq.to_string(),
             "--launch".into(),
             key.into(),
+            "--soft-timeout-ms".into(),
+            limits.soft_timeout.as_millis().to_string(),
+            "--hard-timeout-ms".into(),
+            limits.hard_timeout.as_millis().to_string(),
         ])
     }
 
@@ -125,9 +135,11 @@ impl Executor for LocalExecutor {
         seq: u64,
         key: &str,
         _repos: &[String],
+        limits: &sandcastle_core::config::Limits,
     ) -> anyhow::Result<String> {
         let log = self.logs.join(format!("{name}-{seq}.log"));
-        self.launch(key, &self.command(name, seq, key), &log).await
+        self.launch(key, &self.command(name, seq, key, limits), &log)
+            .await
     }
 
     async fn start_root(

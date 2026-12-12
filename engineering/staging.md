@@ -3,13 +3,21 @@
 A [staging](../docs/concepts/lifecycle.md) can outlive a branch, an
 execution and the config that admitted it. When changing
 [`Converge`](../crates/sandcastle-core/src/ops/converge.rs), distinguish
-three points at which inputs become fixed.
+when each input becomes fixed.
 
 | When | What a subsequent step reads |
 |---|---|
 | Admission | The journal for this sequence holds the source config and pinned commits. A restart never resolves the refs again. |
+| Launch | The launcher passes both [staging timeouts](decisions.md#33-staging-execution-timeouts) from the approved config, even on a destroy. |
 | Execution start | The execution reads the current `env`, `env_secrets`, `read_state` and `iac` once. It keeps those settings even if it switches to a newer sequence between steps. |
 | Apply | The saved bundle supplies the code and inputs for replay and teardown. It pins the sources of secrets and shared state. Each run reads their values afresh. |
+
+The [local watchdog](../crates/sandcastle-local/src/watchdog.rs) runs on
+its own thread so a blocking call cannot prevent process termination.
+The kernel kills the tool when its launching thread exits. Only a
+successor that verifies the previous holder is dead may recover its
+lock. [Cloud Run](gcp-recovery.md#staging-task-timeout) enforces the
+hard timeout itself.
 
 ## Two approval races
 
