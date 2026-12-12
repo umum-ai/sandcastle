@@ -1,8 +1,8 @@
 //! Boundaries at which a new default, a new repository or an unreadable
 //! run could otherwise lose the previous publication.
 use super::{Workflow, actions, configure, local, reference, stage};
-use sandcastle_core::staging::Status;
-use serde_json::json;
+use sandcastle_core::{process::Cmd, staging::Status};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 #[tokio::test]
@@ -23,7 +23,7 @@ async fn an_unseen_dispatch_keeps_its_claim_until_run_lookup_recovers() {
         .find(|(key, _)| key.starts_with("builds/"))
         .unwrap()
         .1;
-    let claim: serde_json::Value = serde_json::from_slice(&claim.value).unwrap();
+    let claim: Value = serde_json::from_slice(&claim.value).unwrap();
     assert_eq!(claim["state"], "claimed");
     assert_eq!(claim["dispatched"], true);
     workflow.hidden(false);
@@ -97,9 +97,9 @@ async fn wrong_pin_missing_credentials_and_incompatible_visibility_never_dispatc
     settings.github_actions.as_mut().unwrap().private = true;
     clients.delivery = Arc::new(sandcastle::builders::Direct);
     assert!(clients.compose(&settings).is_err());
-    assert!(workflow.inputs().is_empty());
+    assert_eq!(workflow.inputs(), [] as [Value; 0]);
     assert!(docker.calls.lock().unwrap().is_empty());
-    assert!(h.buildx.builds().is_empty());
+    assert_eq!(h.buildx.builds(), [] as [Cmd; 0]);
 }
 
 #[tokio::test]
@@ -123,5 +123,5 @@ async fn action_tokens_need_distinct_absolute_paths_and_raw_values() {
     let error = result.error.unwrap();
     assert!(error.message.contains("ghcr_token_file"), "{error:?}");
     assert!(!format!("{error:?}").contains("secret-value"));
-    assert!(workflow.inputs().is_empty());
+    assert_eq!(workflow.inputs(), [] as [Value; 0]);
 }

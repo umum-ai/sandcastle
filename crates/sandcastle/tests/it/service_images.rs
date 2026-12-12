@@ -24,7 +24,7 @@ use sandcastle_core::{
 };
 use sandcastle_gcp::{Endpoints, credentials::Credentials, double};
 use sandcastle_local::secrets::{GITHUB_APP_ID, GITHUB_APP_KEY};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::{
     common::{self, APP_KEY, FakeDocker, Harness, SETTINGS},
@@ -77,7 +77,7 @@ async fn omitted_builder_requires_actions_access_on_either_host() {
             .to_string()
             .contains("Docker")
     );
-    assert!(stand.google.build.builds().is_empty());
+    assert_eq!(stand.google.build.builds(), [] as [Value; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -97,7 +97,7 @@ async fn default_workflow_and_explicit_cloud_build_on_the_same_host() {
         stand.tofu.applies.lock().unwrap()[0].images["hello"],
         reference()
     );
-    assert!(stand.google.build.builds().is_empty());
+    assert_eq!(stand.google.build.builds(), [] as [Value; 0]);
     assert_eq!(workflow.inputs()[0]["sha"], result.composition["hello"].sha);
     assert!(first.link.ends_with("/actions/runs/42"));
     let again = ready(&stand, &serve, "first", json!({})).await;
@@ -204,10 +204,10 @@ async fn cloud_build_delivers_to_docker_without_hosting_or_deployment_on_google(
         h.iac.applies.lock().unwrap()[0].request.inputs.images["hello"],
         image
     );
-    assert!(google.run.executions().is_empty());
+    assert_eq!(google.run.executions(), [] as [double::run::Ran; 0]);
     stage(&h, true).await;
     sandcastle_server::reconcile(&h.ops).await;
-    assert!(google.artifacts.versions().is_empty());
+    assert_eq!(google.artifacts.versions(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -306,7 +306,7 @@ async fn changing_the_default_after_publication_recovers_the_original_attempt() 
     sandcastle_server::reconcile(&h.ops).await;
     let result = h.run("first", 1).await;
     assert_eq!(result.status, Status::Ready, "{result:?}");
-    assert!(h.buildx.builds().is_empty());
+    assert_eq!(h.buildx.builds(), [] as [Cmd; 0]);
     assert_eq!(workflow.inputs().len(), 1);
     assert_eq!(
         h.iac.applies.lock().unwrap()[0].request.inputs.images["hello"],
@@ -348,19 +348,19 @@ async fn actions_images_and_cloud_build_assets_have_separate_keys_and_cleanup() 
         stand.tofu.applies.lock().unwrap()[0].assets["site"],
         crate::gcp_world::assets::files()
     );
-    assert!(stand.holding("dispatch-only").is_empty());
-    assert!(stand.holding("package-only").is_empty());
+    assert_eq!(stand.holding("dispatch-only"), [] as [String; 0]);
+    assert_eq!(stand.holding("package-only"), [] as [String; 0]);
     destroyed(&stand, &serve, "mixed").await;
     pass(&stand).await;
     stand.removed().await.lines.unwrap();
     assert!(workflow.deleted());
-    assert!(stand.google.artifacts.versions().is_empty());
+    assert_eq!(stand.google.artifacts.versions(), [] as [String; 0]);
 }
 
 #[test]
 fn shipped_workflow_keeps_publication_separate_and_bootstrap_scopes_access() {
     use crate::bootstrap_gcp::{attr, blocks, local, nested, resource};
-    let workflow: serde_json::Value = serde_yaml::from_str(include_str!(
+    let workflow: Value = serde_yaml::from_str(include_str!(
         "../../../../bootstrap/github/sandcastle-image.yml"
     ))
     .unwrap();
