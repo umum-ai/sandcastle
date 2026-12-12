@@ -16,7 +16,7 @@ use sandcastle_core::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::{CloudBuild, context_key, unknown};
+use super::{CloudBuild, unknown};
 
 pub(super) const PREFIX: &str = "gha-";
 const WORKFLOW: &str = "workflows/sandcastle.yml";
