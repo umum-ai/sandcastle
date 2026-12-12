@@ -296,6 +296,27 @@ async fn interrupt(w: &mut RootsWorld, n: u64, set: &str) {
 }
 
 #[tokio::test]
+async fn unlock_keeps_the_hold_when_reading_the_pr_fails() {
+    let mut w = RootsWorld::new(&[NET_DNS]).await;
+    let plans = FakePlans::new();
+    let (n, set) = plan_pr(&mut w, NET_DNS.name, &plans).await;
+    interrupt(&mut w, n, &set).await;
+    let key = Some("recover-network");
+    *w.h.store.watched.lock().unwrap() = Some(common::Watched {
+        faults: [("get roots/prs/".into(), false)].into(),
+        ..common::Watched::default()
+    });
+    let (code, error) = rest_unlock(&w, APPROVER, "network", key).await;
+    assert_eq!((code, &error["code"]), (500, &json!("internal")), "{error}");
+    assert_eq!(holder(&w, "network"), Some(pr(n)));
+    let (code, answer) = rest_unlock(&w, APPROVER, "network", key).await;
+    assert_eq!(code, 200, "{answer}");
+    assert_eq!(answer["replanned"], true, "{answer}");
+    w.pass().await;
+    assert_eq!(last_plan(&w), ["network"]);
+}
+
+#[tokio::test]
 async fn an_interrupted_apply_is_planned_again_and_merges() {
     let mut w = RootsWorld::new(&[NET_DNS]).await;
     let plans = FakePlans::new();

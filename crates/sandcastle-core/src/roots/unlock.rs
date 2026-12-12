@@ -110,23 +110,24 @@ impl Ops {
             };
             let state =
                 |a: &super::ApplyRecord| (a.roots.iter().find(|r| r.root == root)).map(|r| r.state);
-            let pr = Basis::parse(&hold.pr)
-                .ok()
-                .and_then(|b| read(&*self.store, &b).ok().flatten())
-                .map(|(_, pr)| pr);
+            // The release and its replayable answer commit together. Without
+            // the holding PR we cannot decide whether to request a new plan.
+            let basis = Basis::parse(&hold.pr)?;
+            let (_, pr) = read(&*self.store, &basis)?.ok_or_else(|| {
+                refused("internal", format!("no record of {basis} holding `{root}`"))
+            })?;
             let stopped = (apply.as_ref().and_then(state)).is_some_and(ApplyState::stopped);
-            let replanned = pr.as_ref().is_some_and(|pr| {
-                pr.closed.is_none() && (stopped || pr.unmerged.iter().any(|u| u.root == root))
-            });
+            let replanned =
+                pr.closed.is_none() && (stopped || pr.unmerged.iter().any(|u| u.root == root));
             let unlocked = RootUnlocked {
                 repo: repo.into(),
                 root: root.into(),
-                pr: hold.pr.clone(),
-                set: hold.set.clone(),
+                pr: hold.pr,
+                set: hold.set,
                 by: actor.into(),
                 at: rfc3339(self.clock.now()),
                 replanned,
-                approval: pr.and_then(|pr| pr.approval),
+                approval: pr.approval,
             };
             let lock = locks.roots.entry(root.to_owned()).or_default();
             lock.hold = None;
@@ -135,9 +136,7 @@ impl Ops {
             let answer = UnlockAnswer::Released(unlocked.clone());
             locks.unlocks.insert(unlock_key(actor, request), answer);
             if locks_put(&*self.store, repo, &locks, generation)? {
-                if let Ok(basis) = Basis::parse(&hold.pr)
-                    && let Some((_, pr)) = read(&*self.store, &basis)?
-                {
+                if let Some((_, pr)) = read(&*self.store, &basis)? {
                     self.roots_reply(&basis, &pr).await?;
                 }
                 self.merge_due.notify_one();

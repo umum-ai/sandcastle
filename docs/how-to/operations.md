@@ -33,7 +33,7 @@ Events show each execution start and link to the full output. Treat those
 
 | Status | Action |
 |---|---|
-| `converging` | Run `sandcastle wait <name>`. A timeout exits 1 and leaves the work running. Check the events before sending a new command. |
+| `converging` | Run `sandcastle wait <name> --seq 3` with your sequence number. A timeout exits 1 and leaves the work running. Check the events before sending a new command. |
 | `superseded` in a wait result | Follow the newer sequence in `superseded_by`. |
 | `awaiting_approval` | `wait` exits 1. An approver must review the components and their `diff_url` links before running `sandcastle approve <id>` with `approval.id`. Wait again on the same sequence. |
 | `failed` | Read `step`, `message`, `excerpt` and `links` in the [error block](../reference/results.md). Follow [the retry procedure](#retry-a-failed-command). |
@@ -101,8 +101,9 @@ destroy fails, take action yourself.
   `sandcastle create <name>` selects the default branches, which may differ
   from the failed run. A new create resets the TTL.
 - **Destroy failure.** Read what remains, restore access and retry
-  `sandcastle destroy <name>`. Run `sandcastle wait <name>` and check for
-  `destroyed`. The sweeper cannot remove a service or job left by a failed
+  `sandcastle destroy <name>`. Use the new receipt's sequence number in
+  `sandcastle wait <name> --seq 3` and check for `destroyed`.
+  The sweeper cannot remove a service or job left by a failed
   infrastructure destroy.
 - **Missing inputs during replay or destruction.** Sandcastle uses the
   stored stack, modules, inputs and exact infrastructure binary from each
@@ -157,8 +158,13 @@ lock that Sandcastle does not see on Google Cloud.
 sandcastle unlock <name> <id>
 ```
 
-Expect the staging name, sequence and released lock. Follow the sequence
-with `wait`. For `wrong_lock`, compare the ID with the recorded one. For
+The reply names the staging, sequence and lock approved for release.
+In the event log, `unlocked` records that approval. The execution checks
+the lock generation again before removal and records `lock_released`
+when it removes the lock.
+Use the returned sequence number in `sandcastle wait <name> --seq 3`.
+If `needs_attention` returns, inspect the latest cause and holder.
+For `wrong_lock`, compare the ID with the recorded one. For
 `stale_lock`, the lock changed or disappeared. Even a replacement with
 the same ID has a different generation. Have an approver issue the
 intended create or destroy to check again, then inspect any new attention
@@ -166,32 +172,50 @@ record.
 
 ### Resources are missing from the state
 
-For `cause: outside_state`, compare each entry in `attention.resources`
-with the resource in Docker or Cloud Run. Verify the ID, the staging and
-instance labels, and who owns it. Resolve **each** entry before retrying.
+For `cause: outside_state`, assign one operator to the staging. Pause
+creates and destroys for that name and make sure no other process is
+writing to its state. Handle one resource at a time. Before each action,
+check `status` again. Stop if the sequence or cause changed. Compare the
+entry in `attention.resources` with Docker or Cloud Run. Verify ownership,
+the ID and both [staging labels](stack.md#3-make-resources-safe-to-remove).
 
 - **Keep the resource under stack management.** Run its printed `import`
   command with `<address>` replaced by its resource address in the stack.
-  Use an empty private working directory. Sandcastle writes the recorded
-  stack, assets and state outputs under `./sandcastle-import`. Check that
-  initialization and import succeed. If either fails, address the reported
-  permission, input or address problem before continuing.
+  Use a new empty private directory for each import. Sandcastle writes the
+  recorded stack, assets and state outputs under `./sandcastle-import`.
+  Check that initialization and import succeed and verify the resource
+  at that address in state. If a command fails, inspect state before retrying.
 - **Remove an unwanted resource.** After confirming it is safe to delete,
-  use the entry's `delete` command for a Cloud Run service or job. Locally,
+  recheck the ID just before using the entry's `delete` command. It targets
+  a Cloud Run service or job by name, which a replacement can reuse. Locally,
   remove the Docker container by its full ID.
 
 For local imports, work on the instance host with its settings and access
 to its registry, environment file and shared states. On Google Cloud, use
 the instance settings from the `<prefix>-settings` secret. Adjust the
 printed `--settings` path to your copy. Set `GOOGLE_OAUTH_ACCESS_TOKEN` to
-an operator token that can read the Store, read and update the staging
-state, and access the affected resources. The bundle may also require
+an operator token that can read the Store, read and update staging state,
+create, read and delete its lock object, list Cloud Run services and jobs
+in the region, and access the affected resources. The bundle may also require
 read access to shared states, the images repository and each secret named
 in `env_secrets`. Protect the working directory and clear the token from
 your environment when done.
 
-An approver in `allow` must then issue a new create or destroy. Confirm
-the final status with `wait`. The `unlock` command only handles locks.
+On Google Cloud, `sandcastle import` takes the same staging lock as
+apply and destroy. It checks the resource's labels and UID against the
+current report and state. A manual OpenTofu or Terraform command can
+bypass this lock. Keep other writers out until you finish.
+
+If an import stops or reports a lock release error, check state before
+doing anything else. A successful import can leave a lock behind.
+Confirm the import process and its tools have stopped. If a new staging
+request reports a lock held by `sandcastle import`, follow the
+[lock procedure](#another-writer-holds-the-lock). Check the new report
+before handling any remaining resources.
+
+Once you have resolved **every** entry, an approver in `allow` must issue a
+new create or destroy. Use its receipt's `seq` with `wait --seq` to check
+the result. The `unlock` command only handles locks.
 
 ## Upgrade one release at a time
 
@@ -293,17 +317,19 @@ destroy.
 1. Stop new requests. Let open root pull requests merge or close them,
    resolve [remaining holds](roots.md#recover-a-failed-or-interrupted-apply)
    and let running jobs finish.
-2. List the stagings. For each, run the following and check for
+2. List the stagings. For each, run the following one command at a time.
+   Replace `3` with the sequence number from the destroy receipt. Check for
    `destroyed`. Resolve failures and `needs_attention` before continuing.
 
    ```sh
    sandcastle list
    sandcastle destroy <name>
-   sandcastle wait <name>
+   sandcastle wait <name> --seq 3
    ```
 
-3. Confirm `sandcastle list` is empty. Let cleanup finish, then remove the
-   instance.
+3. Confirm `sandcastle list` is empty. This checks deployments only.
+   [Check background cleanup](#check-background-cleanup) before removing
+   the instance.
    - **Google Cloud.** Run `tofu -chdir=bootstrap/gcp destroy` with the
      original state and variables. Inspect the proposed deletions before
      confirming. This deletes even nonempty instance buckets, including
@@ -321,3 +347,24 @@ Your enabled project APIs, external secrets and state buckets, long-lived
 roots and their resources, GitHub comments and drift issues remain.
 The bootstrap removes its access grants. Revoke any additional grants you
 made to the roots account yourself.
+
+### Check background cleanup
+
+After the last destroy, check the next [reconciler pass](#run-the-reconciler-now).
+Keep the Store until you can account for the staging artifacts. A pass
+can succeed while an individual deletion fails or a previous job still runs.
+
+- **Local host.** Check the service or reconciler logs for removals and
+  errors from the sweeper and registry. For a dedicated registry, let
+  any collection finish and check that the registry answers again.
+  Compare the remaining Docker image tags and registry artifacts with
+  the staging builds. Shared image layers and the BuildKit cache can remain.
+- **Google Cloud.** In the reconcile job logs, look for
+  `removal is owed: launched the remover as execution` followed by an ID.
+  Follow that execution of the converge job in Cloud Run. Check for
+  earlier removals still running too. Read each execution's logs for
+  failed deletions and check the `<prefix>-images` repository for
+  remaining staging images and assets.
+
+If a removal failed or artifacts remain, restore access, check the next
+pass and verify the inventory again before deleting the instance.

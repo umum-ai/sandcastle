@@ -261,7 +261,7 @@ exact code or config identified by the ID. MCP exposes none of these routes.
 | `GET /v1/config` | `allow` or approver | `current` has `id` and `commit`. `pending` has `id`, `commit`, `link` and `problems`. Either can be null. |
 | `POST /v1/config/{id}` | Approver | Activates the pending config for the next call. Returns `id` and `commit`. |
 | `POST /v1/approvals/{id}` | Approver | Approves a staging manifest or the selected roots of a PR, as described below. |
-| `POST /v1/stagings/{name}/unlock/{lock}` | Approver | Releases the specific state lock in `attention.lock.id` and resumes the same sequence. Returns `name`, `seq` and `lock` with `id` and `holder`. Verify that the holder has stopped first. |
+| `POST /v1/stagings/{name}/unlock/{lock}` | Approver | Authorizes release of the lock in `attention.lock.id` and resumes the same sequence. Returns `name`, `seq` and `lock` with `id` and `holder`. Verify that the holder has stopped first. Follow [recovery](../how-to/operations.md#another-writer-holds-the-lock) to confirm removal. |
 
 Use `pending.link` to review the config at its commit. Resolve every
 `problems` entry before approval. Access to secrets and shared state can

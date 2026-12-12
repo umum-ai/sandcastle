@@ -162,7 +162,7 @@ the CLI, REST, [MCP](mcp.md) and GitHub comments.
 | `sandcastle config` | Anyone logged in | Shows `current` and `pending`. Either can be null. |
 | `sandcastle approve-config <id>` | Approver | Makes the reviewed pending config current. Returns its `id` and `commit`. |
 | `sandcastle approve <id>` | Approver | Trusts the [components](results.md#approval) under `approval.id` and returns the runs restarted, or approves the roots of a PR by its root approval ID. |
-| `sandcastle unlock <name> <id>` | Approver | Releases the staging state lock named by `attention.lock.id` and resumes the same sequence. |
+| `sandcastle unlock <name> <id>` | Approver | Authorizes release of the lock named by `attention.lock.id` and resumes the same sequence. The execution rechecks the lock before removal. |
 
 Before approving a config, open `pending.link`, verify the commit, check
 `pending.problems` and review who gains access. Approval rechecks access
