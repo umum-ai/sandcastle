@@ -26,7 +26,7 @@ pub struct Builders {
     pub gcp_cloud_build: Option<GoogleBuild>,
     /// Retain access when rotating repositories or workflow pins.
     #[serde(default)]
-    pub previous: Vec<Builders>,
+    pub previous: Vec<Self>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
