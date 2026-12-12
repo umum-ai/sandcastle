@@ -361,6 +361,7 @@ async fn a_service_module_and_a_remote_module_call_remote_modules_too() {
         ..bundle
     };
     let request = ApplyRequest {
+        stop_at: None,
         binary: h.shipped().display().to_string(),
         iac: "tofu".into(),
         work: dir.path().into(),

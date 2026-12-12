@@ -22,6 +22,8 @@ if you lose the response.
 Different stagings run in parallel. For one name, the newest accepted
 change wins. Only one execution can work on that staging at a time. It
 finishes an apply or migration in progress before switching requests.
+The [execution timeouts](../reference/configuration.md#staging-limits)
+continue to run across that switch.
 A superseded request might already have changed resources. Its replacement
 has to deal with those changes, even when it asks for destruction.
 

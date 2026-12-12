@@ -122,9 +122,22 @@ destroy fails, take action yourself.
 | A staging execution dies or loses access to the Store mid-step | The staging stays `converging`. A pass restarts it, up to three starts in total. Restore access to the Store bucket or local directory. After the third failed start, inspect `error.step: start` and the events, then issue a new create or destroy. |
 | An execution dies during a staging apply | Its successor releases the dead execution's lock and replays the pending bundle. Migrations can run again. On Google Cloud the successor waits for outstanding executions of the same migration job first. |
 
-A job timeout can interrupt the infrastructure tool without advance
-warning. Check for partially created resources if recovery stops at
-`needs_attention`.
+On both local hosts and Cloud Run, check the [staging timeouts](../reference/configuration.md#staging-limits)
+before retrying a slow deployment. Both timers include build time.
+
+- At `limits.soft_timeout` (50 minutes by default), Sandcastle starts no
+  new apply or destroy in that execution. If one is running, including
+  its `init` step, Sandcastle sends the tool one `SIGINT` and keeps the
+  state lock while it waits for the tool to exit. An apply that exits
+  with an error fails. A destroy can still succeed if the state is empty
+  and no labelled resources remain.
+- At `limits.hard_timeout` (1 hour by default), the entire execution
+  ends. On a local host this stops the `converge` process and its
+  infrastructure tool. On Cloud Run, Sandcastle overrides the job's
+  task timeout at each staging launch. The same recovery checks apply
+  as after a crash.
+  Check for partially created resources if recovery stops at
+  `needs_attention`.
 
 On the local host, stopping the whole process group with Ctrl-C or a
 service manager can also kill deployments. The next pass resumes staging
@@ -264,6 +277,10 @@ jobs alone. Each finishes on the image it started with.
 
 ### Local host
 
+If your local deployments previously ran without a time limit, check
+whether they fit the new [staging timeouts](../reference/configuration.md#staging-limits).
+Adjust the config and get approval before starting longer runs.
+
 Pause new requests. Wait for staging executions and root runs to finish.
 Stop `serve`, replace the binary and update the skills directory named by
 `SANDCASTLE_SKILLS_DIR`. Restart with the same settings, data directory,
@@ -294,7 +311,7 @@ design idle staging services to scale to zero.
 |---|---|
 | `serve` | Active requests, including open MCP streams. The service scales between zero and one instance. |
 | Reconcile job | Scheduled runs every 5 minutes and additional passes for root operations. |
-| Converge and roots jobs | Execution time, up to 1 hour per converge task and 6 hours per roots task. Cleanup also uses the converge job. |
+| Converge and roots jobs | Execution time. Each staging task can run up to `limits.hard_timeout` (1 hour by default). Longer limits can increase costs. Cleanup also uses the converge job. Each roots task can run up to 6 hours. |
 | Cloud Build | Image and asset builds. |
 | Your stack | Services, databases and traffic until successful destruction. Check failed and blocked stagings first. |
 | Artifact Registry | Staging images and assets, plus instance images. Remove obsolete instance images from `<prefix>-instance` after upgrading and draining old jobs. |

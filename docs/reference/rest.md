@@ -241,7 +241,7 @@ Each event includes `at` (RFC 3339 UTC) and `event`. Read `started` and
 | `needs_attention`, `unlocked`, `lock_released` | Cause, or the lock and its generation. See [recovery](../how-to/operations.md). |
 | `expired`, `superseded` | The process that requested expiry or the sequence that replaced this one, in `by`. |
 | `failed`, `finished` | Failure details or terminal status. |
-| `truncated` | The number of intermediate step events dropped to meet the [event log budget](results.md#event-log). |
+| `truncated` | `dropped` counts whole events omitted to meet the [event log limit](results.md#event-log). Zero means only event details were shortened. |
 
 Treat full output links under `/logs/{name}/{seq}/{id}` like secrets.
 Anyone with the URL can read the output unless the operator set a link

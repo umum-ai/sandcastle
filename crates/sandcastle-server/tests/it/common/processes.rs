@@ -73,6 +73,16 @@ impl Harness {
             clock: self.clock.clone(),
             work: self.work(),
             execution: id.into(),
+            started: self.now(),
+            soft_timeout: self
+                .executor
+                .limits
+                .lock()
+                .unwrap()
+                .get(id)
+                .cloned()
+                .unwrap_or_default()
+                .soft_timeout,
             launch: self.executor.key_of(id),
             renews: false,
             executor: self.executor.clone(),

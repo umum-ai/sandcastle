@@ -29,6 +29,7 @@ pub type Hold = ((String, u64), oneshot::Receiver<Result<(), String>>);
 #[derive(Default)]
 pub struct FakeExecutor {
     pub starts: Mutex<Vec<(String, u64)>>,
+    pub limits: Mutex<BTreeMap<String, sandcastle_core::config::Limits>>,
     /// The repositories each start was given, in the order of `starts`.
     pub repos: Mutex<Vec<Vec<String>>>,
     pub ids: Mutex<Vec<String>>,
@@ -122,6 +123,7 @@ impl Executor for FakeExecutor {
         seq: u64,
         key: &str,
         repos: &[String],
+        limits: &sandcastle_core::config::Limits,
     ) -> anyhow::Result<String> {
         self.begun.lock().unwrap().insert(key.into());
         let fail = self.fail.lock().unwrap().clone();
@@ -134,6 +136,10 @@ impl Executor for FakeExecutor {
             ids.push(id);
             ids.last().unwrap().clone()
         };
+        self.limits
+            .lock()
+            .unwrap()
+            .insert(id.clone(), limits.clone());
         self.alive.lock().unwrap().insert(id.clone());
         self.spawned.lock().unwrap().insert(key.into(), id.clone());
         self.keys.lock().unwrap().insert(key.into(), id.clone());

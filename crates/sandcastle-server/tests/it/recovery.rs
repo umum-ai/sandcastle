@@ -6,7 +6,7 @@
 use crate::common;
 
 use common::{HELLO_PROBE, Harness, block, call, sha};
-use sandcastle_core::staging::Status;
+use sandcastle_core::{config::Limits, staging::Status};
 use serde_json::{Value, json};
 
 mod launches;
@@ -267,7 +267,11 @@ async fn re_entry_by_the_holder_costs_no_start_and_a_competing_live_execution_do
     pass(&h).await;
     assert_eq!(starts(&h), 1);
     // another execution, launched anyway, exits without work
-    let other = h.executor.start("demo", 1, "other", &[]).await.unwrap();
+    let other = h
+        .executor
+        .start("demo", 1, "other", &[], &Limits::default())
+        .await
+        .unwrap();
     let e = h.converge_as(&other).run("demo", 1).await.unwrap_err();
     assert!(e.to_string().contains("this start was replaced"), "{e}");
     assert!(h.builder.builds.lock().unwrap().is_empty());

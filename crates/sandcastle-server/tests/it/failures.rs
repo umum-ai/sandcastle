@@ -387,3 +387,24 @@ async fn a_stopped_job_container_left_behind_fails_the_destroy_until_it_is_remov
     assert_eq!((result.seq, result.status), (3, Status::Destroyed));
     assert_eq!(h.docker.all(), [] as [common::Container; 0]);
 }
+
+#[tokio::test]
+async fn staging_limits_keep_the_probe_error_excerpt_and_full_output_link() {
+    let h = Harness::new();
+    let needle = "x".repeat(131_073);
+    *h.iac.probe_contains.lock().unwrap() = Some(needle.clone());
+    h.targets.answer(HELLO_PROBE, 200, "not ready");
+    let error = failed_at(&h, "probe").await;
+    assert_eq!(error.message.matches(&needle).count(), 2);
+    assert!(h.store.dump()["events/demo/1"].value.len() <= 256 * 1024);
+    let log = h.logs("demo", 1).await.unwrap();
+    let events = log["events"].as_array().unwrap();
+    let failed = &events[events.len() - 2];
+    assert_eq!(failed["event"], "failed");
+    assert_eq!(failed["step"], "probe");
+    assert!(failed["message"].as_str().unwrap().contains("[truncated]"));
+    assert_eq!(failed["excerpt"], error.excerpt);
+    assert_eq!(failed["links"], json!(error.links));
+    assert!(full(&h, &error.links[0]).await.contains(&needle));
+    assert_eq!(events.last().unwrap()["status"], "failed");
+}

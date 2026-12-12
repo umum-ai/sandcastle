@@ -230,6 +230,9 @@ impl Stand {
         let (name, seq) = (arg("--name"), arg("--seq").parse().unwrap());
         let execution = Execution {
             id: ran.name.clone(),
+            soft_timeout: std::time::Duration::from_millis(
+                arg("--soft-timeout-ms").parse().unwrap(),
+            ),
             token: ran.env.get(TOKEN_VAR).cloned(),
             repos: ran.env.get(REPOS_VAR).map_or_else(Vec::new, |r| {
                 r.split_whitespace().map(str::to_owned).collect()

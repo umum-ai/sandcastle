@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use reqwest::StatusCode;
 use sandcastle_core::{
     clock::ManualClock,
+    config::Limits,
     providers::{Executor, Launch, Remover, RepoTokens},
 };
 use sandcastle_gcp::{
@@ -100,7 +101,11 @@ async fn a_start_runs_the_job_with_its_arguments_and_a_token_for_its_repositorie
         move |execution| ran.lock().unwrap().push(execution)
     });
     let repos = strings(&["acme/api", "acme/web"]);
-    let id = w.run.start("demo", 3, "demo.3.1.k", &repos).await.unwrap();
+    let id = w
+        .run
+        .start("demo", 3, "demo.3.1.k", &repos, &Limits::default())
+        .await
+        .unwrap();
 
     let executions = w.google.run.executions();
     assert_eq!(*ran.lock().unwrap(), executions);
@@ -108,9 +113,9 @@ async fn a_start_runs_the_job_with_its_arguments_and_a_token_for_its_repositorie
         panic!("{executions:?}")
     };
     assert_eq!(execution.name, id);
+    assert_eq!(execution.timeout, Duration::from_hours(1));
     assert!(id.starts_with("converge-") && !id.contains('.'), "{id}");
-    let args =
-        "converge --settings /etc/sandcastle/settings.yaml --name demo --seq 3 --launch demo.3.1.k";
+    let args = "converge --settings /etc/sandcastle/settings.yaml --name demo --seq 3 --launch demo.3.1.k --soft-timeout-ms 3000000";
     assert_eq!(execution.args, args.split(' ').collect::<Vec<_>>());
     let env = BTreeMap::from([
         (TOKEN_VAR.to_owned(), "ghs_acme/api+acme/web".to_owned()),
@@ -131,7 +136,10 @@ async fn a_start_runs_the_job_with_its_arguments_and_a_token_for_its_repositorie
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_without_repositories_mints_nothing_and_sets_no_environment() {
     let w = world(Minter::default()).await;
-    w.run.start("demo", 4, "demo.4.1.k", &[]).await.unwrap();
+    w.run
+        .start("demo", 4, "demo.4.1.k", &[], &Limits::default())
+        .await
+        .unwrap();
     let executions = w.google.run.executions();
     assert!(executions[0].env.is_empty(), "{executions:?}");
     assert!(w.minter.asked.lock().unwrap().is_empty());
@@ -174,7 +182,10 @@ async fn a_failed_mint_begins_nothing() {
     })
     .await;
     let repos = strings(&["acme/api"]);
-    let error = w.run.start("demo", 1, "demo.1.1.k", &repos).await;
+    let error = w
+        .run
+        .start("demo", 1, "demo.1.1.k", &repos, &Limits::default())
+        .await;
     let error = error.unwrap_err().to_string();
     assert!(error.contains("503"), "{error}");
     assert_eq!(record(&w.google, "demo.1.1.k"), None);
@@ -193,7 +204,11 @@ async fn an_execution_lives_until_it_ends_whichever_way() {
         .enumerate()
     {
         let key = format!("demo.1.{n}.k");
-        let id = w.run.start("demo", 1, &key, &[]).await.unwrap();
+        let id = w
+            .run
+            .start("demo", 1, &key, &[], &Limits::default())
+            .await
+            .unwrap();
         assert!(w.run.alive(&id).await.unwrap());
         w.google.run.end(&id, end);
         assert!(!w.run.alive(&id).await.unwrap(), "{end:?}");
@@ -223,7 +238,11 @@ async fn a_process_id_lives_by_its_record() {
 async fn a_failed_run_request_leaves_the_mark_and_the_launch_lost() {
     let w = world(Minter::default()).await;
     w.google.run.fail_runs(StatusCode::SERVICE_UNAVAILABLE);
-    let error = w.run.start("demo", 1, "demo.1.1.k", &[]).await.unwrap_err();
+    let error = w
+        .run
+        .start("demo", 1, "demo.1.1.k", &[], &Limits::default())
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("503"), "{error}");
     assert_eq!(record(&w.google, "demo.1.1.k").unwrap(), "{}");
     assert_eq!(w.run.launched("demo.1.1.k").await.unwrap(), Launch::Lost);
@@ -291,7 +310,7 @@ async fn killed_at(w: &World, pause: Pause, key: &str) {
     w.google.run.pause_runs(pause);
     let launcher = tokio::spawn({
         let (run, key) = (w.run.clone(), key.to_owned());
-        async move { run.start("demo", 2, &key, &[]).await }
+        async move { run.start("demo", 2, &key, &[], &Limits::default()).await }
     });
     w.google.run.paused().await;
     launcher.abort();
@@ -315,7 +334,11 @@ async fn a_launcher_killed_before_the_execution_leaves_a_lost_launch() {
 async fn an_unrecorded_execution_is_found_by_its_key_on_a_later_page() {
     let w = world(Minter::default()).await;
     w.google.run.page(1);
-    let first = w.run.start("demo", 1, "demo.1.1.k", &[]).await.unwrap();
+    let first = w
+        .run
+        .start("demo", 1, "demo.1.1.k", &[], &Limits::default())
+        .await
+        .unwrap();
     killed_at(&w, Pause::After, "demo.2.1.k").await;
     assert_eq!(record(&w.google, "demo.2.1.k").unwrap(), "{}");
     let executions = w.google.run.executions();

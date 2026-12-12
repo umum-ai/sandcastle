@@ -32,6 +32,7 @@ mod read_state;
 pub mod roots;
 mod secrets;
 mod settings;
+mod timeouts;
 
 /// The adopter's config takes effect only after approval.
 #[derive(Debug, Clone, Deserialize)]
@@ -63,7 +64,7 @@ pub struct Config {
     pub read_state: Vec<String>,
     pub stack: Stack,
     pub services: BTreeMap<String, Service>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "timeouts::read")]
     pub limits: Limits,
     /// The long-lived infrastructure roots in configuration order.
     #[serde(default)]
@@ -79,6 +80,12 @@ pub struct Limits {
     /// Interval between reconciler passes when `serve` runs the loop.
     #[serde(default = "default_expiry_interval", deserialize_with = "duration")]
     pub expiry_interval: Duration,
+    /// Maximum duration of one staging execution.
+    #[serde(default = "default_hard_timeout", deserialize_with = "timeouts::hard")]
+    pub hard_timeout: Duration,
+    /// Offset from the same start. Zero denotes omission during parsing only.
+    #[serde(default, deserialize_with = "timeouts::soft")]
+    pub soft_timeout: Duration,
     /// A create needs a free slot unless it updates a live staging.
     /// Failed stagings and those waiting for a human still occupy a slot.
     #[serde(default = "default_stagings", deserialize_with = "positive")]
@@ -88,11 +95,19 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
+            hard_timeout: default_hard_timeout(),
+            soft_timeout: default_hard_timeout()
+                .checked_sub(timeouts::RESERVE)
+                .expect("default hard timeout covers the shutdown reserve"),
             ttl: default_ttl(),
             expiry_interval: default_expiry_interval(),
             stagings: default_stagings(),
         }
     }
+}
+
+const fn default_hard_timeout() -> Duration {
+    Duration::from_hours(1)
 }
 
 const fn default_ttl() -> Duration {

@@ -2,9 +2,11 @@
 //! converge`), behind a trait so that their unit tests record the command
 //! instead of running it.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use async_trait::async_trait;
+
+use crate::clock::Clock;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Cmd {
@@ -86,15 +88,77 @@ pub struct ToolFailed {
     pub output: String,
 }
 
+/// The absolute time for one graceful interruption. The caller must
+/// keep the state lock until the child has actually exited.
+#[derive(Clone, Copy)]
+pub struct StopAt<'a> {
+    pub clock: &'a dyn Clock,
+    pub at: Duration,
+}
+
+impl StopAt<'_> {
+    /// Check immediately before spawning, including after init.
+    ///
+    /// # Errors
+    ///
+    /// Once the execution has entered its shutdown reserve.
+    pub fn check(self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.clock.now() < self.at,
+            "not starting IaC at or after the staging soft timeout"
+        );
+        Ok(())
+    }
+
+    /// Prefer an exit already observed at the boundary. A second interrupt
+    /// can force the tool to exit without saving state.
+    pub async fn wait<F: Future>(self, exit: F, interrupt: impl FnOnce()) -> F::Output {
+        tokio::pin!(exit);
+        tokio::select! {
+            biased;
+            result = &mut exit => result,
+            () = async { self.clock.sleep(self.at.saturating_sub(self.clock.now())).await } => {
+                interrupt();
+                exit.await
+            }
+        }
+    }
+}
+
 #[async_trait]
 pub trait Launcher: Send + Sync {
     /// Runs the command to its end and captures its output. The tool dies
     /// with the process that runs it (as on a lost node), also when that one
     /// is killed.
     async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output>;
+    /// Like run, with a single interrupt before the execution times out.
+    /// Refuse to run if the launcher cannot provide that guarantee.
+    async fn run_stoppable(&self, _cmd: &Cmd, _stop: StopAt<'_>) -> anyhow::Result<Output> {
+        anyhow::bail!("this launcher cannot interrupt IaC")
+    }
     /// Starts the command in the background, its output appended to `log`;
     /// returns its id, taken while the launcher still owns the child, so a
     /// child that ended at once has one too. It outlives the process that
     /// started it.
     async fn spawn(&self, cmd: &Cmd, log: &std::path::Path) -> anyhow::Result<String>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::ManualClock;
+
+    #[tokio::test]
+    async fn an_exit_ready_at_the_cutoff_wins_over_the_interrupt() {
+        let clock = ManualClock::new(Duration::from_mins(50));
+        let stop = StopAt {
+            clock: &clock,
+            at: clock.now(),
+        };
+        let status = stop
+            .wait(std::future::ready(0), || panic!("already exited"))
+            .await;
+        assert_eq!(status, 0);
+        assert!(stop.check().is_err());
+    }
 }

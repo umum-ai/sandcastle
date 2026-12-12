@@ -27,6 +27,7 @@ mod env_secrets;
 mod installations;
 mod reads;
 mod stack_contract;
+mod timeouts;
 
 const INFRA: &str = "demo/infra";
 const WEB: &str = "demo/web";

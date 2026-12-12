@@ -26,6 +26,7 @@ pub struct Execution {
     /// Its own name (`CLOUD_RUN_EXECUTION`), as `CloudRun::start` returned
     /// and recorded it.
     pub id: String,
+    pub soft_timeout: std::time::Duration,
     /// The token it reads GitHub with; none for a destroy.
     pub token: Option<String>,
     /// The repositories the token reads, `owner/name`.
@@ -71,6 +72,8 @@ pub async fn converge(
         clock: world.clock.clone(),
         work: work.join("work"),
         execution: execution.id,
+        soft_timeout: execution.soft_timeout,
+        started: world.clock.now(),
         launch: execution.launch,
         // Cloud Run may report an execution ended and still run its container
         renews: true,
@@ -101,6 +104,7 @@ impl World {
 pub(super) fn runner(world: &World, gcp: &GcpCloud, work: &Path) -> GcsTofu {
     GcsTofu {
         tofu: Tofu {
+            clock: world.clock.clone(),
             launcher: world.launcher.clone(),
             state_dir: work.join("state"),
             plugin_cache: work.join("plugins"),

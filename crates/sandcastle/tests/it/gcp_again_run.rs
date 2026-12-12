@@ -84,7 +84,7 @@ async fn a_staging_whose_reads_each_meet_a_short_fault_ends_ready() {
         (Job, 6),
         (Executions, 2),
         (RunJob, 1),
-        (Execution, 4),
+        (Execution, 5), // the task timeout, dead holder and migration, with retries
         (Entries, 2),
     ] {
         assert_eq!(of(read), n, "{read:?} in {asked:?}");

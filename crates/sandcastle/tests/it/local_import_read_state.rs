@@ -59,6 +59,7 @@ fn import_of(h: &Harness, launcher: &Arc<Recorder>) -> Import {
             clock: h.clock.clone(),
         },
         tofu: Tofu {
+            clock: h.clock.clone(),
             launcher: launcher.clone(),
             state_dir: h.iac.state_dir.clone(),
             plugin_cache: h.data.path().join("plugins"),

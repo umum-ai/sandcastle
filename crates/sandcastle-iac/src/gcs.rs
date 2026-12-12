@@ -126,12 +126,12 @@ impl GcsTofu {
             request,
             &["init", "-input=false", "-no-color", "-lock=false"],
         );
-        let init = self.tofu.launcher.run(&init).await?;
+        let init = self.tofu.execute(request, &init).await?;
         let init = init.check(&format!("{iac} init"))?.combined();
         let run = (self.tofu.cmd(request, args))
             .args(vars(inputs))
             .args(tail.iter().copied());
-        let ran = self.tofu.launcher.run(&run).await?;
+        let ran = self.tofu.execute(request, &run).await?;
         let output = format!("{init}{}", ran.combined());
         if !ran.success() {
             return Err(ToolFailed {

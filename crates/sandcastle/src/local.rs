@@ -222,6 +222,7 @@ impl Local {
     #[must_use]
     pub fn tofu(&self, settings: &Path) -> Tofu {
         Tofu {
+            clock: Arc::new(SystemClock),
             launcher: self.launcher.clone(),
             state_dir: self.data.join("state"),
             plugin_cache: self.data.join("plugins"),

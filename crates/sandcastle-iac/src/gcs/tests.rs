@@ -68,6 +68,9 @@ fn world() -> World {
     let (launcher, objects) = (Arc::new(Recorder::default()), Arc::new(MemStore::bucket()));
     let runner = GcsTofu {
         tofu: Tofu {
+            clock: Arc::new(sandcastle_core::clock::ManualClock::new(
+                std::time::Duration::ZERO,
+            )),
             launcher: launcher.clone(),
             state_dir: data.path().join("unused"),
             plugin_cache: data.path().join("plugins"),
@@ -79,6 +82,7 @@ fn world() -> World {
         scratch: data.path().join("work/state"),
     };
     let request = ApplyRequest {
+        stop_at: None,
         binary: "/opt/tofu-a".into(),
         iac: "tofu".into(),
         work: data.path().join("work/demo/1/a1"),
