@@ -25,7 +25,7 @@ use sandcastle_local::{
 };
 
 #[derive(clap::Args)]
-pub(super) struct Args {
+pub struct Args {
     #[arg(long)]
     settings: PathBuf,
     #[arg(long)]
@@ -43,7 +43,7 @@ pub(super) struct Args {
 }
 
 impl Args {
-    pub(super) async fn run(self) -> anyhow::Result<()> {
+    pub async fn run(self) -> anyhow::Result<()> {
         let started = SystemClock.now();
         let Self {
             settings,

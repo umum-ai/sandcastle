@@ -312,11 +312,19 @@ fn the_archive_holds_only_the_handbook_and_its_dependencies() {
         "{}",
         String::from_utf8_lossy(&listed.stderr)
     );
-    let expected: BTreeSet<_> = String::from_utf8(listed.stdout)
+    let mut expected: BTreeSet<_> = String::from_utf8(listed.stdout)
         .unwrap()
         .split_terminator('\0')
         .map(str::to_owned)
         .collect();
+    // The HTML backend needs its configured stylesheet in the source archive.
+    // Keep the allowlist independent of the manifest and the files on disk.
+    if read("book.toml")
+        .lines()
+        .any(|line| line.trim_start().starts_with("additional-css"))
+    {
+        expected.insert("book.css".to_owned());
+    }
     assert_eq!(files, expected);
 
     // Keep the whole docs tree public, including non-Markdown assets.
