@@ -1,11 +1,10 @@
-//! `scripts/ci.sh` (the `ci` of t3.json and of the GitHub workflow) builds the xtask under a watchdog
-//! with the run budget, then runs `xtask ci`: the project's checks under two time budgets. The
-//! defaults are the local machine's; GitHub's workflow gives a whole run 900 seconds (decision 28),
-//! and one test has the same limit in both places. The test tasks of `mise.toml` run through the same
-//! script and budgets:
-//! `xtask test unit <filter>` and `xtask test acceptance <filter>`, cargo's selection of the task
-//! with the filter a substring of a test's name, as `cargo test` takes it. A whole suite runs only
-//! in the gate: a test task without a filter is refused (decisions 19 and 27).
+//! Run the project's checks with a time limit for each test and one for the whole run.
+//!
+//! T3 and GitHub run `scripts/ci.sh`, which builds the xtask under a watchdog and runs `xtask ci`.
+//! GitHub gives the whole run 900 seconds (decision 28). Each test has the same limit as locally.
+//! The test tasks in `mise.toml` use the same script and budgets. Both `xtask test unit <filter>`
+//! and `xtask test acceptance <filter>` require a substring of the test name. Only the gate runs
+//! whole suites (decisions 19 and 27).
 //!
 //! - one test runs at most `TEST_BUDGET_SECONDS` (default 20); a test that reaches it is killed and fails;
 //! - the whole run (compilation included) takes at most `CI_BUDGET_SECONDS` (default 300), counted from
@@ -15,10 +14,10 @@
 //! Every check and every test runs as its own process group, tests in parallel, so each one can be
 //! killed alone, with whatever it started (a `cargo` with its `rustc`s).
 //!
-//! `xtask ci` ([`gate`]) requires that every member of the workspace take the workspace's lints
-//! ([`members`]) and that no file the repository tracks (`git ls-files`) be over 500 lines, but the
-//! two exceptions decision 14 names ([`lengths`]), then runs clippy, the tests and the commit hooks.
-//! One run tells what each of them finds.
+//! `xtask ci` ([`gate`]) checks that all workspace [`members`] use the workspace lints and that tracked
+//! files stay within 500 lines ([`lengths`], decision 14). Only the workspace `Cargo.lock` is
+//! exempt. The gate also runs Clippy, the handbook checks, the tests and the commit hooks.
+//!
 //! `xtask release …` is the release workflow's ([`xtask::release`]), no part of the gate.
 //! The run's last line names the commit it ran on and its exit status.
 
