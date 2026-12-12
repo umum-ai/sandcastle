@@ -4,15 +4,6 @@ These questions do not change the [owner's decisions](decisions.md).
 
 ## Access and recovery
 
-- [Decision 11](decisions.md#11-token-lifetime) requires an OAuth error
-  outside `allow`. [Auth::allowed](../crates/sandcastle-server/src/auth.rs)
-  also accepts approvers so they can approve the first config. Should
-  that exception remain? A token alone does not grant staging access.
-- [Decision 32](decisions.md#32-root-runs) extends Store recovery to
-  root applies. [The implementation](roots.md#run-recovery) retries
-  Store calls in the running process. It never relaunches a dead apply
-  because that could repeat a change whose outcome was lost. Does in-process
-  recovery meet the requirement for applies?
 - Should the deployer retain access to a root execution's GitHub read
   token? Should roots receive credentials for other providers in addition
   to their [Google identity](gcp.md#access-boundaries)?

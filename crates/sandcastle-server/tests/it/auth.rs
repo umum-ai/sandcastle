@@ -33,7 +33,7 @@ async fn post_token(router: &Router, fields: &[(&str, &str)]) -> (u16, String) {
     send(router.clone(), request).await
 }
 
-async fn exchange_at(router: &Router, github_token: &str) -> (u16, String) {
+pub async fn exchange_at(router: &Router, github_token: &str) -> (u16, String) {
     let fields = [
         ("grant_type", EXCHANGE),
         ("subject_token", github_token),
@@ -43,7 +43,7 @@ async fn exchange_at(router: &Router, github_token: &str) -> (u16, String) {
 }
 
 /// The access token an exchange of `github_token` on `router` gives.
-async fn exchanged(router: &Router, github_token: &str) -> String {
+pub async fn exchanged(router: &Router, github_token: &str) -> String {
     let (status, body) = exchange_at(router, github_token).await;
     assert_eq!(status, 200, "{body}");
     let body: Value = serde_json::from_str(&body).unwrap();

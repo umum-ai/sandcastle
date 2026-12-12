@@ -74,7 +74,7 @@ impl Ops {
     pub(super) async fn plan_dead(&self, run: &RunRecord) -> Result<bool, OpError> {
         self.start_dead(&Start {
             execution: run.execution.as_deref().or(run.started.as_deref()),
-            launcher: &run.launcher,
+            launcher: Some(&run.launcher),
             key: &run.key,
             unanswered: run.unanswered,
             renewed: run.renewed,

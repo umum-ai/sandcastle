@@ -137,7 +137,7 @@ pub struct Ops {
     /// The test merges the last pass found GitHub computing still.
     pub(crate) lagging: crate::roots::Lagging,
     admitting: Admitting,
-    launching: Launching,
+    pub(crate) launching: Launching,
     /// GitHub.s issue comments as the bot: `serve` reads permissions and
     /// writes replies with them, `sandcastle reconcile` writes the replies
     /// owed ([`crate::replies`]).

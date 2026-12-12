@@ -57,10 +57,17 @@ Prefix release tags with `v`.
 
 ## 11. Token lifetime
 
-No scopes or individual token revocation are required for now. Tokens
-last one hour. Check `allow` on every call so removing an account ends
-access. Token exchange outside `allow` must return an OAuth error.
-See the [approver discrepancy](assumptions.md#access-and-recovery).
+Access tokens last one hour. No scopes or individual token revocation
+are required for now. The operator's approvers and the current config's
+`allow` are independent. Accept either role for token exchange, browser
+login and refresh. Return an OAuth error if the account has neither role.
+Before the first config approval only approvers can sign in.
+
+Check the [permissions of each operation](../docs/concepts/security.md#github-accounts-and-permissions)
+on every call. Removing an approver from `allow` ends the right to
+create, update, destroy or inspect stagings, use MCP or read drift
+output. The account can still approve, apply and unlock. Remove both
+roles to end all authenticated access.
 
 ## 14. File size and lints
 
@@ -160,6 +167,15 @@ downloads from the publisher.
 
 ## 32. Root runs
 
-Apply [decision 29](#29-transient-reads) and
-[decision 30](#30-store-failures) to plans and applies of long-lived
-roots. See the [apply recovery question](assumptions.md#access-and-recovery).
+Apply [decision 29](#29-transient-reads) to plans and applies of
+long-lived roots. For plans, follow [decision 30](#30-store-failures)
+until the plan set is saved. Publish a saved set without replanning.
+
+Root applies are an exception to decision 30. Allow one start per
+admitted set. Retry Store I/O in the running process with a three-minute
+budget per call. Never repeat an IaC apply to recover a Store write.
+If the run dies, preserve recorded outcomes and mark every unfinished
+root interrupted, including roots the tool never started. Keep their
+holds until an approver checks the infrastructure and releases them.
+On an open PR, [replan after unlock](roots.md#unlock) and require a
+separate apply of the new set.

@@ -46,9 +46,9 @@ impl Admitting {
 /// process claimed and has no holder yet is in flight while its launch's
 /// future lives (a dropped one, the client gone, launched nothing more).
 #[derive(Default)]
-pub(super) struct Launching(Mutex<BTreeSet<String>>);
+pub struct Launching(Mutex<BTreeSet<String>>);
 
-pub(super) struct Launch<'a>(&'a Launching, String);
+pub struct Launch<'a>(&'a Launching, String);
 
 impl Drop for Launch<'_> {
     fn drop(&mut self) {
@@ -57,12 +57,12 @@ impl Drop for Launch<'_> {
 }
 
 impl Launching {
-    pub(super) fn begin(&self, key: &str) -> Launch<'_> {
+    pub(crate) fn begin(&self, key: &str) -> Launch<'_> {
         self.0.lock().unwrap().insert(key.to_owned());
         Launch(self, key.to_owned())
     }
 
-    pub(super) fn contains(&self, key: &str) -> bool {
+    pub(crate) fn contains(&self, key: &str) -> bool {
         self.0.lock().unwrap().contains(key)
     }
 }
