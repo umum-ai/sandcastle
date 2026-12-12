@@ -44,12 +44,13 @@ fn keys_of(code: &str, name: &str, at: &str, keys: &mut Keys) {
             ("Vec<", "[]."),
             ("BTreeMap<String, ", ".<name>."),
             ("Option<", "."),
+            ("Box<", "."),
         ]
         .into_iter()
         .find_map(|(open, under)| Some((within(open)?, under)))
         .unwrap_or((kind, "."));
         keys.insert(key.clone(), given);
-        if code.contains(&format!("pub struct {inner} {{\n")) {
+        if inner != name && code.contains(&format!("pub struct {inner} {{\n")) {
             keys_of(code, inner, &format!("{key}{under}"), keys);
         }
         attributes.clear();
@@ -59,9 +60,14 @@ fn keys_of(code: &str, name: &str, at: &str, keys: &mut Keys) {
 
 /// The keys of the file that `root` (`Config` or `Settings`) is parsed from.
 fn keys(root: &str) -> Keys {
-    let code: String = ["config.rs", "config/settings.rs", "config/roots.rs"]
-        .map(|file| read(&format!("crates/sandcastle-core/src/{file}")))
-        .concat();
+    let code: String = [
+        "config.rs",
+        "config/settings.rs",
+        "config/builder.rs",
+        "config/roots.rs",
+    ]
+    .map(|file| read(&format!("crates/sandcastle-core/src/{file}")))
+    .concat();
     let mut keys = Keys::new();
     keys_of(&code, root, "", &mut keys);
     keys

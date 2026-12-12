@@ -43,7 +43,7 @@ async fn an_image_moved_off_is_removed_by_the_remover_only_after_its_grace() {
     let since = (records.iter())
         .filter(|k| k.starts_with("sweep/") && k.contains("/images/"))
         .map(|k| serde_json::from_slice(&stand.google.object("store", k).unwrap().1).unwrap())
-        .filter(|r: &serde_json::Value| r["artifact"] == old.as_str())
+        .filter(|r: &serde_json::Value| r["artifact"] == format!("{IMAGES}/build@{old}"))
         .map(|r| r["since"].clone())
         .collect::<Vec<_>>();
     assert!(matches!(&since[..], [s] if !s.is_null()), "{since:?}");

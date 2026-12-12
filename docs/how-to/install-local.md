@@ -122,12 +122,16 @@ Create a random disposable secret. The example site exposes the first
 printf 'demo-secret=%s\n' "$(openssl rand -hex 16)" > /srv/sandcastle/secrets.env
 ```
 
+This trial explicitly selects local Buildx. To use the product default,
+[configure GitHub Actions](image-builders.md) instead.
+
 Write `/srv/sandcastle/settings.yaml`. Replace the entire `github` section
 with the one the CLI printed and adjust `public_url` and `control.repo`.
 The relative `env_file` path starts at the directory containing this file.
 
 ```yaml
 version: 1
+builder: {buildx: {}}
 cloud:
   adapter: local
   local:

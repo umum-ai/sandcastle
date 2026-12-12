@@ -44,7 +44,12 @@ pub(super) async fn orphans(s: &Sweeper<'_>, done: &mut Vec<String>) -> anyhow::
     }
     for image in listed {
         for tag in image.tags {
-            if tag.starts_with(&prefix) && !named.contains(&tag) && s.images.untag(&tag).await? {
+            if tag
+                .strip_prefix(&prefix)
+                .is_some_and(|t| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+                && !named.contains(&tag)
+                && s.images.untag(&tag).await?
+            {
                 s.images.delete(&image.id).await?;
                 done.push(format!("removed the image tag {tag}, which no build names"));
             }

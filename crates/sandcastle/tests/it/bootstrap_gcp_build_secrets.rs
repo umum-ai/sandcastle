@@ -82,7 +82,7 @@ fn bootstrap_gcp_build_secrets_grants() {
             "{expected:?}"
         );
     }
-    assert_eq!(deployer.len(), 4, "{deployer:?}");
+    assert_eq!(deployer.len(), 5, "{deployer:?}");
     // the deployer acts as builder and runtime and mints the builder's token
     // on the builder alone; no other identity holds a grant on an account
     assert_eq!(

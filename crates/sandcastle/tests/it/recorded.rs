@@ -39,6 +39,32 @@ const SECRETS: [&str; 11] = [
     "signing key",
 ];
 
+/// Include an outstanding claim alongside the successful index entries.
+fn unfinished(
+    store: &dyn sandcastle_core::store::Store,
+    builder: &dyn sandcastle_core::providers::Builder,
+) {
+    use sandcastle_core::{
+        builds,
+        config::Output,
+        staging::{BuildRef, incarnation},
+    };
+    let key = builds::builds_key(&incarnation(KEPT, 1), &"a".repeat(64));
+    let claim = builds::Entry::Claimed {
+        owner: builder.selected(Output::Image, None).unwrap().owner(),
+        dispatched: true,
+        run_id: Some(42),
+        execution: "ended".into(),
+        attempt: "a".repeat(32),
+        from: BuildRef {
+            name: KEPT.into(),
+            seq: 1,
+        },
+        output: Output::Image,
+    };
+    builds::write(store, &key, &claim, 0).unwrap().unwrap();
+}
+
 async fn scenario(adapter: Adapter) -> Files {
     match adapter {
         Adapter::Local => local::scenario().await,

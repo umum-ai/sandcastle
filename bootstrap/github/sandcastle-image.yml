@@ -1,0 +1,136 @@
+# Install in a dedicated operator repository. Protect the dispatch tag.
+name: Sandcastle service image
+run-name: sandcastle-${{ inputs.attempt }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      attempt:
+        type: string
+        required: true
+      spec:
+        type: string
+        required: true
+
+permissions:
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    if: github.run_attempt == 1 && github.ref_type == 'tag'
+    steps:
+      - name: Verify the pinned GitHub archive
+        shell: python
+        env:
+          SPEC: ${{ inputs.spec }}
+          ATTEMPT: ${{ inputs.attempt }}
+          SOURCES: ${{ vars.SANDCASTLE_SOURCES }}
+          PACKAGE: ${{ vars.SANDCASTLE_PACKAGE }}
+          SOURCE_TOKEN: ${{ secrets.SANDCASTLE_SOURCE_READ }}
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          import hashlib, json, os, pathlib, re, subprocess, tarfile
+          env = os.environ
+          spec = json.loads(env["SPEC"])
+          repo, sha = spec["repo"], spec["sha"]
+          private = env["PRIVATE"] == "true"
+          if not (re.fullmatch("[a-zA-Z0-9_-]+/[a-zA-Z0-9_][a-zA-Z0-9._-]*", repo)
+                  and re.fullmatch("[0-9a-f]{40}", sha)
+                  and re.fullmatch("[0-9a-f]{32}", env["ATTEMPT"])
+                  and repo in json.loads(env["SOURCES"])
+                  and repo.lower() != env["GITHUB_REPOSITORY"].lower()
+                  and private == spec["private"]
+                  and spec["image"] == "ghcr.io/" + env["GITHUB_REPOSITORY_OWNER"].lower() + "/" + env["PACKAGE"]):
+              raise SystemExit("Rejected image request")
+          # curl drops Authorization on cross-host redirects. A public build
+          # must be able to read the archive without any credential.
+          token = env.pop("SOURCE_TOKEN")
+          header = "Authorization: Bearer " + token + "\n" if private else ""
+          url = f"https://api.github.com/repos/{repo}/tarball/{sha}"
+          subprocess.run(["curl", "-fsSL", "--proto", "=https", "--header", "@-",
+                          "--retry", "3", "-o", "archive", url], input=header.encode(), check=True)
+          with tarfile.open("archive") as archive:
+              archive.extractall("source", filter="data")
+          root, = pathlib.Path("source").iterdir()
+          if not root.is_dir() or root.is_symlink():
+              raise SystemExit("Invalid source archive")
+          root.rename("context")
+          tree = hashlib.sha256()
+          def field(data):
+              tree.update(len(data).to_bytes(8, "little"))
+              tree.update(data)
+          def walk(directory, prefix):
+              for name in sorted(os.listdir(directory)):
+                  path = directory + b"/" + name
+                  if os.path.islink(path):
+                      kind, contents = b"link", os.readlink(path)
+                  elif os.path.isdir(path):
+                      walk(path, prefix + name + b"/")
+                      continue
+                  else:
+                      kind = b"exec" if os.stat(path).st_mode & 0o111 else b"file"
+                      contents = open(path, "rb").read()
+                  field(prefix + name)
+                  field(kind)
+                  field(contents)
+          field(b"tree")
+          walk(b"context", b"")
+          if tree.hexdigest() != spec["tree"]:
+              raise SystemExit("Archive differs from the pinned build context")
+
+      - name: Build the requested stage
+        shell: python
+        env:
+          SPEC: ${{ inputs.spec }}
+          ATTEMPT: ${{ inputs.attempt }}
+          BUILD_SECRETS: ${{ secrets.SANDCASTLE_BUILD_SECRETS }}
+          SOURCES: ${{ vars.SANDCASTLE_SOURCES }}
+        run: |
+          import json, os, pathlib, re, subprocess
+          env = os.environ
+          spec = json.loads(env.pop("SPEC"))
+          attempt = env["ATTEMPT"]
+          context = pathlib.Path("context").resolve()
+          dockerfile = (context / spec["dockerfile"]).resolve(strict=True)
+          if not dockerfile.is_relative_to(context) or not dockerfile.is_file():
+              raise SystemExit("Dockerfile outside context")
+          cmd = ["docker", "buildx", "build", "--load", "--platform", "linux/amd64",
+                 "--provenance=false", "--file", str(dockerfile),
+                 "--label", "sandcastle-instance=" + spec["instance"],
+                 "--label", "sandcastle-attempt=" + attempt,
+                 "--tag", spec["image"] + ":" + attempt]
+          if spec["target"] is not None:
+              cmd.extend(["--target", spec["target"]])
+          for name, value in spec["args"].items():
+              if not re.fullmatch("[A-Za-z_][A-Za-z_0-9]*", name):
+                  raise SystemExit("Invalid build argument")
+              cmd.extend(["--build-arg", name + "=" + value])
+          allowed = json.loads(env.pop("SOURCES"))[spec["repo"]]
+          values = json.loads(env.pop("BUILD_SECRETS") or "{}")
+          for n, (key, source) in enumerate(spec["secrets"].items()):
+              if not re.fullmatch("[a-zA-Z0-9_-]+", key) or source not in allowed or not values.get(source):
+                  raise SystemExit("Missing or forbidden build secret")
+              var = "SANDCASTLE_SECRET_" + str(n)
+              env[var] = values[source]
+              cmd.extend(["--secret", f"id={key},env={var}"])
+          # Never interpret Dockerfile output as runner commands or log secrets.
+          if subprocess.run(cmd + [str(context)], stdout=subprocess.DEVNULL,
+                            stderr=subprocess.STDOUT).returncode:
+              raise SystemExit("Service image build failed")
+
+      - name: Publish the built image
+        shell: python
+        env:
+          TOKEN: ${{ github.token }}
+          ATTEMPT: ${{ inputs.attempt }}
+          PACKAGE: ${{ vars.SANDCASTLE_PACKAGE }}
+        run: |
+          import os, subprocess
+          env = os.environ
+          token = env.pop("TOKEN")
+          subprocess.run(["docker", "login", "ghcr.io", "-u", env["GITHUB_ACTOR"],
+                          "--password-stdin"], input=token.encode(), check=True)
+          repo = "ghcr.io/" + env["GITHUB_REPOSITORY_OWNER"].lower() + "/" + env["PACKAGE"]
+          subprocess.run(["docker", "push", repo + ":" + env["ATTEMPT"]], check=True)

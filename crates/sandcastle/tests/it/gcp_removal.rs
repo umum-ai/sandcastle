@@ -196,7 +196,7 @@ async fn a_claims_image_is_deleted_by_the_next_remover_after_one_stopped_after_i
         serde_json::from_slice(&stand.google.object("store", claim).unwrap().1).unwrap();
     assert_eq!(
         (&entry["state"], &entry["image"]),
-        (&json!("removing"), &json!(digest)),
+        (&json!("removing"), &json!(version(digest))),
         "{entry:#}"
     );
     assert!(stand.google.artifacts.tags().is_empty());

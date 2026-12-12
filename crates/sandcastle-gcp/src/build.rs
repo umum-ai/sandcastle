@@ -51,7 +51,7 @@ use url::form_urlencoded::byte_serialize;
 use crate::{credentials::Credentials, secrets::SecretManager};
 
 /// The builder's version, a part of every build key: what a build does here.
-pub const VERSION: &str = "cloud-build docker linux/amd64 1";
+pub const VERSION: &str = "cloud-build docker linux/amd64 2";
 
 /// The builder image of the one step.
 const DOCKER: &str = "gcr.io/cloud-builders/docker";
@@ -137,6 +137,7 @@ struct Results {
 
 #[derive(Deserialize)]
 struct Built {
+    name: String,
     digest: String,
 }
 
@@ -311,7 +312,7 @@ impl CloudBuild {
                 let what = format!("reading the tag {}", self.assets.destination(inc, attempt));
                 read(&what, || self.assets.find(inc, attempt)).await
             }
-            None => digest(build).map(Some),
+            None => digest(build, &self.tag(attempt)).map(Some),
         }
     }
 
@@ -336,18 +337,40 @@ fn unknown(attempt: &str, e: anyhow::Error) -> anyhow::Error {
 }
 
 /// The digest of a successful build's one image.
-fn digest(build: &Build) -> Result<String> {
+fn digest(build: &Build, expected: &str) -> Result<String> {
     let image = build.results.images.first();
     let image = image.with_context(|| format!("Cloud Build build {} pushed no image", build.id));
-    Ok(image?.digest.clone())
+    let image = image?;
+    anyhow::ensure!(
+        image.name == expected
+            && image
+                .digest
+                .strip_prefix("sha256:")
+                .is_some_and(|s| s.len() == 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())),
+        "Cloud Build returned an invalid digest or unexpected image"
+    );
+    Ok(image.digest.clone())
 }
 
 #[async_trait]
 impl Builder for CloudBuild {
+    fn owner(&self) -> Option<String> {
+        Some(format!(
+            "gcp_cloud_build {} {} {} {}",
+            self.parent, self.builder, self.source_bucket, self.images
+        ))
+    }
+
     async fn build(&self, request: &BuildRequest) -> Result<(String, BuildLog)> {
         if request.output == Output::Assets && request.destination.is_none() {
             bail!("an assets build on gcp publishes its asset bundle: it needs a destination");
         }
+        anyhow::ensure!(
+            !self.source_bucket.is_empty() && !self.builder.ends_with('/'),
+            "Cloud Build requires a source bucket and builder account"
+        );
         self.judge(request).await?;
         let dir = request.context.clone();
         let bytes = tokio::task::spawn_blocking(move || pack(&dir)).await??;

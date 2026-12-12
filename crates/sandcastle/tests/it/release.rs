@@ -307,6 +307,7 @@ fn the_archive_holds_only_the_handbook_and_its_dependencies() {
             "skills/use-sandcastle/SKILL.md",
             "skills/adopt-sandcastle/SKILL.md",
             "bootstrap/gcp/*.tf",
+            "bootstrap/github/sandcastle-image.yml",
             "bootstrap/gcp/.terraform.lock.hcl",
             "demo/repos/demo/infra/main/",
             "demo/repos/demo/infra-gcp/main/",

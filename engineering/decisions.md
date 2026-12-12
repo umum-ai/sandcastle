@@ -193,3 +193,13 @@ At the soft timeout, start no new staging apply or destroy and ask an
 active tool to stop once. Hold the lock while waiting for exit. The hard
 timeout ends the execution. Preserve [staging recovery](staging.md#the-apply-boundary)
 and the separate [root policy](#32-root-runs).
+
+## 34. Staging service images
+
+GitHub Actions is the product default for service images, independent
+of Sandcastle hosting and of the stack's deployment target. The operator
+can select Google Cloud Build separately or explicitly use local Docker
+Buildx. Name the builder once in the instance settings. Missing access
+must never select another builder. Google Cloud is the current default
+and only cloud adapter. Local operation remains available. Asset exports
+and builds of Sandcastle itself are separate.

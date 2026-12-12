@@ -100,6 +100,14 @@ openssl rand -hex 16 |
   gcloud secrets create demo-secret --project="$PROJECT" --replication-policy=automatic --data-file=-
 ```
 
+[Configure GitHub Actions](image-builders.md) for public service images.
+Use an organization for the workflow and GHCR package. Set the workflow
+variable `SANDCASTLE_SOURCES` to `{"acme/hello":[]}` for the example.
+Add the guide's `github_actions` block to your variables file. For a
+private service or a trial without Actions, explicitly add
+`gcp_cloud_build = {}` instead. Cloud Build can incur charges.
+The example site's asset export uses Cloud Build in either case.
+
 Write `bootstrap/gcp/instance.auto.tfvars` with your values from steps 1–3.
 
 ```hcl

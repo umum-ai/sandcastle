@@ -327,7 +327,7 @@ pub async fn sweep(s: &Sweeper<'_>, done: &mut Vec<String>) -> Result<bool, Stor
     let live = Live::read(s.store)?;
     let mut images = ImageSweep {
         store: s.store,
-        images: s.images,
+        repository: String::new(),
         listed: None,
     };
     let mut owed = false;
@@ -402,8 +402,16 @@ fn entries_of(
     if entries.is_none() {
         let mut read: Entries = BTreeMap::new();
         for key in store.list(&format!("{}{inc}/", builds::BUILDS))? {
-            if let Some((generation, Entry::Built { digest, .. })) = builds::read(store, &key)? {
-                read.entry(digest).or_default().insert(key, generation);
+            if let Some((
+                generation,
+                Entry::Built {
+                    digest, reference, ..
+                },
+            )) = builds::read(store, &key)?
+            {
+                read.entry(reference.unwrap_or(digest))
+                    .or_default()
+                    .insert(key, generation);
             }
         }
         *entries = Some(read);

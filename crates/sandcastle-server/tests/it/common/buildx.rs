@@ -95,6 +95,7 @@ impl BuildxCli {
             (id.strip_prefix("id=").unwrap().into(), env.into())
         });
         BuildRequest {
+            source: None,
             context,
             dockerfile,
             target: value("--target"),

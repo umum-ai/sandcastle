@@ -4,16 +4,16 @@
 //! the Store on Cloud Storage, GitHub as the App (its secrets read from the
 //! files Cloud Run mounts, `cloud.gcp.secrets`, the layout of
 //! `sandcastle-local`'s secret area), executions on the converge job
-//! (`CloudRun`, which mints each one's GitHub token), builds on Cloud Build
+//! (`CloudRun`, which mints each one's GitHub token), the selected image builder
 //! and the state locks on the state bucket. Each is a process of its own
 //! identity ([`Process`]), kept alive by its record in the Store.
 //! `converge` ([`converge()`]) is one execution of the job: it reads GitHub
-//! only with the token it was given, never as the App; `remove`
+//! with a scoped service token and separate builder access; `remove`
 //! ([`remove()`]) is another, the remover a pass launches when a removal is
 //! owed (a pass here only judges: the service identity may not remove
 //! images). [`root_plan()`], [`root_apply()`] and [`drift_run()`] are the executions of the
 //! roots job. [`import()`] is a human's: it imports a service outside a
-//! staging's state from the staging's recorded bundle. Images and asset
+//! staging's state from the staging's recorded bundle. Asset
 //! bundles are on Artifact Registry; migrations are executions of the
 //! stack's Cloud Run jobs, their output read from Cloud Logging.
 
@@ -126,8 +126,26 @@ impl World {
         ))
     }
 
-    /// The Builder on Cloud Build of `gcp`.
-    fn builder(&self, gcp: &GcpCloud) -> CloudBuild {
+    fn builders(&self, settings: &Settings) -> anyhow::Result<Arc<crate::builders::Catalog>> {
+        let gcp = settings.gcp()?;
+        crate::builders::Connections {
+            instance: gcp.instance.clone(),
+            github_api: settings.github.url.clone(),
+            clock: self.clock.clone(),
+            delivery: Arc::new(crate::builders::Direct),
+            buildx: None,
+            google: Some(crate::builders::Google {
+                apis: self.apis.clone(),
+                credentials: self.credentials.clone(),
+            }),
+            assets: Arc::new(self.asset_builder(gcp)),
+            secrets: Arc::new(self.secrets(gcp)),
+        }
+        .compose(&settings.builder)
+    }
+
+    /// The adapter's asset exporter and reader for released claims.
+    fn asset_builder(&self, gcp: &GcpCloud) -> CloudBuild {
         CloudBuild {
             base: self.apis.build.clone(),
             parent: format!("projects/{}/locations/{}", gcp.project, gcp.region),
@@ -292,6 +310,7 @@ pub fn start(settings: Settings, world: &World) -> anyhow::Result<Started> {
     let http = Arc::new(app_github(&settings, &secrets)?);
     let process = Arc::new(Process::begin(store.clone(), world.clock.clone())?);
     let executor = Arc::new(world.executor(&gcp, store.clone(), Some(http.clone())));
+    let builder = world.builders(&settings)?;
     let ops = Ops::new(
         Providers {
             settings: Arc::new(settings),
@@ -299,7 +318,7 @@ pub fn start(settings: Settings, world: &World) -> anyhow::Result<Started> {
             github: http.clone(),
             executor: executor.clone(),
             images: Arc::new(world.images(&gcp)),
-            builder: Arc::new(world.builder(&gcp)),
+            builder: builder.clone(),
             registry: Arc::new(world.assets(&gcp)),
             state: Arc::new(world.state(&gcp)),
             clock: world.clock.clone(),
@@ -311,7 +330,7 @@ pub fn start(settings: Settings, world: &World) -> anyhow::Result<Started> {
         ops: (ops.with_hooks(http.clone()).with_remover(executor.clone()))
             .with_passes(executor)
             .with_installations(http.clone())
-            .with_secrets(Arc::new(world.secrets(&gcp)))
+            .with_secrets(builder)
             .with_states(Arc::new(world.states(&gcp, true))),
         settings,
         http,

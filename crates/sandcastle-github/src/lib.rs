@@ -21,6 +21,7 @@
 //! minted for and refuses, before sending anything, every other one; once
 //! GitHub answers it 401 or 403, it says so ([`refused`](sandcastle_core::providers::GitHub::refused)).
 
+pub mod actions;
 mod comments;
 mod documents;
 mod drift;

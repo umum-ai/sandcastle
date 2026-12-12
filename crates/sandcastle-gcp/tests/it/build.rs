@@ -83,6 +83,7 @@ pub async fn stand_with(token_secret: Option<&str>) -> Stand {
 impl Stand {
     pub fn request(&self, attempt: &str) -> BuildRequest {
         BuildRequest {
+            source: None,
             context: self.dir.path().join("ctx"),
             dockerfile: "Dockerfile".into(),
             target: Some("app".into()),
@@ -150,7 +151,7 @@ async fn a_build_is_created_as_designed_and_answers_its_digest_and_log() {
         "name": "gcr.io/cloud-builders/docker",
         "env": ["DOCKER_BUILDKIT=1"],
         "args": ["build", "--platform", "linux/amd64", "-f", "Dockerfile", "--target", "app",
-            "--build-arg", "A=1", "--label", "sandcastle-instance=sc", "-t", tag, "."],
+            "--build-arg", "A=1", "--label", "sandcastle-instance=sc", "--label", "sandcastle-attempt=a1", "-t", tag, "."],
         // set by Cloud Build at the build's end
         "status": "SUCCESS",
     });
@@ -167,7 +168,7 @@ async fn a_build_is_created_as_designed_and_answers_its_digest_and_log() {
     );
     assert_eq!(
         s.builder.version().await.unwrap(),
-        "cloud-build docker linux/amd64 1"
+        "cloud-build docker linux/amd64 2"
     );
 }
 

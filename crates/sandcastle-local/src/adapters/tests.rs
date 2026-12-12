@@ -44,6 +44,7 @@ const IMAGE: &str = "sha256:5d0da3dc976460b72c77d94c8a1ad043720b0416bfc16c52c45d
 fn request(dir: &std::path::Path) -> BuildRequest {
     std::fs::create_dir_all(dir.join("src")).unwrap();
     BuildRequest {
+        source: None,
         context: dir.join("src/hello"),
         dockerfile: "Dockerfile".into(),
         target: None,

@@ -132,7 +132,7 @@ resource "google_storage_bucket_iam_member" "deployer_source" {
   member = google_service_account.deployer.member
 }
 
-# Reads the instance settings: no other secret, never the App key.
+# Reads the instance settings. Builder credentials have separate grants.
 resource "google_secret_manager_secret_iam_member" "deployer_settings" {
   secret_id = google_secret_manager_secret.secret["settings"].id
   role      = "roles/secretmanager.secretAccessor"

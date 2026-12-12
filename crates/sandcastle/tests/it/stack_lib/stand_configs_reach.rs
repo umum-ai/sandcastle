@@ -47,6 +47,7 @@ async fn stand_configs_reach_local() {
          && stack_settings 4242 http://gh reg:5000",
     );
     let settings = Settings::from_yaml(&settings).unwrap();
+    assert!(settings.builder.buildx.is_some());
     let local = settings.cloud.local.clone().unwrap();
     let stack = shared.state().join("sandcastle/stacks/epic-a");
     let text = read(stack.join("control/demo/control/main/sandcastle.yaml"));
@@ -92,6 +93,7 @@ async fn stand_configs_reach_gcp() {
     let dir = shims.stand("fixmate-r0", A);
     let vars: serde_json::Value =
         serde_json::from_str(&read(dir.join("stand.tfvars.json"))).unwrap();
+    assert_eq!(vars["gcp_cloud_build"], serde_json::json!({}));
     let strings = |key: &str| -> Vec<String> {
         let list = vars[key].as_array().map(Vec::as_slice).unwrap_or_default();
         list.iter()

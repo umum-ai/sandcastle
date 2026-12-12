@@ -171,3 +171,29 @@ Bound the serialized `events/<name>/<seq>` record to 256 KiB on every
 write, including a retry after a generation conflict. [Compaction](../crates/sandcastle-core/src/events/bound.rs)
 keeps the failure and outcome, counts omitted events in one marker and
 can shorten large diagnostics. Keep the full current result in the journal.
+
+## Selecting and recovering the image executor
+
+[Composition](../crates/sandcastle/src/builders.rs) connects image
+executors separately from the asset exporter. Select the output first.
+The staging journal pins the image connection for one sequence before
+claiming any image. The next sequence selects again. The connection
+identity and actual builder version enter the key. Each claim and hit
+records its owner. A missing previous connection stops recovery.
+
+[Actions](../crates/sandcastle-github/src/actions.rs) dispatches a
+protected workflow tag once. The second conditional claim write marks
+dispatch possible, even if the reply never arrives. Before this mark a
+dead attempt can be replaced. After it, a missing run is ambiguous.
+Save the run ID when known. Otherwise search by workflow, event,
+reviewed commit and attempt title. Check the
+run conclusion before looking up the package version. The workflow
+checks the same ordered, length-prefixed tree hash as the build key.
+The archive reader, dispatch credential, GHCR management token and
+workflow publisher have separate authority.
+
+The index, image hold and bundle keep the complete registry reference.
+Docker pulls it before apply, including replay. Only released bundles
+with a bare digest use the original host's repository lookup. The
+[remover](cleanup.md) must retain the corresponding credentials even
+when the new default no longer needs them.

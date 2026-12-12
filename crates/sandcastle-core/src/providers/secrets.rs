@@ -24,6 +24,11 @@ pub trait Secrets: Send + Sync {
         self.reach(source).await
     }
 
+    /// Reach for asset exports can differ from service images.
+    async fn reach_assets(&self, source: &str) -> Result<()> {
+        self.reach_build(source).await
+    }
+
     /// The value of the secret `name`, read now: an error names it and
     /// never a value.
     async fn read(&self, name: &str) -> Result<String>;

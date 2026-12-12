@@ -4,6 +4,7 @@ book-files.txt
 book.css
 book.toml
 bootstrap/gcp/.terraform.lock.hcl
+bootstrap/gcp/builders.tf
 bootstrap/gcp/identities.tf
 bootstrap/gcp/logs.tf
 bootstrap/gcp/main.tf
@@ -16,6 +17,7 @@ bootstrap/gcp/storage.tf
 bootstrap/gcp/tags.tf
 bootstrap/gcp/variables.tf
 bootstrap/gcp/versions.tf
+bootstrap/github/sandcastle-image.yml
 demo/repos/demo/hello/main/Dockerfile
 demo/repos/demo/hello/main/greeting.txt
 demo/repos/demo/hello/main/migrate.sh
@@ -35,6 +37,7 @@ docs/SUMMARY.md
 docs/concepts/lifecycle.md
 docs/concepts/security.md
 docs/how-to/cloud-adapter.md
+docs/how-to/image-builders.md
 docs/how-to/install-cli.md
 docs/how-to/install-gcp.md
 docs/how-to/install-local.md

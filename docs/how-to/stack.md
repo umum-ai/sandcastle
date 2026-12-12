@@ -65,8 +65,8 @@ variable "assets" {
 
 - `var.name` identifies this staging. Names start with a lowercase letter
   and contain 2–29 lowercase ASCII letters, digits or hyphens.
-- `var.images.hello` is the complete image reference by digest on Google
-  Cloud and the local Docker image ID on the local adapter.
+- `var.images.hello` is the complete registry reference by digest for
+  [remote builds](image-builders.md) or the Docker image ID for Buildx.
 - `var.refs.hello` is the resolved commit SHA. The map includes **every**
   service. Pass the SHA to the service at runtime so that it can report
   which revision is running. Sandcastle does not inject it into the build.

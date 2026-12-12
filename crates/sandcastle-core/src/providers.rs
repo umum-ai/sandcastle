@@ -169,6 +169,9 @@ pub trait StateBackend: Send + Sync {
 /// that claimed its key, [`BuildRequest::inc`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildRequest {
+    /// Pinned origin when a remote executor must fetch its own copy.
+    /// No credential and no mutable service ref crosses this boundary.
+    pub source: Option<Box<BuildSource>>,
     /// The fetched source tree, a directory of this attempt alone.
     pub context: PathBuf,
     /// Relative to the context.
@@ -192,6 +195,12 @@ pub struct BuildRequest {
     /// with its source (the config's `build_secrets`): names only, read by
     /// the builder when the build runs; never part of the key.
     pub secrets: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildSource {
+    pub repository: String,
+    pub commit: String,
 }
 
 impl BuildRequest {
@@ -226,8 +235,60 @@ pub enum BuildLog {
     Link(String),
 }
 
+/// Compare and swap the claim just before sending a dispatch (None),
+/// then save its run ID if GitHub acknowledges it.
+pub type Dispatch<'a> = dyn FnMut(Option<u64>) -> Result<()> + Send + 'a;
+
 #[async_trait]
 pub trait Builder: Send + Sync {
+    /// A composite selects one implementation per output. Recovery requests
+    /// the recorded owner. Single implementations return themselves implicitly.
+    ///
+    /// # Errors
+    ///
+    /// When the recorded builder connection is unavailable.
+    fn select(&self, _output: Output, _owner: Option<&str>) -> Result<Option<&dyn Builder>> {
+        Ok(None)
+    }
+
+    /// Stable identity of the executor and its publication repository.
+    fn owner(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether a missing run after submission is ambiguous.
+    fn fence_dispatch(&self) -> bool {
+        false
+    }
+
+    /// Builders with a dispatch fence mark it after all preflight reads.
+    async fn submit(
+        &self,
+        request: &BuildRequest,
+        _record: &mut Dispatch<'_>,
+    ) -> Result<(String, BuildLog)> {
+        self.build(request).await
+    }
+
+    /// An acknowledged run can be read directly, even after many later runs.
+    async fn recover(&self, attempt: &str, _run_id: Option<u64>) -> Result<Attempt> {
+        self.find(attempt).await
+    }
+
+    /// Resolve storage by the immutable reference, including retired repositories.
+    ///
+    /// # Errors
+    ///
+    /// When the repository no longer has a configured connection.
+    fn image_store(&self, _reference: &str) -> Result<Option<&dyn Images>> {
+        Ok(None)
+    }
+
+    /// Make an immutable image available to the consumer before apply.
+    async fn prepare(&self, _reference: &str) -> Result<()> {
+        Ok(())
+    }
+
     /// Submits the build tagged with `request.attempt` and awaits it: the
     /// image's digest, as the tool reports it, with the build's log. An
     /// `assets` build writes the stage's files into
@@ -260,6 +321,25 @@ pub trait Builder: Send + Sync {
     }
 }
 
+impl dyn Builder + '_ {
+    /// # Errors
+    ///
+    /// When the operator has removed a required connection.
+    pub fn selected(&self, output: Output, owner: Option<&str>) -> Result<&dyn Builder> {
+        Ok(self.select(output, owner)?.unwrap_or(self))
+    }
+
+    /// Released bundles on Google Cloud held only the digest.
+    #[must_use]
+    pub fn pinned(&self, image: &str) -> String {
+        if image.contains('@') {
+            image.to_owned()
+        } else {
+            self.reference(image)
+        }
+    }
+}
+
 /// An image of this instance, as the image store lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
@@ -281,6 +361,11 @@ pub trait Images: Send + Sync {
     /// `false` when no image carries the tag; an error when the store
     /// refuses.
     async fn untag(&self, tag: &str) -> Result<bool>;
+    /// Where a registry deletes a whole version, recheck its digest
+    /// before deleting by version ID. Legacy stores untag by name.
+    async fn untag_from(&self, tag: &str, _id: &str) -> Result<bool> {
+        self.untag(tag).await
+    }
     /// Deletes the image `id` once no tag is left on it, never forced: done
     /// when it returns (gone, absent, or kept by a tag that is not ours);
     /// an error leaves the removal outstanding. The local store deletes an

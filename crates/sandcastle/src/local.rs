@@ -162,9 +162,9 @@ impl Local {
             instance: self.instance(),
         };
         let registry = self.oci_registry();
-        let builder = self.buildx();
+        let builder = self.builders()?;
         let hooks = self.http.clone();
-        let (secrets, states) = (self.env_secrets(), self.states());
+        let (secrets, states) = (builder.clone(), self.states());
         let ops = Ops::new(
             Providers {
                 settings: self.settings,
@@ -172,7 +172,7 @@ impl Local {
                 github: self.github,
                 executor: Arc::new(executor),
                 images: Arc::new(images),
-                builder: Arc::new(builder),
+                builder,
                 registry: Arc::new(registry),
                 state: Arc::new(LocalState {
                     state_dir: self.data.join("state"),
@@ -187,7 +187,25 @@ impl Local {
             .with_states(states))
     }
 
-    /// The builder of images and asset bundles.
+    /// # Errors
+    ///
+    /// Invalid builder settings or missing local capabilities.
+    pub fn builders(&self) -> anyhow::Result<Arc<crate::builders::Catalog>> {
+        let buildx = Arc::new(self.buildx());
+        crate::builders::Connections {
+            instance: self.instance(),
+            clock: Arc::new(SystemClock),
+            github_api: self.settings.github.url.clone(),
+            google: None,
+            delivery: Arc::new(crate::builders::DockerPull(self.launcher.clone())),
+            buildx: Some(buildx.clone()),
+            assets: buildx,
+            secrets: self.env_secrets(),
+        }
+        .compose(&self.settings.builder)
+    }
+
+    /// The local builder of images and asset bundles.
     #[must_use]
     pub fn buildx(&self) -> Buildx {
         Buildx {
@@ -243,7 +261,7 @@ impl Local {
             secrets: self.env_secrets(),
             states: self.states(),
             registry: Arc::new(self.oci_registry()),
-            builder: Arc::new(self.buildx()),
+            builder: self.builders()?,
             binaries: self.binaries()?,
             tofu: self.tofu(settings),
         })

@@ -125,3 +125,15 @@ Execution requests wait while the registry is held. If a call fails and
 the hold appeared or the counter advanced, repeat the whole call, even a
 push. A collection interruption and the wait consume none of the read's
 [retry budget](staging.md#retrying-external-reads).
+
+## Registry ownership
+
+Resolve a claimed image through the recorded executor. Resolve a held
+image or interrupted removal by the repository in its immutable ID.
+Cache listings only within that repository. Preserve marks when a
+connection is unavailable. The local orphan scan covers late Buildx
+loads only. Docker copies of registry images are removed by their pinned
+reference. Cloud Build and Actions label each image with the attempt so
+independently owned versions cannot coalesce. GHCR version deletion
+requires the sole tag to be the attempt's. A failed workflow can leave
+such a version, which must be removed without indexing it.

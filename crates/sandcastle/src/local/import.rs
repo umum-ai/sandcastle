@@ -89,7 +89,7 @@ impl Import {
         }
         // as the apply got them: by reference
         for image in inputs.images.values_mut() {
-            *image = self.builder.reference(image);
+            *image = self.builder.pinned(image);
         }
         let resolved = self.binaries.exact(digest, &bundle.iac).await?;
         // read again now: a value changed since the apply is the one

@@ -93,8 +93,7 @@ async fn tokens_read_the_configs_repositories(stand: &Stand) {
 }
 
 /// The one build, on Cloud Build from the staged context, and the one apply,
-/// given its image by reference while the bundle and the index keep the
-/// digest.
+/// given its image by reference as stored in the bundle and index.
 fn built_and_applied(stand: &Stand, ready: &ResultBlock) -> (Value, Applied) {
     let builds = stand.google.build.builds();
     let [build] = builds.as_slice() else {
@@ -109,7 +108,7 @@ fn built_and_applied(stand: &Stand, ready: &ResultBlock) -> (Value, Applied) {
         "the context is removed"
     );
 
-    // the stack got the image by reference; the bundle and index keep the digest
+    // the stack got the image by reference; the bundle and index keep the same reference
     let digest = ready.builds["hello"].digest.clone();
     let pushed = stand.google.build.pushed();
     assert_eq!(pushed.values().collect::<Vec<_>>(), [&digest]);
@@ -125,10 +124,10 @@ fn built_and_applied(stand: &Stand, ready: &ResultBlock) -> (Value, Applied) {
     let [bundle] = bundles.as_slice() else {
         panic!("{store:?}")
     };
-    assert_eq!(bundle.inputs.images["hello"], digest);
+    assert_eq!(bundle.inputs.images["hello"], applied.images["hello"]);
     let indexed = store.iter().filter(|k| k.starts_with("builds/")).any(|k| {
         let entry = serde_json::from_slice(&stand.google.object("store", k).unwrap().1);
-        matches!(entry.unwrap(), Entry::Built { digest: d, .. } if d == digest)
+        matches!(entry.unwrap(), Entry::Built { digest: d, reference: Some(r), .. } if d == digest && r == applied.images["hello"])
     });
     assert!(indexed, "no index entry holds {digest}: {store:?}");
     (build.clone(), applied.clone())

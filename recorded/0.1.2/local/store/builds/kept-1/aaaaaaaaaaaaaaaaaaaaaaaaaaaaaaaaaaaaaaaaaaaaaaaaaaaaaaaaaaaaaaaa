@@ -1,0 +1,2 @@
+1
+{"state":"claimed","execution":"ended","owner":"buildx test","dispatched":true,"run_id":42,"attempt":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","from":{"name":"kept","seq":1},"output":"image"}

@@ -82,6 +82,7 @@ mod local_import_read_state;
 mod local_roots_store_fault;
 mod recorded;
 mod release;
+mod service_images;
 mod stack_lib;
 mod stand;
 mod stand_build;

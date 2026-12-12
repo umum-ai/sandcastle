@@ -26,7 +26,7 @@ use sandcastle_iac::gcs::BACKEND_FILE;
 use serde_json::{Value, json};
 
 use crate::gcp_world::{
-    AGENT, APPROVER, CONFIG, IMAGES, STATE, Serve, Stand, exchange, rest,
+    AGENT, APPROVER, CONFIG, STATE, Serve, Stand, exchange, rest,
     tofu::{DEPLOYER, TofuDouble, VERSION},
     walk::ready,
 };
@@ -121,7 +121,9 @@ fn the_import_ran(stand: &Stand, clean: &Path, digest: &str, ran: usize, program
         init.args,
         [&chdir, "init", "-input=false", "-no-color", "-lock=false"]
     );
-    let images = json!({"hello": format!("{IMAGES}/build@{}", bundle.inputs.images["hello"])});
+    // The bundle pins the complete published reference. Import must pass it unchanged.
+    let images = &bundle.inputs.images;
+    assert!(stand.google.artifacts.versions().contains(&images["hello"]));
     let expected = [
         chdir.as_str(),
         "import",
@@ -131,7 +133,7 @@ fn the_import_ran(stand: &Stand, clean: &Path, digest: &str, ran: usize, program
         "-var",
         &format!("name={NAME}"),
         "-var",
-        &format!("images={images}"),
+        &format!("images={}", json!(images)),
         "-var",
         "assets={}",
         "-var",

@@ -15,15 +15,19 @@ use super::{
 /// The image part of a sweep, with what it reads at most once a pass.
 pub(super) struct ImageSweep<'a> {
     pub(super) store: &'a dyn Store,
-    pub(super) images: &'a dyn Images,
+    pub(super) repository: String,
     /// This instance's images: ID → tags, listed again after an untag.
     pub(super) listed: Option<BTreeMap<String, Vec<String>>>,
 }
 
 impl ImageSweep<'_> {
-    async fn listed(&mut self, id: &str) -> anyhow::Result<Option<&Vec<String>>> {
+    async fn listed(
+        &mut self,
+        images: &dyn Images,
+        id: &str,
+    ) -> anyhow::Result<Option<&Vec<String>>> {
         if self.listed.is_none() {
-            let listed = self.images.list().await?;
+            let listed = images.list().await?;
             self.listed = Some(listed.into_iter().map(|i| (i.id, i.tags)).collect());
         }
         Ok(self.listed.as_ref().expect("listed").get(id))
@@ -43,10 +47,16 @@ impl ImageSweep<'_> {
             return Ok(());
         };
         let id = record.artifact.clone();
+        let images = s.builder.image_store(&id)?.unwrap_or(s.images);
+        let repository = id.split_once('@').map_or("", |(repo, _)| repo);
+        if self.repository != repository {
+            self.listed = None;
+            repository.clone_into(&mut self.repository);
+        }
         // Only an image of this instance that carries tags Sandcastle
         // issued for it, and only those tags; of a destroyed incarnation,
         // the record and its entries go also with no such tag left.
-        let on = self.listed(&id).await?.cloned().unwrap_or_default();
+        let on = self.listed(images, &id).await?.cloned().unwrap_or_default();
         let issued: BTreeSet<_> = on.into_iter().filter(|t| record.tags.contains(t)).collect();
         if record.removing.is_none() && issued.is_empty() && of.live.is_some() {
             return Ok(());
@@ -56,7 +66,7 @@ impl ImageSweep<'_> {
             return Ok(());
         }
         let at = record.removing.as_ref().expect("marked").at;
-        let tags = self.listed(&id).await?.cloned().unwrap_or_default();
+        let tags = self.listed(images, &id).await?.cloned().unwrap_or_default();
         for tag in tags {
             // Only a tag this image carries when listed (also on a retry),
             // and only while this removal lists it: one a build issued again
@@ -69,13 +79,13 @@ impl ImageSweep<'_> {
                 continue;
             }
             self.listed = None;
-            if let Err(e) = self.images.untag(&tag).await {
+            if let Err(e) = images.untag_from(&tag, &id).await {
                 anyhow::bail!("image {id}: untagging {tag}: {e:#}; a later pass tries again");
             }
         }
         // Still marked: a crash from here leaves the delete to a later pass.
         fault!(s.faults, "after-untag");
-        if let Err(e) = self.images.delete(&id).await {
+        if let Err(e) = images.delete(&id).await {
             anyhow::bail!("image {id}: deleting it: {e:#}; a later pass tries again");
         }
         let removal = record.removing.as_ref().expect("marked");
@@ -87,12 +97,17 @@ impl ImageSweep<'_> {
         if removal.tags.is_empty() {
             return Ok(());
         }
+        let id = id.rsplit('@').next().unwrap_or(&id);
         let untagged: Vec<_> = removal.tags.iter().map(String::as_str).collect();
         let (verb, whose) = (of.verb(), of.whose(removal.last.as_ref()));
-        let kept: Vec<_> = (self.listed(&id).await?.into_iter().flatten())
-            .filter(|t| !removal.tags.contains(*t))
-            .map(String::as_str)
-            .collect();
+        let kept: Vec<_> = (self
+            .listed(images, &record.artifact)
+            .await?
+            .into_iter()
+            .flatten())
+        .filter(|t| !removal.tags.contains(*t))
+        .map(String::as_str)
+        .collect();
         done.push(if kept.is_empty() {
             format!(
                 "{verb} image {id} (untagged {}); {whose}",

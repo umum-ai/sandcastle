@@ -91,6 +91,15 @@ pub fn settings(secrets: &Path, github: &str) -> Settings {
     let listed = super::read_state::LISTED.join(", ");
     let text = format!(
         "version: 1
+builder:
+  gcp_cloud_build:
+    project: {PROJECT}
+    region: {REGION}
+    source_bucket: {SOURCE}
+    images_repository: {IMAGES}
+    builder_account: b@p.iam.gserviceaccount.com
+    build_secrets: [{build_granted}]
+    build_token_secret: {TOKEN_SECRET}
 cloud:
   adapter: gcp
   gcp: {{project: {PROJECT}, region: {REGION}, secrets: '{secrets}', store_bucket: store,
