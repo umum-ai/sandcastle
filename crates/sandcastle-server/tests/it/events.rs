@@ -246,3 +246,96 @@ async fn a_long_migrate_list_stays_within_the_bound_and_keeps_its_failure_and_en
     assert_eq!(events[n - 3]["job"], last);
     assert_eq!(events[n - 2]["excerpt"], "ERROR: the last job failed");
 }
+
+#[tokio::test]
+async fn staging_limits_keep_a_large_failure_and_its_outcome() {
+    let h = Harness::new();
+    let message = format!("launch refused: {}", "🦀\n\"\\".repeat(40_000));
+    *h.executor.fail.lock().unwrap() = Some(message.clone());
+    h.create("demo", json!({})).await.unwrap();
+    let bytes = h.store.dump()["events/demo/1"].value.len();
+    assert!(bytes <= 256 * 1024, "{bytes}");
+    let logs = h.logs("demo", 1).await.unwrap();
+    let events = logs["events"].as_array().unwrap();
+    let n = events.len();
+    assert_eq!(steps(&logs)[n - 2..], ["failed start", "finished failed"]);
+    assert!(
+        events[n - 2]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("launch refused")
+    );
+    assert!(
+        events[n - 2]["message"]
+            .as_str()
+            .unwrap()
+            .contains("truncated")
+    );
+    assert_eq!(
+        events.iter().filter(|e| e["event"] == "truncated").count(),
+        1
+    );
+    assert_eq!(
+        block(h.get("demo").await.unwrap()).error.unwrap().message,
+        message
+    );
+}
+
+/// The first write races a late resolve with more protected events. Even
+/// the losing CAS attempt must fit and its dropped count must not leak.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn staging_limits_count_losses_once_across_a_conflict_and_late_prepend() {
+    use sandcastle_core::events::{self, EVENTS_LIMIT, Event, What};
+
+    let h = Harness::new();
+    h.create("demo", json!({})).await.unwrap();
+    let key = "events/demo/1";
+    let initial = h.logs("demo", 1).await.unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .len();
+    let event = |what| Event {
+        at: "2027-01-15T08:00:00Z".into(),
+        what,
+    };
+    let release = h.store.hold(move |k, bytes| {
+        if k == key {
+            assert!(bytes.len() <= EVENTS_LIMIT);
+            return true;
+        }
+        false
+    });
+    let store = h.store.clone();
+    let late = tokio::spawn(async move {
+        let resolve = event(What::Started {
+            step: "resolve".into(),
+            job: None,
+        });
+        events::prepend(&*store, "demo", 1, &[resolve]).unwrap();
+    });
+    h.store.entered.notified().await;
+    for i in 0..15 {
+        let asset = event(What::AssetPulled {
+            service: format!("s{i}"),
+            reference: "x".repeat(60_000),
+        });
+        events::append(&*h.store, "demo", 1, &[asset]).unwrap();
+        assert!(h.store.dump()[key].value.len() <= EVENTS_LIMIT);
+    }
+    release.send(()).unwrap();
+    late.await.unwrap();
+    let oversized = event(What::Started {
+        step: "migrate".into(),
+        job: Some("é".repeat(EVENTS_LIMIT)),
+    });
+    let end = event(What::Superseded { by: 2 });
+    events::append(&*h.store, "demo", 1, &[oversized, end]).unwrap();
+    assert!(h.store.dump()[key].value.len() <= EVENTS_LIMIT);
+    let logs = h.logs("demo", 1).await.unwrap();
+    let kept = logs["events"].as_array().unwrap();
+    let markers: Vec<_> = kept.iter().filter(|e| e["event"] == "truncated").collect();
+    assert_eq!(markers.len(), 1);
+    assert_eq!(markers[0]["dropped"], initial + 15 + 3 - (kept.len() - 1));
+    assert_eq!(kept.last().unwrap()["event"], "superseded");
+    assert_eq!(kept.last().unwrap()["by"], 2);
+}

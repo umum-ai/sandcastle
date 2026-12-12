@@ -20,7 +20,7 @@
 //! `jobs.executions.tasks.list` (each task's `index` and, once it ended,
 //! its `lastAttemptResult`: a `status` whose `code` is not 0 when it failed,
 //! `exitCode` when its container exited with one). An `Execution` answers
-//! `name`, `uid`, `job`, `createTime`, `taskCount`, `runningCount`,
+//! `name`, `uid`, `job`, `createTime`, `startTime`, `template.timeout`, `taskCount`, `runningCount`,
 //! `succeededCount`, `failedCount`, `cancelledCount`, `completionTime` once
 //! every task ended (on the clock given by [`Runs::clock`]), `conditions`
 //! once cancelled, `logUri`, and `template.containers[0].{args, env}`; as
@@ -168,6 +168,18 @@ impl Runs {
     /// When there is no such job, or the lock is poisoned.
     pub fn change(&self, name: &str) {
         self.update(name, |job| job.generation += 1);
+    }
+
+    /// Set the task timeout in seconds for future executions.
+    ///
+    /// # Panics
+    ///
+    /// When there is no such job, or the lock is poisoned.
+    pub fn timeout(&self, name: &str, seconds: u64) {
+        self.update(name, |job| {
+            job.generation += 1;
+            job.timeout = seconds;
+        });
     }
 
     fn update(&self, name: &str, change: impl FnOnce(&mut Job)) {

@@ -49,6 +49,7 @@ pub(super) struct Job {
     /// Moved by a change of its template ([`super::Runs::change`]).
     pub generation: u64,
     pub tasks: usize,
+    pub timeout: u64,
     /// The name and `createTime` of the last execution made of it, and how
     /// many were.
     pub latest: Option<(String, String)>,
@@ -63,6 +64,7 @@ pub(super) struct Execution {
     pub created: String,
     /// Each task's end, `None` while it runs.
     pub tasks: Vec<Option<End>>,
+    pub timeout: u64,
     /// When the last task ended.
     pub ended: Option<String>,
     /// Cancelled by `jobs.executions.cancel` ([`Execution::cancel`]).
@@ -93,6 +95,7 @@ impl Job {
             etag: format!("\"j{made}\""),
             generation: 1,
             tasks,
+            timeout: 600,
             latest: None,
             runs: 0,
         }
@@ -146,8 +149,10 @@ impl Inner {
         };
         let created = rfc3339(self.now());
         let mut tasks = 1;
+        let mut timeout = 600;
         if let Some(job) = self.jobs.get_mut(job) {
             tasks = job.tasks;
+            timeout = job.timeout;
             job.etag = format!("\"j{}\"", self.made);
             job.latest = Some((ran.name.clone(), created.clone()));
             job.runs += 1;
@@ -158,6 +163,7 @@ impl Inner {
             uid: uid(self.made),
             created,
             tasks: vec![None; tasks],
+            timeout,
             ended: None,
             cancelled: false,
             deleted: false,
@@ -208,8 +214,9 @@ impl Execution {
             "uid": self.uid,
             "job": short,
             "createTime": self.created,
+            "startTime": self.created,
             "taskCount": self.tasks.len(),
-            "template": {"containers": [container]},
+            "template": {"containers": [container], "timeout": format!("{}s", self.timeout)},
             "logUri": format!("https://console.cloud.google.com/logs/viewer?execution={}", self.ran.name),
         });
         let mut counts = BTreeMap::<&str, usize>::new();

@@ -122,6 +122,7 @@ pub async fn import(
     // changed since the apply is the one imported with
     let secrets = read_env_secrets(&world.secrets(&gcp), &bundle.env_secrets).await?;
     let request = ApplyRequest {
+        stop_at: None,
         binary: resolved.path.display().to_string(),
         iac: bundle.iac.binary.clone(),
         work: dir.to_path_buf(),

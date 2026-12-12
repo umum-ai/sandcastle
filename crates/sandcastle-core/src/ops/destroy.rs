@@ -46,6 +46,11 @@ impl Run<'_> {
             {
                 break;
             }
+            // Do not replace an interrupted attempt's output with a refusal
+            // to start the next bundle. Still check state and inventory below.
+            if binary.is_some() && self.stop_at.is_some_and(|at| self.c.clock.now() >= at) {
+                break;
+            }
             let bundle = bundles::read(store, &self.inc(), digest)?;
             // A failure to recover the binary is the step `iac`'s.
             let resolved = self.step("iac", None, self.exact(digest, &bundle));

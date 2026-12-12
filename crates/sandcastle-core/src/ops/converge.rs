@@ -5,6 +5,7 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use crate::{
@@ -279,6 +280,8 @@ impl Converge {
         // Read once, before any step, and kept across handoffs to newer seqs:
         // a config approved later applies to the next execution.
         let runtime = self.runtime()?;
+        let deadline = self.executor.timeout_at(me).await?;
+        let stop_at = deadline.map(|end| end.saturating_sub(Duration::from_mins(10)));
         fault!(self.faults, "after-lease");
         // The first seq whose log this execution has yet to end.
         let mut from = journal.lease.as_ref().map_or(launched, |l| l.seq);
@@ -296,18 +299,16 @@ impl Converge {
             if !self.enter(name, seq)? {
                 return Err(lost(name));
             }
+            let attempt = builds::attempt_id()?;
             let run = Run {
                 c: self,
+                stop_at,
                 config: Arc::new(config),
                 // A run's own directory: no build context is shared between
                 // executions or attempts, so no builder's cache of an earlier
                 // context at the same path (BuildKit keeps one per path) can
                 // stand for this one.
-                work: self
-                    .work
-                    .join(name)
-                    .join(seq.to_string())
-                    .join(builds::attempt_id()?),
+                work: self.work.join(name).join(seq.to_string()).join(attempt),
                 journal,
                 links: Mutex::default(),
                 firsts: Mutex::default(),

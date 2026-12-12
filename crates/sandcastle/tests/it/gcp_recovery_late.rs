@@ -131,19 +131,23 @@ async fn a_cancelled_execution_that_renews_its_lease_is_dead_only_once_its_renew
     let stand = Stand::new(CONFIG).await;
     let serve = stand.serve(Faults::default());
     let waiting = create(&stand, &serve, NAME, json!({})).await;
-    let (applying, apply) = stand.faults.hold("mid-apply");
+    // Hold the child alone so its interrupt timer keeps seeing the clock.
+    let apply = stand.tofu.hold_change();
     approve(&serve, &waiting.approval.unwrap().id).await;
-    applying.await.unwrap();
+    stand
+        .clock
+        .until_sleeping_for(Duration::from_secs(3000))
+        .await;
     let (first, launched) = (last_execution(&stand), converges(&stand));
     stand.google.run.end(&first, End::Cancelled);
     let lock = format!("{NAME}/sandcastle.lock");
     let locked = stand.google.object(STATE, &lock).expect("the lock record");
 
     for _ in 0..4 {
-        stand.clock.until_sleeping(1).await;
+        stand.clock.until_sleeping(2).await;
         stand.clock.advance(LEASE_RENEW);
     }
-    stand.clock.until_sleeping(1).await;
+    stand.clock.until_sleeping(2).await;
     let lines = pass(&stand).await;
     assert!(!lines.iter().any(|l| l.contains("is dead")), "{lines:#?}");
     assert_eq!(converges(&stand), launched, "{lines:#?}");

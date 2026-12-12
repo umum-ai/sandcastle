@@ -131,6 +131,7 @@ pub(super) fn demo_iac(
         destroy_fails: Mutex::default(),
         init: Mutex::default(),
         invalid: Mutex::default(),
+        probe_contains: Mutex::default(),
         jobs: Mutex::new(vec!["hello_migrate".into()]),
         locks: Mutex::default(),
         generations: Mutex::default(),

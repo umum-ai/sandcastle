@@ -100,6 +100,7 @@ impl World {
 /// `work` (`state/`, `plugins/`).
 pub(super) fn runner(world: &World, gcp: &GcpCloud, work: &Path) -> GcsTofu {
     GcsTofu {
+        clock: world.clock.clone(),
         tofu: Tofu {
             launcher: world.launcher.clone(),
             state_dir: work.join("state"),

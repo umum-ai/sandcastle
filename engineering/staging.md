@@ -156,3 +156,10 @@ empty labelled inventory even if the tool reported failure. Only then
 clear state and journal references. [Artifact cleanup](cleanup.md) follows
 separately. The [pending apply test](../crates/sandcastle-server/tests/it/bundles/pending.rs)
 covers the crash between a successful apply and its journal write.
+
+## Event log size
+
+Bound the serialized `events/<name>/<seq>` record to 256 KiB on every
+write, including a retry after a generation conflict. [Compaction](../crates/sandcastle-core/src/events/bound.rs)
+keeps the failure and outcome, counts omitted events in one marker and
+can shorten large diagnostics. Keep the full current result in the journal.

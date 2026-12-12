@@ -54,7 +54,8 @@ use std::{collections::BTreeSet, path::Path, path::PathBuf, sync::Arc};
 use anyhow::Context;
 use async_trait::async_trait;
 use sandcastle_core::{
-    process::{Cmd, ToolFailed},
+    clock::Clock,
+    process::{Cmd, Output, StopAt, ToolFailed},
     providers::{ApplyRequest, IacRunner, Labelled, Logged, StackOutput},
     staging::Outside,
     store::Store,
@@ -70,6 +71,7 @@ pub const BACKEND_FILE: &str = "sandcastle_backend_override.tf.json";
 const KINDS: [&str; 2] = ["google_cloud_run_v2_service", "google_cloud_run_v2_job"];
 
 pub struct GcsTofu {
+    pub clock: Arc<dyn Clock>,
     /// The launcher, the plugin cache and the settings' path; its
     /// `state_dir` is unused.
     pub tofu: Tofu,
@@ -111,6 +113,19 @@ impl GcsTofu {
             .transpose()
     }
 
+    async fn execute(&self, request: &ApplyRequest, cmd: &Cmd) -> anyhow::Result<Output> {
+        if let Some(at) = request.stop_at {
+            let stop = StopAt {
+                clock: &*self.clock,
+                at,
+            };
+            stop.check()?;
+            self.tofu.launcher.run_stoppable(cmd, stop).await
+        } else {
+            self.tofu.launcher.run(cmd).await
+        }
+    }
+
     /// The backend, `init`, then `args` (`apply`, `destroy` or `import` and
     /// its flags) with the inputs, then `tail`; returns the output of both.
     async fn run(
@@ -126,12 +141,12 @@ impl GcsTofu {
             request,
             &["init", "-input=false", "-no-color", "-lock=false"],
         );
-        let init = self.tofu.launcher.run(&init).await?;
+        let init = self.execute(request, &init).await?;
         let init = init.check(&format!("{iac} init"))?.combined();
         let run = (self.tofu.cmd(request, args))
             .args(vars(inputs))
             .args(tail.iter().copied());
-        let ran = self.tofu.launcher.run(&run).await?;
+        let ran = self.execute(request, &run).await?;
         let output = format!("{init}{}", ran.combined());
         if !ran.success() {
             return Err(ToolFailed {

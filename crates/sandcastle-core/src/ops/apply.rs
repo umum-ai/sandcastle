@@ -165,6 +165,7 @@ impl Run<'_> {
         inputs.assets.clone_from(assets);
         let secrets = read_env_secrets(&*self.c.secrets, &bundle.env_secrets).await?;
         Ok(ApplyRequest {
+            stop_at: self.stop_at,
             binary: binary.display().to_string(),
             iac: bundle.iac.binary.clone(),
             work: self.work.clone(),
@@ -327,7 +328,10 @@ impl Run<'_> {
         let mut refused = false;
         for o in outside {
             match dead_starts(&o) {
-                Some(found) => refused |= !self.c.remnants.remove(found).await?,
+                Some(found) if self.stop_at.is_none_or(|at| self.c.clock.now() < at) => {
+                    refused |= !self.c.remnants.remove(found).await?;
+                }
+                Some(_) => refused = true,
                 None => left.push(o),
             }
         }

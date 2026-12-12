@@ -108,6 +108,7 @@ fn the_output_fixture_gives_urls_and_probes() {
 
 fn request() -> ApplyRequest {
     ApplyRequest {
+        stop_at: None,
         binary: "/opt/tofu-a".into(),
         iac: "tofu".into(),
         work: "/work/demo/1/a1".into(),

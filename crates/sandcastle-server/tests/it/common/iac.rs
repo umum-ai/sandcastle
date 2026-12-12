@@ -105,6 +105,8 @@ pub struct FakeIac {
     pub destroy_fails: Mutex<Option<String>>,
     pub init: Mutex<Option<String>>,
     pub invalid: Mutex<Option<String>>,
+    /// Override the expected commit string in the stack's health probes.
+    pub probe_contains: Mutex<Option<String>>,
     /// The migration jobs, by resource name; the demo stack has one.
     pub jobs: Mutex<Vec<String>>,
     pub locks: Mutex<BTreeMap<String, StateLock>>,

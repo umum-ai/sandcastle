@@ -122,9 +122,18 @@ destroy fails, take action yourself.
 | A staging execution dies or loses access to the Store mid-step | The staging stays `converging`. A pass restarts it, up to three starts in total. Restore access to the Store bucket or local directory. After the third failed start, inspect `error.step: start` and the events, then issue a new create or destroy. |
 | An execution dies during a staging apply | Its successor releases the dead execution's lock and replays the pending bundle. Migrations can run again. On Google Cloud the successor waits for outstanding executions of the same migration job first. |
 
-A job timeout can interrupt the infrastructure tool without advance
-warning. Check for partially created resources if recovery stops at
-`needs_attention`.
+On Cloud Run, Sandcastle reserves the last ten minutes of the staging
+task for shutdown. Build time counts toward the same timeout, even if
+the execution moves to a newer sequence. At the cutoff, Sandcastle
+starts no new apply or destroy in that execution. If one is running,
+including its `init` step, Sandcastle sends the tool one `SIGINT` and
+keeps the state lock while it waits for the tool to exit.
+
+Check the sequence before retrying. If the tool exits with an error,
+the apply fails. A destroy can still succeed if the state is empty and
+no labelled resources remain. If the tool keeps running until Cloud Run
+ends the execution, the usual crash recovery applies. Check for partially
+created resources if recovery stops at `needs_attention`.
 
 On the local host, stopping the whole process group with Ctrl-C or a
 service manager can also kill deployments. The next pass resumes staging

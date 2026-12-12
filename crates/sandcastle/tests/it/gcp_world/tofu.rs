@@ -49,10 +49,11 @@ use std::{
 use async_trait::async_trait;
 use sandcastle_core::{
     clock::ManualClock,
-    process::{Cmd, Launcher, Output},
+    process::{Cmd, Launcher, Output, StopAt},
 };
 use sandcastle_gcp::double::Google;
 use serde_json::{Value, json};
+use tokio::sync::{Notify, oneshot};
 
 use state::addresses;
 
@@ -102,6 +103,9 @@ pub struct TofuDouble {
     pub read_state: Mutex<Vec<(String, Vec<Read>)>>,
     clock: Arc<ManualClock>,
     pub unrecorded: Mutex<bool>,
+    pub interrupted: Notify,
+    change_exit: Mutex<Option<oneshot::Receiver<bool>>>,
+    pub init_delay: Mutex<std::time::Duration>,
     /// The tasks of hello's migration job, which the stack declares as the
     /// example's does; 0: it declares none.
     pub migrate: Mutex<usize>,
@@ -124,6 +128,14 @@ fn var<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 impl TofuDouble {
+    /// Keep the next apply or destroy running after `SIGINT` until the test
+    /// tells it to complete normally (true) or fail before changing state.
+    pub fn hold_change(&self) -> oneshot::Sender<bool> {
+        let (exit, receive) = oneshot::channel();
+        *self.change_exit.lock().unwrap() = Some(receive);
+        exit
+    }
+
     pub fn new(google: Arc<Google>, parent: &str, instance: &str, clock: Arc<ManualClock>) -> Self {
         Self {
             google,
@@ -136,6 +148,9 @@ impl TofuDouble {
             read_state: Mutex::default(),
             clock,
             unrecorded: Mutex::default(),
+            interrupted: Notify::new(),
+            change_exit: Mutex::default(),
+            init_delay: Mutex::default(),
             migrate: Mutex::default(),
         }
     }
@@ -143,6 +158,11 @@ impl TofuDouble {
 
 #[async_trait]
 impl Launcher for TofuDouble {
+    async fn run_stoppable(&self, cmd: &Cmd, stop: StopAt<'_>) -> anyhow::Result<Output> {
+        stop.check()?;
+        stop.wait(self.run(cmd), || self.interrupted.notify_one())
+            .await
+    }
     async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
         let args = cmd.args.clone();
         self.commands.lock().unwrap().push(cmd.clone());
@@ -174,7 +194,19 @@ impl Launcher for TofuDouble {
         };
         let verb = args.get(1).map_or("", String::as_str);
         if verb == "init" {
+            let delay = std::mem::take(&mut *self.init_delay.lock().unwrap());
+            if !delay.is_zero() {
+                self.clock.advance(delay);
+            }
             return Ok(self.init(&dir));
+        }
+        if matches!(verb, "apply" | "destroy") {
+            let held = self.change_exit.lock().unwrap().take();
+            if let Some(held) = held
+                && !held.await?
+            {
+                return Ok(exit(1, "", "Interrupted. State saved."));
+            }
         }
         let backend = self.backends.lock().unwrap().get(&dir).cloned();
         let Some((bucket, prefix)) = backend else {

@@ -5,8 +5,8 @@
 use std::{fs::OpenOptions, path::Path, process::Stdio};
 
 use async_trait::async_trait;
-use sandcastle_core::process::{Cmd, Launcher, Output};
-use tokio::process::Command;
+use sandcastle_core::process::{Cmd, Launcher, Output, StopAt};
+use tokio::{io::AsyncReadExt, process::Command};
 
 pub struct SystemLauncher;
 
@@ -67,6 +67,50 @@ impl Launcher for SystemLauncher {
             code: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+
+    async fn run_stoppable(&self, cmd: &Cmd, stop: StopAt<'_>) -> anyhow::Result<Output> {
+        let mut command = tool(cmd);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        stop.check()?;
+        let mut child = command
+            .spawn()
+            .map_err(|e| anyhow::anyhow!("starting {}: {e}", cmd.program.display()))?;
+        let pid = libc::pid_t::try_from(child.id().expect("unreaped child")).expect("child pid");
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        let mut stderr = child.stderr.take().expect("piped stderr");
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut note = String::new();
+        let wait = stop.wait(child.wait(), || {
+            // SAFETY: this task owns the unreaped child. Its pid cannot
+            // be recycled until wait returns, which wins the race above.
+            let sent = unsafe { libc::kill(pid, libc::SIGINT) };
+            note = if sent == 0 {
+                "requested graceful IaC stop before execution timeout".into()
+            } else {
+                format!(
+                    "could not interrupt IaC before execution timeout: {}",
+                    std::io::Error::last_os_error()
+                )
+            };
+            eprintln!("{note}");
+        });
+        // Even a failed signal or pipe read must not release the lock early.
+        let (status, read_out, read_err) = tokio::join!(
+            wait,
+            stdout.read_to_end(&mut out),
+            stderr.read_to_end(&mut err)
+        );
+        read_out?;
+        read_err?;
+        if !note.is_empty() {
+            err.extend_from_slice(format!("\n{note}\n").as_bytes());
+        }
+        Ok(Output {
+            code: status?.code(),
+            stdout: String::from_utf8_lossy(&out).into_owned(),
+            stderr: String::from_utf8_lossy(&err).into_owned(),
         })
     }
 
@@ -177,6 +221,42 @@ pub fn launched(key: &str) -> anyhow::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_stoppable_child_handles_one_interrupt_and_drains_both_pipes() {
+        use sandcastle_core::clock::ManualClock;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut cmd = Cmd::new("sh").args([
+            "-c",
+            r"
+            trap 'echo stopped >&2; exit 17' INT
+            echo started
+            : > ready
+            while :; do :; done
+        ",
+        ]);
+        cmd.dir = Some(dir.path().into());
+        let clock = ManualClock::new(Duration::ZERO);
+        let stop = StopAt {
+            clock: &clock,
+            at: Duration::from_secs(5),
+        };
+        let advance = async {
+            clock.until_sleeping(1).await;
+            while !dir.path().join("ready").exists() {
+                tokio::task::yield_now().await;
+            }
+            clock.advance(stop.at);
+        };
+        let (result, ()) = tokio::join!(SystemLauncher.run_stoppable(&cmd, stop), advance);
+        let output = result.unwrap();
+        assert_eq!(output.code, Some(17));
+        assert_eq!(output.stdout, "started\n");
+        assert!(output.stderr.contains("stopped"));
+        assert!(output.stderr.contains("execution timeout"));
+    }
 
     #[test]
     fn a_process_is_alive_by_its_pid_and_start_time_only() {

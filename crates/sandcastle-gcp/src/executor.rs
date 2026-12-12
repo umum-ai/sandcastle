@@ -28,7 +28,7 @@
 //! asks Cloud Run again after a fault that may pass
 //! ([`sandcastle_core::again`]); a launch is never repeated so.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
@@ -80,6 +80,8 @@ pub struct CloudRun {
 #[serde(rename_all = "camelCase")]
 struct Execution {
     name: String,
+    start_time: Option<String>,
+    create_time: Option<String>,
     completion_time: Option<String>,
     #[serde(default)]
     succeeded_count: u64,
@@ -93,6 +95,7 @@ struct Execution {
 
 #[derive(Deserialize, Default)]
 struct Template {
+    timeout: Option<String>,
     #[serde(default)]
     containers: Vec<Container>,
 }
@@ -172,6 +175,26 @@ impl CloudRun {
             &self.roots_job
         } else {
             &self.job
+        }
+    }
+
+    async fn execution(&self, id: &str) -> anyhow::Result<Option<Execution>> {
+        let url = self.url(self.job_of(id), &format!("/executions/{id}"));
+        let asked = || async {
+            let token = heard(self.credentials.token()).await??;
+            // A client per call: a pool would hold connections of another runtime.
+            let request = reqwest::Client::new().get(&url).bearer_auth(token);
+            whole(request).await
+        };
+        let answer = read(&format!("reading execution {id}: GET {url}"), asked).await?;
+        match answer.status {
+            StatusCode::NOT_FOUND => Ok(None),
+            StatusCode::OK => {
+                let execution: Execution = serde_json::from_slice(&answer.body)
+                    .with_context(|| format!("the answer of GET {url}"))?;
+                Ok(Some(execution))
+            }
+            s => bail!("GET {url}: {s}: {}", answer.text()),
         }
     }
 
@@ -372,27 +395,33 @@ impl Executor for CloudRun {
         if id.starts_with(process::PREFIX) {
             return process::alive(&*self.store, &*self.clock, id);
         }
-        let url = self.url(self.job_of(id), &format!("/executions/{id}"));
-        let asked = || async {
-            let token = heard(self.credentials.token()).await??;
-            // A client per call: a pool would hold connections of another runtime.
-            let request = reqwest::Client::new().get(&url).bearer_auth(token);
-            whole(request).await
-        };
-        let answer = read(
-            &format!("whether the execution {id} lives: GET {url}"),
-            asked,
-        )
-        .await?;
-        match answer.status {
-            StatusCode::NOT_FOUND => Ok(false),
-            StatusCode::OK => {
-                let execution: Execution = serde_json::from_slice(&answer.body)
-                    .with_context(|| format!("the answer of GET {url}"))?;
-                Ok(!execution.ended())
-            }
-            s => bail!("GET {url}: {s}: {}", answer.text()),
-        }
+        Ok(self.execution(id).await?.is_some_and(|e| !e.ended()))
+    }
+
+    async fn timeout_at(&self, id: &str) -> anyhow::Result<Option<Duration>> {
+        let execution = self
+            .execution(id)
+            .await?
+            .context("missing Cloud Run execution")?;
+        // The single task has no platform retries. If startTime has not
+        // propagated yet, creation is an earlier, conservative bound.
+        let start = execution
+            .start_time
+            .or(execution.create_time)
+            .as_deref()
+            .and_then(sandcastle_core::staging::parse_rfc3339)
+            .context("missing or invalid Cloud Run execution start time")?;
+        let timeout = execution.template.timeout.as_deref().unwrap_or("600s");
+        let duration = timeout
+            .strip_suffix('s')
+            .and_then(|n| n.parse().ok())
+            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+            .context("invalid Cloud Run task timeout")?;
+        Ok(Some(
+            start
+                .checked_add(duration)
+                .context("Cloud Run timeout overflow")?,
+        ))
     }
 
     async fn launched(&self, key: &str) -> anyhow::Result<Launch> {

@@ -2,7 +2,9 @@
 //!
 //! It records step timings, links to tool output, failure excerpts and the
 //! outcome. Above 256 KiB, mark the cut and retain the failure and final
-//! status even if those events alone exceed the limit.
+//! status. A large diagnostic can be shortened in the log alone.
+
+mod bound;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -145,7 +147,8 @@ pub enum What {
         generation: u64,
         by: String,
     },
-    /// Step events were dropped here to keep the log within its bound.
+    /// Whole events omitted to fit the byte limit. Zero when only the
+    /// details of an event were shortened.
     Truncated { dropped: u64 },
 }
 
@@ -171,48 +174,9 @@ pub struct EventLog {
     pub events: Vec<Event>,
 }
 
-fn size(event: &Event) -> usize {
-    serde_json::to_vec(event).map_or(0, |v| v.len()) + 1
-}
-
 impl EventLog {
     fn to_vec(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("an events log serializes")
-    }
-
-    /// Drops the oldest step events after the first one, leaving one mark.
-    /// Failures, the end of the run and the last two events stay. If those
-    /// and other protected events alone exceed `limit`, the log can still
-    /// be oversized. How to enforce the cap in that case remains open.
-    fn bound(&mut self, limit: usize) {
-        let mut total = self.to_vec().len();
-        while total > limit {
-            if !matches!(self.events.get(1), Some(e) if matches!(e.what, What::Truncated { .. })) {
-                let at = self.events[0].at.clone();
-                let mark = Event {
-                    at,
-                    what: What::Truncated { dropped: 0 },
-                };
-                total += size(&mark);
-                self.events.insert(1.min(self.events.len()), mark);
-            }
-            let last = self.events.len().saturating_sub(2);
-            let Some(i) = (2..last).find(|&i| {
-                matches!(
-                    self.events[i].what,
-                    What::Started { .. } | What::Ended { .. }
-                )
-            }) else {
-                break;
-            };
-            total -= size(&self.events.remove(i));
-            let mark = &mut self.events[1];
-            total -= size(mark);
-            if let What::Truncated { dropped } = &mut mark.what {
-                *dropped += 1;
-            }
-            total += size(mark);
-        }
     }
 }
 
@@ -320,6 +284,9 @@ fn write(
         if value.len() > EVENTS_LIMIT {
             log.bound(EVENTS_LIMIT);
             value = log.to_vec();
+        }
+        if value.len() > EVENTS_LIMIT {
+            return Err(StoreError::Io(format!("{key}: event log exceeds 256 KiB")));
         }
         match store.put(&key, &value, generation) {
             Ok(_) => return Ok(()),

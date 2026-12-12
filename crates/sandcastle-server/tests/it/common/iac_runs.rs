@@ -378,7 +378,14 @@ impl FakeIac {
             output.probes.push(Probe {
                 url: format!("{url}/"),
                 status: vec![200],
-                contains: Some(sha.clone()),
+                contains: Some(
+                    self.probe_contains
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .unwrap_or(sha)
+                        .clone(),
+                ),
                 timeout: Duration::from_secs(30),
             });
             output.urls.insert(svc.clone(), url);
