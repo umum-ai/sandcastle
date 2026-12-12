@@ -204,6 +204,15 @@ fn the_rehearsal_builds_the_stands_image_on_the_released_one() {
     );
 }
 
+#[test]
+fn githubs_ci_runs_on_pull_requests_and_only_pushes_to_main() {
+    let ci = workflow("ci");
+    let on = ci["on"].as_mapping().unwrap();
+    assert_eq!(on.get("pull_request"), Some(&Value::Null));
+    let push: Value = serde_yaml::from_str("{branches: [main]}").unwrap();
+    assert_eq!(on["push"], push);
+}
+
 /// GitHub's budget of a whole run of the gate is its workflow's own (decision 28); the limit of one
 /// test is the local machine's, so the workflow sets none.
 #[test]
