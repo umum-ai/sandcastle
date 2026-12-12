@@ -5,7 +5,8 @@
 //! `createTime`, `etag`, `generation`, `template.taskCount`, and once it ran
 //! `latestCreatedExecution` and `executionCount`); `jobs.run` (`POST
 //! …/jobs/{job}:run`, a `RunJobRequest` whose `overrides.containerOverrides[0]`
-//! replaces the container's `args` and adds its `env`; it answers a
+//! replaces the container's `args` and adds its `env`. The optional
+//! `overrides.timeout` replaces the job template timeout. It answers a
 //! long-running `Operation` whose `metadata` is the new `Execution`, and
 //! gives the job a new `etag`, its `uid`, labels and `generation` kept). The
 //! request's `etag` is documented as a guard and is none: Cloud Run ignored
@@ -20,7 +21,7 @@
 //! `jobs.executions.tasks.list` (each task's `index` and, once it ended,
 //! its `lastAttemptResult`: a `status` whose `code` is not 0 when it failed,
 //! `exitCode` when its container exited with one). An `Execution` answers
-//! `name`, `uid`, `job`, `createTime`, `taskCount`, `runningCount`,
+//! `name`, `uid`, `job`, `createTime`, `startTime`, `template.timeout`, `taskCount`, `runningCount`,
 //! `succeededCount`, `failedCount`, `cancelledCount`, `completionTime` once
 //! every task ended (on the clock given by [`Runs::clock`]), `conditions`
 //! once cancelled, `logUri`, and `template.containers[0].{args, env}`; as
@@ -76,6 +77,8 @@ pub struct Ran {
     pub args: Vec<String>,
     /// Its container's environment, the overrides'.
     pub env: BTreeMap<String, String>,
+    /// Task timeout fixed by the execution's override or its job template.
+    pub timeout: Duration,
 }
 
 /// How a task ends.
@@ -168,6 +171,18 @@ impl Runs {
     /// When there is no such job, or the lock is poisoned.
     pub fn change(&self, name: &str) {
         self.update(name, |job| job.generation += 1);
+    }
+
+    /// Set the task timeout in seconds for future executions.
+    ///
+    /// # Panics
+    ///
+    /// When there is no such job, or the lock is poisoned.
+    pub fn timeout(&self, name: &str, seconds: u64) {
+        self.update(name, |job| {
+            job.generation += 1;
+            job.timeout = seconds;
+        });
     }
 
     fn update(&self, name: &str, change: impl FnOnce(&mut Job)) {
@@ -330,8 +345,8 @@ impl Runs {
     /// When no such request was lost, or the lock is poisoned.
     pub fn land(&self) -> Ran {
         let mut state = self.state.lock().unwrap();
-        let (job, args, env) = state.lost.take().expect("a run request lost");
-        state.create(&job, args, env)
+        let lost = state.lost.take().expect("a run request lost");
+        state.create(&lost.job, lost.args, lost.env, lost.timeout)
     }
 
     /// Returns once a run request is held at the pause of the last

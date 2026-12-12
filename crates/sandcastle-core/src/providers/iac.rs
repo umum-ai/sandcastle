@@ -28,6 +28,8 @@ pub struct StackInputs {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyRequest {
+    /// Absolute time to interrupt a staging change. None for an operator import.
+    pub stop_at: Option<Duration>,
     /// The `IaC` executable to run: the config's at apply, the bundle's at
     /// destroy and replay.
     pub binary: String,

@@ -40,6 +40,7 @@ struct RunJobRequest {
 #[serde(default, rename_all = "camelCase")]
 struct Overrides {
     container_overrides: Vec<ContainerOverride>,
+    timeout: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -151,6 +152,20 @@ async fn run(
         google.run.hold().await;
     }
     let overrides = request.overrides.unwrap_or_default();
+    let timeout = match overrides.timeout {
+        None => None,
+        Some(value) => {
+            let Some(duration) = value
+                .strip_suffix('s')
+                .and_then(|s| s.parse().ok())
+                .and_then(|s| Duration::try_from_secs_f64(s).ok())
+                .filter(|d| !d.is_zero() && *d <= Duration::from_hours(168))
+            else {
+                return error(StatusCode::BAD_REQUEST, "invalid task timeout");
+            };
+            Some(duration)
+        }
+    };
     let container = overrides.container_overrides.into_iter().next();
     let container = container.unwrap_or_default();
     let env = container.env.into_iter().map(|v| (v.name, v.value));
@@ -158,7 +173,12 @@ async fn run(
         let unavailable = (then > 0).then_some((StatusCode::SERVICE_UNAVAILABLE, then));
         google.run.state.lock().unwrap().fail = unavailable;
         if !created {
-            let lost = (job, container.args, env.collect());
+            let lost = super::model::Lost {
+                job,
+                args: container.args,
+                env: env.collect(),
+                timeout,
+            };
             google.run.state.lock().unwrap().lost = Some(lost);
             broken();
         }
@@ -169,7 +189,7 @@ async fn run(
     }
     let (ran, mut metadata) = {
         let mut state = google.run.state.lock().unwrap();
-        let ran = state.create(&job, container.args, env.collect());
+        let ran = state.create(&job, container.args, env.collect(), timeout);
         let metadata = state.executions.last().map(Execution::resource).unwrap();
         drop(state);
         (ran, metadata)

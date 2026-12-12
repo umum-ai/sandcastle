@@ -30,12 +30,9 @@ These questions do not change the [owner's decisions](decisions.md).
 
 ## Known gaps
 
-- The [IaC runner](../crates/sandcastle-iac/src/) lacks the required
-  graceful stop **ten minutes before the executor timeout**. An abrupt
-  stop can leave resources outside state. Preserve [replay and recovery](staging.md#the-apply-boundary).
-- The event log can exceed **256 KiB**. [EventLog::bound](../crates/sandcastle-core/src/events.rs)
-  drops intermediate step events and records the count. It cannot meet
-  the budget if the retained events alone are too large.
+- Verify on a stand whether the tool and provider save state before
+  Cloud Run ends the task after the [staging interruption](gcp-recovery.md#staging-task-timeout).
+  A signal alone cannot establish this.
 - Investigate the intermittent `wait_staging` hang if it recurs.
 - The cause of occasional Scheduler 401 responses is unknown. Scheduler
   retries lack live verification. See the [API evidence](contracts.md#api-assumptions-and-evidence)

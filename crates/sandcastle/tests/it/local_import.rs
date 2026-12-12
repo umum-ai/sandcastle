@@ -99,6 +99,7 @@ async fn the_local_import_reads_the_bundles_secrets_again() {
             clock: h.clock.clone(),
         },
         tofu: Tofu {
+            clock: h.clock.clone(),
             launcher: launcher.clone(),
             state_dir: h.iac.state_dir.clone(),
             plugin_cache: h.data.path().join("plugins"),

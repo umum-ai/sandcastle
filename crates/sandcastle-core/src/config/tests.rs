@@ -173,3 +173,30 @@ fn iac_names_tofu_or_terraform_at_a_release_version() {
         );
     }
 }
+
+#[test]
+fn staging_timeouts_default_from_the_hard_timeout() {
+    for text in ["", "limits: {}\n", "limits: {ttl: 12h}\n"] {
+        let limits = Config::from_yaml(&format!("{MINIMAL}{text}"))
+            .unwrap()
+            .limits;
+        assert_eq!(limits.hard_timeout, Duration::from_hours(1));
+        assert_eq!(limits.soft_timeout, Duration::from_mins(50));
+    }
+    let custom = |fields: &str| {
+        Config::from_yaml(&format!("{MINIMAL}limits: {{{fields}}}"))
+            .unwrap()
+            .limits
+    };
+    assert_eq!(
+        custom("hard_timeout: 2h").soft_timeout,
+        Duration::from_mins(110)
+    );
+    assert_eq!(
+        custom("soft_timeout: 30m").soft_timeout,
+        Duration::from_mins(30)
+    );
+    let short = custom("hard_timeout: 2s500ms, soft_timeout: 1ms");
+    assert_eq!(short.soft_timeout, Duration::from_millis(1));
+    assert_eq!(short.hard_timeout, Duration::from_millis(2500));
+}

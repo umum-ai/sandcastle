@@ -96,6 +96,7 @@ impl Import {
         // imported with
         let secrets = read_env_secrets(&*self.secrets, &bundle.env_secrets).await?;
         let request = ApplyRequest {
+            stop_at: None,
             binary: resolved.path.display().to_string(),
             iac: bundle.iac.binary.clone(),
             work: dir.clone(),

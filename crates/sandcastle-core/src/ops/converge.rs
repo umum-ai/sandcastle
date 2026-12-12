@@ -5,6 +5,7 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use crate::{
@@ -100,6 +101,9 @@ pub struct Converge {
     pub remnants: Arc<dyn Remnants>,
     pub prober: Arc<dyn Prober>,
     pub clock: Arc<dyn Clock>,
+    /// Taken from the launch, even when a new config has since been approved.
+    pub soft_timeout: Duration,
+    pub started: Duration,
     /// Scratch space for the fetched sources: `<work>/<name>/<seq>/`.
     pub work: PathBuf,
     /// This execution's id, as the Executor that launched it returned it.
@@ -279,6 +283,8 @@ impl Converge {
         // Read once, before any step, and kept across handoffs to newer seqs:
         // a config approved later applies to the next execution.
         let runtime = self.runtime()?;
+        let started = self.executor.started_at(me).await?.unwrap_or(self.started);
+        let stop_at = started + self.soft_timeout;
         fault!(self.faults, "after-lease");
         // The first seq whose log this execution has yet to end.
         let mut from = journal.lease.as_ref().map_or(launched, |l| l.seq);
@@ -296,18 +302,16 @@ impl Converge {
             if !self.enter(name, seq)? {
                 return Err(lost(name));
             }
+            let attempt = builds::attempt_id()?;
             let run = Run {
                 c: self,
+                stop_at,
                 config: Arc::new(config),
                 // A run's own directory: no build context is shared between
                 // executions or attempts, so no builder's cache of an earlier
                 // context at the same path (BuildKit keeps one per path) can
                 // stand for this one.
-                work: self
-                    .work
-                    .join(name)
-                    .join(seq.to_string())
-                    .join(builds::attempt_id()?),
+                work: self.work.join(name).join(seq.to_string()).join(attempt),
                 journal,
                 links: Mutex::default(),
                 firsts: Mutex::default(),

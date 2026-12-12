@@ -207,6 +207,7 @@ impl Stand {
         google.secrets.create(PROJECT, secrets::TOKEN_SECRET);
         google.accept_as(roots::ROOTS_TOKEN, roots::ROOTS_ACCOUNT);
         google.run.job(JOB);
+        google.run.timeout(JOB, 3600);
         google.run.job(roots::ROOTS_JOB);
         google.run.invoked_job(RECONCILE_JOB);
         google

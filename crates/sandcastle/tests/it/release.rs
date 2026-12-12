@@ -285,6 +285,7 @@ fn the_archive_holds_only_the_handbook_and_its_dependencies() {
             "README.md",
             "LICENSE",
             "book.toml",
+            "book.css",
             "book-files.txt",
             "scripts/book.sh",
             "docs/SUMMARY.md",

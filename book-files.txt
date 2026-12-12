@@ -1,6 +1,7 @@
 LICENSE
 README.md
 book-files.txt
+book.css
 book.toml
 bootstrap/gcp/.terraform.lock.hcl
 bootstrap/gcp/github_actions.tf

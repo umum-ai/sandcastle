@@ -182,3 +182,17 @@ root interrupted, including roots the tool never started. Keep their
 holds until an approver checks the infrastructure and releases them.
 On an open PR, [replan after unlock](roots.md#unlock) and require a
 separate apply of the new set.
+
+## 33. Staging execution timeouts
+
+Both local and Google Cloud staging executions use the approved
+`sandcastle.yaml` limits. Default `limits.hard_timeout` to one hour and
+`limits.soft_timeout` to ten minutes before that limit. Both values
+measure elapsed time from the same execution start. For example,
+`soft_timeout: 30m` with `hard_timeout: 1h` gives the tool up to half
+an hour to stop. Fix both values at launch across all sequences.
+
+At the soft timeout, start no new staging apply or destroy and ask an
+active tool to stop once. Hold the lock while waiting for exit. The hard
+timeout ends the execution. Preserve [staging recovery](staging.md#the-apply-boundary)
+and the separate [root policy](#32-root-runs).

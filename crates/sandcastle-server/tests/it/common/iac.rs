@@ -105,6 +105,8 @@ pub struct FakeIac {
     pub destroy_fails: Mutex<Option<String>>,
     pub init: Mutex<Option<String>>,
     pub invalid: Mutex<Option<String>>,
+    /// Override the expected commit string in the stack's health probes.
+    pub probe_contains: Mutex<Option<String>>,
     /// The migration jobs, by resource name; the demo stack has one.
     pub jobs: Mutex<Vec<String>>,
     pub locks: Mutex<BTreeMap<String, StateLock>>,
@@ -196,6 +198,7 @@ impl IacRunner for IacAs {
         labelled: &[Labelled],
     ) -> anyhow::Result<Vec<Outside>> {
         let tofu = sandcastle_iac::Tofu {
+            clock: self.iac.clock.clone(),
             launcher: Arc::new(NoRuns),
             state_dir: self.iac.state_dir.clone(),
             plugin_cache: self.iac.state_dir.with_file_name("plugins"),

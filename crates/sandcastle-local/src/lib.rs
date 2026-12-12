@@ -13,3 +13,4 @@ pub mod registry;
 pub mod secrets;
 pub mod state;
 pub mod store;
+pub mod watchdog;

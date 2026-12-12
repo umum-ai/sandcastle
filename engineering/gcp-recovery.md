@@ -79,6 +79,27 @@ root plan. [Root runs](roots.md#run-recovery) retry Store calls inside
 an apply or drift run and never relaunch a dead one. See
 [decision 32](decisions.md#32-root-runs) for the apply recovery policy.
 
+## Staging task timeout
+
+At each staging launch, set [`jobs.run` overrides.timeout](https://docs.cloud.google.com/run/docs/reference/rest/v2/projects.locations.jobs/run)
+to the approved `limits.hard_timeout`. Pass the soft timeout in the
+container arguments, including on a destroy without a token. The
+[task maximum](https://docs.cloud.google.com/run/docs/configuring/task-timeout)
+is 168 hours. The remover keeps the job's template timeout.
+
+After taking the lease, read the current
+[execution](https://docs.cloud.google.com/run/docs/reference/rest/v2/projects.locations.jobs.executions)
+under the run's read retry policy. Add the soft timeout to `startTime`.
+If the start time has yet to appear, use the earlier `createTime`.
+Keep that deadline across sequence changes and bundles.
+
+At the soft timeout, the [launcher](../crates/sandcastle-local/src/process.rs)
+sends one `SIGINT` to an active apply, destroy or its preparatory `init`.
+Keep draining both pipes and renewing the lease until exit. Use the
+[usual outcome and recovery rules](staging.md#the-apply-boundary),
+including state and inventory checks after destroy. A signal alone never
+authorizes replay.
+
 ## Staging state and remnants
 
 The [staging lock](../crates/sandcastle-gcp/src/state.rs) lives beside

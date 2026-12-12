@@ -6,7 +6,7 @@ iac: {binary: tofu, version: 1.13.11}
 
 # Who may create, read and destroy stagings. Approvers are set at install.
 allow: [alice, acme-agent]
-limits: {stagings: 6, ttl: 72h}
+limits: {stagings: 6, ttl: 72h, soft_timeout: 30m, hard_timeout: 1h}
 
 # Every repository Sandcastle may read.
 repos: [acme/infra, acme/hello, acme/site]

@@ -1,0 +1,82 @@
+/* Wrap long URLs while keeping short columns wide enough to read. */
+.table-wrapper th,
+.table-wrapper td {
+    min-width: 5em;
+    padding-inline: min(0.5em, 1.25vw);
+    overflow-wrap: anywhere;
+}
+
+/* Keep the usual reading width for prose chapters. */
+.page-wrapper:has(#configuration-reference) {
+    container: configuration / inline-size;
+}
+
+.content main:has(> #configuration-reference) {
+    max-width: 1200px;
+}
+
+/* Give keys a consistent column even when a default is a long URL. */
+#configuration-reference ~ .table-wrapper:has(th:nth-child(4)) {
+    table {
+        width: 100%;
+    }
+
+    th:first-child {
+        width: 26%;
+    }
+
+    th:nth-child(2) {
+        width: 15%;
+    }
+
+    th:nth-child(3) {
+        width: 27%;
+    }
+
+    /* Stack each setting when four columns no longer read comfortably. */
+    @container configuration (width < 680px) {
+        table, tbody, tr, td {
+            display: block;
+        }
+
+        thead {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip-path: inset(50%);
+        }
+
+        tr {
+            padding-block: 0.5em;
+        }
+
+        td {
+            border: 0;
+        }
+
+        td:first-child,
+        td::before {
+            font-weight: bold;
+        }
+
+        td:nth-child(2)::before {
+            content: "Default ";
+        }
+
+        td:nth-child(3)::before {
+            content: "Example ";
+        }
+    }
+}
+
+/* Use mdBook's bottom navigation when the side arrows would cover the table. */
+@container configuration (width < 1440px) {
+    .nav-wide-wrapper {
+        display: none;
+    }
+
+    .nav-wrapper {
+        display: block;
+    }
+}

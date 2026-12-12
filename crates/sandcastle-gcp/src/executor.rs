@@ -28,7 +28,7 @@
 //! asks Cloud Run again after a fault that may pass
 //! ([`sandcastle_core::again`]); a launch is never repeated so.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
@@ -80,6 +80,8 @@ pub struct CloudRun {
 #[serde(rename_all = "camelCase")]
 struct Execution {
     name: String,
+    start_time: Option<String>,
+    create_time: Option<String>,
     completion_time: Option<String>,
     #[serde(default)]
     succeeded_count: u64,
@@ -175,6 +177,26 @@ impl CloudRun {
         }
     }
 
+    async fn execution(&self, id: &str) -> anyhow::Result<Option<Execution>> {
+        let url = self.url(self.job_of(id), &format!("/executions/{id}"));
+        let asked = || async {
+            let token = heard(self.credentials.token()).await??;
+            // A client per call: a pool would hold connections of another runtime.
+            let request = reqwest::Client::new().get(&url).bearer_auth(token);
+            whole(request).await
+        };
+        let answer = read(&format!("reading execution {id}: GET {url}"), asked).await?;
+        match answer.status {
+            StatusCode::NOT_FOUND => Ok(None),
+            StatusCode::OK => {
+                let execution: Execution = serde_json::from_slice(&answer.body)
+                    .with_context(|| format!("the answer of GET {url}"))?;
+                Ok(Some(execution))
+            }
+            s => bail!("GET {url}: {s}: {}", answer.text()),
+        }
+    }
+
     /// Sends a request with the token: the answer's status and body.
     async fn send(
         &self,
@@ -228,13 +250,21 @@ impl CloudRun {
         mut mark: Value,
         args: &[&str],
         env: Option<Value>,
+        timeout: Option<Duration>,
     ) -> anyhow::Result<String> {
         let marked = self.store.put(record, mark.to_string().as_bytes(), 0)?;
         let mut container = json!({ "args": args });
         if let Some(env) = env {
             container["env"] = env;
         }
-        let body = json!({"overrides": {"containerOverrides": [container]}});
+        let mut body = json!({"overrides": {"containerOverrides": [container]}});
+        if let Some(timeout) = timeout {
+            body["overrides"]["timeout"] = json!(format!(
+                "{}.{:03}s",
+                timeout.as_secs(),
+                timeout.subsec_millis()
+            ));
+        }
         let url = self.url(job, ":run");
         let answer = self.call::<Operation>(Method::POST, &url, Some(&body));
         let id = match answer.await {
@@ -255,9 +285,10 @@ impl CloudRun {
         key: &str,
         args: &[&str],
         env: Option<Value>,
+        timeout: Option<Duration>,
     ) -> anyhow::Result<String> {
         let record = format!("{LAUNCHED}{key}");
-        self.run((&self.job, &record, key), json!({}), args, env)
+        self.run((&self.job, &record, key), json!({}), args, env, timeout)
             .await
     }
 
@@ -282,7 +313,7 @@ impl CloudRun {
         let env = json!([{"name": var, "value": token}]);
         let record = format!("{LAUNCHES}{key}");
         let job = (self.roots_job.as_str(), record.as_str(), key);
-        self.run(job, serde_json::to_value(&mark)?, &args, Some(env))
+        self.run(job, serde_json::to_value(&mark)?, &args, Some(env), None)
             .await
     }
 
@@ -312,6 +343,7 @@ impl Executor for CloudRun {
         seq: u64,
         key: &str,
         repos: &[String],
+        limits: &sandcastle_core::config::Limits,
     ) -> anyhow::Result<String> {
         let token = match (&self.tokens, repos) {
             (_, []) => None,
@@ -321,6 +353,7 @@ impl Executor for CloudRun {
             ),
         };
         let seq = seq.to_string();
+        let soft = limits.soft_timeout.as_millis().to_string();
         let args = [
             "converge",
             "--settings",
@@ -331,6 +364,8 @@ impl Executor for CloudRun {
             &seq,
             "--launch",
             key,
+            "--soft-timeout-ms",
+            &soft,
         ];
         let env = token.map(|token| {
             json!([
@@ -338,7 +373,8 @@ impl Executor for CloudRun {
                 {"name": REPOS_VAR, "value": repos.join(" ")},
             ])
         });
-        self.converge(key, &args, env).await
+        self.converge(key, &args, env, Some(limits.hard_timeout))
+            .await
     }
 
     async fn start_root(
@@ -372,27 +408,23 @@ impl Executor for CloudRun {
         if id.starts_with(process::PREFIX) {
             return process::alive(&*self.store, &*self.clock, id);
         }
-        let url = self.url(self.job_of(id), &format!("/executions/{id}"));
-        let asked = || async {
-            let token = heard(self.credentials.token()).await??;
-            // A client per call: a pool would hold connections of another runtime.
-            let request = reqwest::Client::new().get(&url).bearer_auth(token);
-            whole(request).await
-        };
-        let answer = read(
-            &format!("whether the execution {id} lives: GET {url}"),
-            asked,
-        )
-        .await?;
-        match answer.status {
-            StatusCode::NOT_FOUND => Ok(false),
-            StatusCode::OK => {
-                let execution: Execution = serde_json::from_slice(&answer.body)
-                    .with_context(|| format!("the answer of GET {url}"))?;
-                Ok(!execution.ended())
-            }
-            s => bail!("GET {url}: {s}: {}", answer.text()),
-        }
+        Ok(self.execution(id).await?.is_some_and(|e| !e.ended()))
+    }
+
+    async fn started_at(&self, id: &str) -> anyhow::Result<Option<Duration>> {
+        let execution = self
+            .execution(id)
+            .await?
+            .context("missing Cloud Run execution")?;
+        // The single task has no platform retries. If startTime has not
+        // propagated yet, creation is an earlier, conservative bound.
+        let start = execution
+            .start_time
+            .or(execution.create_time)
+            .as_deref()
+            .and_then(sandcastle_core::staging::parse_rfc3339)
+            .context("missing or invalid Cloud Run execution start time")?;
+        Ok(Some(start))
     }
 
     async fn launched(&self, key: &str) -> anyhow::Result<Launch> {
@@ -420,7 +452,7 @@ impl Executor for CloudRun {
 impl Remover for CloudRun {
     async fn launch(&self, key: &str) -> anyhow::Result<String> {
         let args = ["remove", "--settings", &self.settings, "--launch", key];
-        self.converge(key, &args, None).await
+        self.converge(key, &args, None, None).await
     }
 }
 

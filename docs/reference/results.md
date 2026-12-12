@@ -176,9 +176,17 @@ or retry `destroy` with a fresh request ID.
 - `awaiting_approval`, `trusted`, `needs_attention` and `unlocked` record
   pauses and decisions. `failed` carries the failure details. Look for
   `finished` or `superseded` to see how the run ended.
-- `truncated` counts intermediate step events dropped when the log exceeds
-  its 256 KiB budget. Sandcastle keeps failures and the end of the run.
-  The log can exceed the budget if the retained events alone are larger.
+
+Sandcastle stores at most **256 KiB** of event log JSON per sequence.
+To stay within the limit, it drops intermediate step events first.
+If the log still exceeds the limit, it can drop other events too.
+It keeps the failure and the final outcome, but can shorten large error
+messages and omit details such as the list of resources outside state.
+
+A single `truncated` event marks the change. Its `dropped` field counts
+whole events omitted. Zero means only event details were shortened.
+For the current sequence, run `sandcastle status <name>` to check the
+error, approval details or recovery commands before acting.
 
 For tool output above 16 MiB, Sandcastle keeps the first and last 8 MiB
 and marks the gap.

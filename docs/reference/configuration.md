@@ -107,7 +107,7 @@ by digest when you need a change to trigger a rebuild.
 ### Staging limits
 
 Durations take whole numbers with `ms`, `s`, `m` or `h` units, including
-combinations such as `1m30s`. All three limits must be positive.
+combinations such as `1m30s`. All limits must be positive.
 
 | Key | Default | Example | Meaning |
 |---|---|---|---|
@@ -115,6 +115,31 @@ combinations such as `1m30s`. All three limits must be positive.
 | `limits.ttl` | `72h` | `24h` | Lifetime from the latest accepted create or update. |
 | `limits.expiry_interval` | `5m` | `1m` | How often the local service checks expiry. Google Cloud schedules a pass every five minutes. |
 | `limits.stagings` | `6` | `10` | Maximum simultaneous stagings. A failed staging still occupies a slot until destroyed. |
+| `limits.hard_timeout` | `1h` | `1h` | Maximum duration of one staging execution, up to and including `168h`. |
+| `limits.soft_timeout` | `50m` | `30m` | Elapsed time at which Sandcastle asks the infrastructure tool to stop. Defaults to `hard_timeout` minus ten minutes. |
+
+Sandcastle measures both timeouts from the start of the staging execution,
+locally or on Cloud Run. Builds and other steps share that time. Switching to
+a newer sequence in the same execution does not reset either timer.
+The limits apply to creates, updates and destroys. They leave the staging
+lifetime (`ttl`) and long-lived root runs unchanged.
+
+Set `soft_timeout` below `hard_timeout`. If `hard_timeout` is `10m` or
+less, you must supply `soft_timeout`. For example, these settings request
+a stop after 30 minutes and allow another 30 minutes before the execution
+ends. Add the keys to the existing `limits` block in `sandcastle.yaml`.
+
+```yaml
+limits:
+  soft_timeout: 30m
+  hard_timeout: 1h
+```
+
+To give a slow deployment more time, raise both values or set only
+`hard_timeout: 2h` to request a stop after 1 hour and 50 minutes.
+After [config approval](commands.md#configuration-and-approvals), the
+change affects new launches. An execution already launched keeps its
+original limits. See [what happens at each timeout](../how-to/operations.md#know-when-to-wait).
 
 ### Long-lived roots
 
