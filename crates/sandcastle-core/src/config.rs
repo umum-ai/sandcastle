@@ -96,7 +96,9 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             hard_timeout: default_hard_timeout(),
-            soft_timeout: default_hard_timeout() - timeouts::RESERVE,
+            soft_timeout: default_hard_timeout()
+                .checked_sub(timeouts::RESERVE)
+                .expect("default hard timeout covers the shutdown reserve"),
             ttl: default_ttl(),
             expiry_interval: default_expiry_interval(),
             stagings: default_stagings(),

@@ -102,7 +102,8 @@ async fn local_apply_and_destroy_wait_for_exit_under_lock_after_the_soft_timeout
         child.running.notified().await;
         h.clock.until_sleeping(1).await;
         let lock = h.iac.locks.lock().unwrap()["demo"].clone();
-        h.clock.advance(cutoff - h.now() - Duration::from_secs(1));
+        let before = cutoff.checked_sub(Duration::from_secs(1)).unwrap();
+        h.clock.advance(before.checked_sub(h.now()).unwrap());
         h.clock.until_sleeping(1).await;
         h.advance(1);
         child.interrupted.notified().await;
@@ -132,6 +133,7 @@ async fn local_hard_timeout_leaves_pending_and_lock_until_the_holder_dies() {
     let id = c.execution.clone();
     let hard = h.executor.limits.lock().unwrap()[&id].hard_timeout;
     let (expired, ended) = oneshot::channel();
+    let cutoff = c.started + Duration::from_mins(30);
     let deadline = c.started + hard;
     let _watchdog =
         watchdog::arm(h.clock.clone(), deadline, move || expired.send(()).unwrap()).unwrap();
@@ -139,8 +141,7 @@ async fn local_hard_timeout_leaves_pending_and_lock_until_the_holder_dies() {
     let task = tokio::spawn(async move { c.run("demo", 1).await });
     child.running.notified().await;
     h.clock.until_sleeping(2).await;
-    h.clock
-        .advance(deadline - Duration::from_mins(30) - h.now());
+    h.clock.advance(cutoff.checked_sub(h.now()).unwrap());
     child.interrupted.notified().await;
     let lock = h.iac.locks.lock().unwrap()["demo"].clone();
     h.clock.advance(Duration::from_mins(30));
