@@ -1,2 +1,2 @@
 1
-{"artifact":"sha256:1d9062c710a5504e456d738e3314c2248422c4973827e892bb13daf094125688","holds":{"failed":1},"tags":["sandcastle/test-i/build:ed0177beac63aac0d7bfba722954877a"],"last":{"name":"failed","seq":1},"since":null,"removing":null}
+{"artifact":"sha256:1d9062c710a5504e456d738e3314c2248422c4973827e892bb13daf094125688","holds":{"failed":1},"tags":["sandcastle/test-i/build:eff47d78bc9425f64be2718a1feebfbb"],"last":{"name":"failed","seq":1},"since":null,"removing":null}

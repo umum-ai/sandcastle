@@ -9,6 +9,7 @@ resource "random_bytes" "signing_key" {
 locals {
   settings = {
     version    = 1
+    builder    = local.builder
     cloud      = { adapter = "gcp", gcp = local.gcp }
     public_url = local.public_url
     github = {
@@ -59,7 +60,7 @@ locals {
   # build_secrets may name
   own_secrets = concat(
     [for k in keys(local.own_files) : "${var.prefix}-${k}"],
-    ["${var.prefix}-build-token"],
+    ["${var.prefix}-build-token", "${var.prefix}-actions-dispatch", "${var.prefix}-actions-packages"],
   )
   # whether the instance has a link password, which shows nothing of it: a
   # sensitive value cannot drive a for_each
@@ -92,6 +93,12 @@ resource "google_secret_manager_secret_version" "secret" {
   secret                = google_secret_manager_secret.secret[each.key].id
   secret_data           = local.secret_data[each.key]
   is_secret_data_base64 = true
+  lifecycle {
+    precondition {
+      condition     = var.image_builder != "github_actions" || var.github_actions != null
+      error_message = "Set github_actions with the trusted workflow and package, or explicitly select image_builder = \"gcp_cloud_build\"."
+    }
+  }
 }
 
 # The token secret of the builds that name builder-access-token: made with no

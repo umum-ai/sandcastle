@@ -92,9 +92,30 @@ resource "google_cloud_run_v2_job" "converge" {
             memory = var.converge_memory
           }
         }
+        dynamic "volume_mounts" {
+          for_each = local.action_credentials
+          content {
+            name       = "images-${volume_mounts.key}"
+            mount_path = "${local.actions_mount}/${volume_mounts.key}"
+          }
+        }
         volume_mounts {
           name       = "settings"
           mount_path = "/secrets/settings"
+        }
+      }
+      dynamic "volumes" {
+        for_each = local.action_credentials
+        content {
+          name = "images-${volumes.key}"
+          secret {
+            secret       = volumes.value
+            default_mode = 256
+            items {
+              version = "latest"
+              path    = volumes.key
+            }
+          }
         }
       }
       volumes {
@@ -110,7 +131,7 @@ resource "google_cloud_run_v2_job" "converge" {
       }
     }
   }
-  depends_on = [google_secret_manager_secret_iam_member.deployer_settings]
+  depends_on = [google_secret_manager_secret_iam_member.deployer_settings, google_secret_manager_secret_iam_member.image_builder]
 }
 
 # `sandcastle reconcile`, one pass per execution, as the service identity

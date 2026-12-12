@@ -181,7 +181,7 @@ impl Sweeper<'_> {
                     let made = if self.builder.publishes() {
                         None
                     } else {
-                        self.made(of.inc, &attempt, Output::Image).await?
+                        self.made(of.inc, &attempt, Output::Image, None).await?
                     };
                     if let Some((gone @ Some(_), image)) = made {
                         let output = Output::Image;
@@ -200,6 +200,8 @@ impl Sweeper<'_> {
                     execution,
                     attempt,
                     output,
+                    owner,
+                    dispatched,
                     ..
                 } => {
                     // a local build runs while its execution lives, though
@@ -207,7 +209,15 @@ impl Sweeper<'_> {
                     if self.executor.alive(&execution).await? {
                         return Ok(Left::Stays);
                     }
-                    let Some((gone, image)) = self.made(of.inc, &attempt, output).await? else {
+                    let owner = owner.as_deref();
+                    let fenced =
+                        owner.is_some() && self.builder.selected(output, owner)?.fence_dispatch();
+                    let made = if fenced && !dispatched {
+                        Some((None, None))
+                    } else {
+                        self.made(of.inc, &attempt, output, owner).await?
+                    };
+                    let Some((gone, image)) = made else {
                         return Ok(Left::Stays);
                     };
                     let pushed = output == Output::Assets && !self.builder.publishes();
@@ -253,10 +263,14 @@ impl Sweeper<'_> {
                         // the claim owns the tag: the pass that wins the
                         // delete names it, whichever untagged it
                         (Output::Image, Some(tag)) => {
-                            self.images.untag(&tag).await?;
+                            let store = self
+                                .builder
+                                .image_store(image.as_deref().unwrap_or_default())?
+                                .unwrap_or(self.images);
+                            store.untag(&tag).await?;
                             fault!(self.faults, "after-untag");
                             if let Some(image) = &image {
-                                self.images.delete(image).await?;
+                                store.delete(image).await?;
                             }
                             format!("{claim}; untagged {tag})")
                         }
@@ -319,16 +333,32 @@ impl Sweeper<'_> {
         inc: &str,
         attempt: &str,
         output: Output,
+        owner: Option<&str>,
     ) -> anyhow::Result<Option<(Option<String>, Option<String>)>> {
+        let builder = if owner.is_some() {
+            self.builder.selected(output, owner)?
+        } else {
+            self.builder
+        };
         Ok(Some(match output {
-            Output::Image => match self.builder.find(attempt).await? {
+            Output::Image => match builder.find(attempt).await? {
                 Attempt::Running => return Ok(None),
                 Attempt::Finished { digest, .. } => {
-                    let tag = self.builder.tag(attempt);
+                    let tag = builder.tag(attempt);
+                    let digest = if owner.is_some() {
+                        builder.reference(&digest)
+                    } else {
+                        digest
+                    };
+                    let store = self.builder.image_store(&digest)?.unwrap_or(self.images);
                     let issued = self.issued(inc, &tag)?;
                     let there = || async {
-                        let images = self.images.list().await?;
-                        anyhow::Ok(images.iter().any(|i| i.tags.contains(&tag)))
+                        let images = store.list().await?;
+                        anyhow::Ok(
+                            images
+                                .iter()
+                                .any(|i| i.id == digest && i.tags.contains(&tag)),
+                        )
                     };
                     let ours = !issued && there().await?;
                     (ours.then_some(tag), ours.then_some(digest))

@@ -55,6 +55,11 @@ pub enum Entry {
     /// whose claim it took).
     Claimed {
         execution: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<String>,
+        /// A dispatch may have been accepted. Never infer absence from an empty list.
+        #[serde(default)]
+        dispatched: bool,
         attempt: String,
         from: BuildRef,
         /// An image's attempt is found by the builder, an asset bundle's in
@@ -64,6 +69,8 @@ pub enum Entry {
     /// A hit: written only after a successful build (of an asset bundle:
     /// and its push).
     Built {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<String>,
         /// The image ID, or the asset artifact's digest.
         digest: String,
         /// The build's full output, or the note that it was lost.
@@ -139,6 +146,34 @@ pub fn attempt_id() -> Result<String, StoreError> {
     Ok(crate::bundles::hex::encode(&bytes))
 }
 
+/// Fingerprint of a pinned checkout for a remote source reader.
+///
+/// # Errors
+///
+/// When a file cannot be read.
+pub fn context_digest(context: &Path) -> std::io::Result<String> {
+    Ok(crate::bundles::hex::encode(
+        &context_hash(context)?.finalize(),
+    ))
+}
+
+fn context_hash(context: &Path) -> std::io::Result<Sha256> {
+    let mut hash = Sha256::new();
+    let mut field = |bytes: &[u8]| {
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    };
+    let mut files = Vec::new();
+    tree(context, b"", &mut files)?;
+    field(b"tree");
+    for (path, kind, contents) in &files {
+        field(path);
+        field(kind.as_bytes());
+        field(contents);
+    }
+    Ok(hash)
+}
+
 /// The key of a build.
 ///
 /// It is a SHA-256 over the context's tree (each file's path, contents and
@@ -150,19 +185,11 @@ pub fn attempt_id() -> Result<String, StoreError> {
 ///
 /// When the context tree or a file in it cannot be read.
 pub fn key(request: &BuildRequest, version: &str) -> std::io::Result<String> {
-    let mut hash = Sha256::new();
+    let mut hash = context_hash(&request.context)?;
     let mut field = |bytes: &[u8]| {
         hash.update((bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     };
-    let mut files = Vec::new();
-    tree(&request.context, b"", &mut files)?;
-    field(b"tree");
-    for (path, kind, contents) in &files {
-        field(path);
-        field(kind.as_bytes());
-        field(contents);
-    }
     field(b"dockerfile");
     field(request.dockerfile.as_bytes());
     field(b"target");

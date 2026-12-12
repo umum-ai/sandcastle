@@ -170,17 +170,19 @@ fn the_converge_identity_never_reads_the_app_key() {
         .iter()
         .filter(|(_, kind, _)| kind.starts_with("google_secret_manager_secret_iam"))
         .collect();
-    let ids: Vec<_> = secrets
+    let mut ids: Vec<_> = secrets
         .iter()
         .map(|(_, _, b)| attr(b, "secret_id"))
         .collect();
+    ids.sort();
     assert_eq!(
         ids,
         [
-            "google_secret_manager_secret.secret[\"settings\"].id",
             "each.value",
             "each.value",
-            "google_secret_manager_secret.build_token.id"
+            "each.value",
+            "google_secret_manager_secret.build_token.id",
+            "google_secret_manager_secret.secret[\"settings\"].id"
         ]
     );
     for (_, kind, body) in &deployer {

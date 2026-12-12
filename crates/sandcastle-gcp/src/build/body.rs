@@ -59,6 +59,8 @@ impl CloudBuild {
         args.extend([
             "--label".into(),
             label,
+            "--label".into(),
+            format!("sandcastle-attempt={}", request.attempt),
             "-t".into(),
             tag.clone(),
             ".".into(),

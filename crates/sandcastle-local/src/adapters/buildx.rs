@@ -156,6 +156,10 @@ impl Buildx {
 
 #[async_trait]
 impl Builder for Buildx {
+    fn owner(&self) -> Option<String> {
+        Some(format!("buildx {}", self.instance))
+    }
+
     async fn build(&self, request: &BuildRequest) -> anyhow::Result<(String, BuildLog)> {
         let iidfile = Self::iidfile(request);
         let secrets = self.read_secrets(request).await?;

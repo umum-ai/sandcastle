@@ -1,2 +1,0 @@
-1
-{"role":"stack","component":{"repo":"demo/infra","path":"stack","directories":[{"path":"modules/notice","diff_url":"http://127.0.0.1:1/demo/infra/compare/main...eeb56dd13f6798b6bc4a777e9e2cb8f6e5992fa9"},{"path":"stack","diff_url":"http://127.0.0.1:1/demo/infra/compare/main...eeb56dd13f6798b6bc4a777e9e2cb8f6e5992fa9"}]},"approval":"9416539041cc5fd0","by":"demo-approver","at":"2027-01-15T08:00:00Z"}

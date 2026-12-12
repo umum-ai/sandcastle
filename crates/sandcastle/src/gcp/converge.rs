@@ -57,7 +57,7 @@ pub async fn converge(
         secrets: Arc::new(world.secrets(&gcp)),
         states: Arc::new(world.states(&gcp, true)),
         registry: Arc::new(world.assets(&gcp)),
-        builder: Arc::new(world.builder(&gcp)),
+        builder: world.builders(&settings)?,
         jobs: Arc::new(CloudRunJobs::new(
             &world.apis,
             (&gcp.project, &gcp.region),

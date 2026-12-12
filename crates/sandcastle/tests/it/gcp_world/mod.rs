@@ -180,6 +180,14 @@ impl Drop for Serve {
 impl Stand {
     /// The stand, `config` approved; executions run `converge`.
     pub async fn new(config: &str) -> Arc<Self> {
+        Self::with_workflow(config, Router::new(), |_| {}).await
+    }
+
+    pub async fn with_workflow(
+        config: &str,
+        routes: Router,
+        setup: impl FnOnce(&mut Settings),
+    ) -> Arc<Self> {
         let dir = tempfile::tempdir().unwrap();
         let secrets = dir.path().join("secrets");
         std::fs::create_dir_all(&secrets).unwrap();
@@ -189,6 +197,7 @@ impl Stand {
         write_secret(&secrets, GITHUB_WEBHOOK_SECRET, "hook");
         let (mint_down, fetch_forbidden) = (Arc::default(), Arc::default());
         let (fake, url) = github(
+            routes,
             dir.path(),
             Arc::clone(&mint_down),
             Arc::clone(&fetch_forbidden),
@@ -220,8 +229,10 @@ impl Stand {
         let (removed_tell, removed) = mpsc::unbounded_channel();
         let (rooted_tell, rooted) = mpsc::unbounded_channel();
         let (migrated_tell, migrated) = mpsc::unbounded_channel();
+        let mut settings = settings(&secrets, &url);
+        setup(&mut settings);
         let stand = Arc::new(Self {
-            settings: settings(&secrets, &url),
+            settings,
             roots_tofu: Arc::new(RootsTofu::new(google.clone())),
             dir,
             google,

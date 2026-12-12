@@ -60,7 +60,7 @@ const BRANCHES: [Branch; 3] = [
 
 /// A harness whose Store is the local adapter's under its data directory.
 fn harness() -> Harness {
-    let mut h = Harness::new();
+    let mut h = Harness::with_buildx("test", crate::common::CONFIG);
     over_its_files(&mut h);
     h
 }
@@ -86,6 +86,7 @@ pub async fn scenario() -> Files {
     sandcastle_core::refresh::issue(&*w.h.store, now, "demo-client", "demo-agent").unwrap();
     stagings(&mut w).await;
     roots(&mut w).await;
+    super::unfinished(&*w.h.store, &*w.h.build_with);
     let mut stored = stored_locally(w.h.data.path());
     for (digest, layer) in &*w.h.registry.layers.lock().unwrap() {
         stored.insert(format!("registry/{}", file_of(digest)), layer.clone());

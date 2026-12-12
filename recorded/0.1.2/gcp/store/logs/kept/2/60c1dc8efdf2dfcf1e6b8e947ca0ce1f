@@ -1,3 +1,0 @@
-hello migrate: applied 001_create_greetings
-hello migrate: done, 1 migration applied
-The whole output of the execution sc-kept-hello-migrate-zlpl0, with lines that arrived later: https://console.cloud.google.com/logs/viewer?execution=sc-kept-hello-migrate-zlpl0

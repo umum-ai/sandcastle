@@ -6,6 +6,7 @@
 //! and `converge`. Both share the entry points in [`serve`] for the
 //! HTTP service and reconciler.
 
+pub mod builders;
 pub mod cli;
 pub mod gcp;
 pub mod local;

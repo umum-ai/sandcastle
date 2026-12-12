@@ -103,6 +103,7 @@ impl Journal {
         self.untrusted.clear();
         self.result.phases.clear();
         self.result.builds.clear();
+        self.image_builder = None;
         self.op = op;
         self.config = config;
     }
@@ -186,6 +187,7 @@ pub(super) fn fresh_journal(
     approved: &Current,
 ) -> Journal {
     Journal {
+        image_builder: None,
         result: ResultBlock {
             version: RESULT_VERSION.into(),
             name: name.into(),

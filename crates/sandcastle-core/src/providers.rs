@@ -228,6 +228,43 @@ pub enum BuildLog {
 
 #[async_trait]
 pub trait Builder: Send + Sync {
+    /// A composite selects one implementation per output. Recovery requests
+    /// the recorded owner. Single implementations return themselves implicitly.
+    fn select(&self, _output: Output, _owner: Option<&str>) -> Result<Option<&dyn Builder>> {
+        Ok(None)
+    }
+
+    /// Stable identity of the executor and its publication repository.
+    fn owner(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether a missing run after submission is ambiguous.
+    fn fence_dispatch(&self) -> bool {
+        false
+    }
+
+    /// Resolve storage by the immutable reference, including retired repositories.
+    fn image_store(&self, _reference: &str) -> Result<Option<&dyn Images>> {
+        Ok(None)
+    }
+
+    /// Make an immutable image available to the consumer before apply.
+    async fn prepare(&self, _reference: &str) -> Result<()> {
+        Ok(())
+    }
+
+    /// Build from the pinned service commit. Implementations that transfer
+    /// the already fetched tree need no additional source coordinates.
+    async fn build_pinned(
+        &self,
+        request: &BuildRequest,
+        _repo: &str,
+        _sha: &str,
+    ) -> Result<(String, BuildLog)> {
+        self.build(request).await
+    }
+
     /// Submits the build tagged with `request.attempt` and awaits it: the
     /// image's digest, as the tool reports it, with the build's log. An
     /// `assets` build writes the stage's files into
@@ -257,6 +294,25 @@ pub trait Builder: Send + Sync {
     /// digest (local), or the complete reference in the adapter's registry.
     fn reference(&self, digest: &str) -> String {
         digest.to_owned()
+    }
+}
+
+impl dyn Builder + '_ {
+    /// # Errors
+    ///
+    /// When the operator has removed a required connection.
+    pub fn selected(&self, output: Output, owner: Option<&str>) -> Result<&dyn Builder> {
+        Ok(self.select(output, owner)?.unwrap_or(self))
+    }
+
+    /// Released bundles on Google Cloud held only the digest.
+    #[must_use]
+    pub fn pinned(&self, image: &str) -> String {
+        if image.contains('@') {
+            image.to_owned()
+        } else {
+            self.reference(image)
+        }
     }
 }
 

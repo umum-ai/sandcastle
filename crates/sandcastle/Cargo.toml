@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-trait.workspace = true
 sandcastle-core.workspace = true
 sandcastle-server.workspace = true
 sandcastle-local.workspace = true
@@ -28,7 +29,6 @@ url.workspace = true
 # The acceptance harness of sandcastle-server (tests/it/common), shared by path:
 # what it uses, and the fault-injection points it arms.
 sandcastle-core = { workspace = true, features = ["fault-injection"] }
-async-trait.workspace = true
 # HTTP Basic, on the links to full output
 base64.workspace = true
 # the archive of the documents, unpacked

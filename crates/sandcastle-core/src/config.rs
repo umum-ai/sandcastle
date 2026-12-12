@@ -27,6 +27,7 @@ pub use roots::{Root, Roots};
 pub use secrets::{BUILDER_ACCESS_TOKEN, PROVIDER_CREDENTIALS, reaches_iac, secret_name};
 pub use settings::{Control, GcpCloud, Settings};
 
+pub mod builder;
 mod head;
 mod read_state;
 pub mod roots;

@@ -191,8 +191,8 @@ pub struct ImageBuild {
     /// What the stack runs: the image digest, which pins it; of an asset
     /// bundle, the artifact's digest, which it is pulled by.
     pub digest: String,
-    /// An asset bundle's full reference in the registry,
-    /// `<registry>/<repository>@<digest>`; none for an image.
+    /// Immutable registry reference of a published image or asset.
+    /// A local Buildx image uses its Docker ID alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
     /// Built for this seq; else reused from an earlier build.

@@ -36,6 +36,7 @@ pub(super) async fn repository(
     Json(json!({
         "full_name": format!("{owner}/{repo}"),
         "name": repo,
+        "private": false,
         "default_branch": repos.default_branch(&format!("{owner}/{repo}")),
         "node_id": super::refs::node_id(&format!("{owner}/{repo}")),
     }))

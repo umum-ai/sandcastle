@@ -113,10 +113,10 @@ pub async fn import(
     let resolved = binaries(world, &settings, dir)
         .configured(Some(&iac), &runner)
         .await?;
-    let builder = world.builder(&gcp);
+    let builder: std::sync::Arc<dyn Builder> = world.builders(&settings)?;
     // as the apply got them: by reference
     for image in inputs.images.values_mut() {
-        *image = builder.reference(image);
+        *image = builder.pinned(image);
     }
     // each read again now, with the caller's own credential: a value
     // changed since the apply is the one imported with

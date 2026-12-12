@@ -1,7 +1,7 @@
 //! A create receives access to the configured repositories. A destroy
 //! needs none. A newer seq that requires broader access gets a fresh start.
 //! Keep the builder's own log URL and give the stack its image reference
-//! while storing the digest in the bundle and index.
+//! and keep the same reference in the bundle and index.
 
 use crate::common;
 
@@ -129,7 +129,7 @@ async fn a_builders_own_link_is_shown_as_it_is_and_a_kept_output_under_the_publi
 }
 
 #[tokio::test]
-async fn the_stack_gets_the_builders_reference_and_the_bundle_and_index_keep_the_digest() {
+async fn the_stack_bundle_and_index_keep_the_same_immutable_reference() {
     let h = Harness::new();
     *h.builder.images.lock().unwrap() = Some("repo/build".into());
     let result = h.ready("demo", json!({})).await;
@@ -145,9 +145,9 @@ async fn the_stack_gets_the_builders_reference_and_the_bundle_and_index_keep_the
         .map(|(_, v)| serde_json::from_slice(&v.value).unwrap())
         .collect();
     assert_eq!(bundles.len(), 1);
-    assert_eq!(&bundles[0].inputs.images["hello"], digest);
+    assert_eq!(bundles[0].inputs.images["hello"], images["hello"]);
     let built = dump.iter().filter(|(k, _)| k.starts_with("builds/")).any(|(_, v)| {
-        matches!(serde_json::from_slice(&v.value).unwrap(), Entry::Built { digest: d, .. } if d == *digest)
+        matches!(serde_json::from_slice(&v.value).unwrap(), Entry::Built { digest: d, .. } if d == images["hello"])
     });
     assert!(built, "no index entry holds {digest}");
 }

@@ -11,6 +11,8 @@ use super::{Client, Cloud, GitHub, LocalCloud, url};
 pub struct Settings {
     pub version: u32,
     pub cloud: Cloud,
+    #[serde(default)]
+    pub builder: Box<super::builder::Builders>,
     /// The instance's public URL (no trailing `/`): the issuer and audience
     /// of its access tokens, and the prefix of the links it answers.
     #[serde(deserialize_with = "url")]
@@ -108,6 +110,7 @@ pub struct GcpCloud {
     pub images_repository: String,
     /// The bucket the stagings' build contexts are staged in for Cloud
     /// Build.
+    #[serde(default)]
     pub source_bucket: String,
     /// The value of the label `sandcastle-instance` on what the instance
     /// makes: the bootstrap's prefix.
@@ -126,6 +129,7 @@ pub struct GcpCloud {
     /// The account that runs staging deployments.
     pub deployer_account: String,
     /// The account that runs Cloud Build.
+    #[serde(default)]
     pub builder_account: String,
     /// The account for staging services and migrations.
     pub runtime_account: String,

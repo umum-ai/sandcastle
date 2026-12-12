@@ -21,6 +21,9 @@ use super::{HeldLock, ResultBlock, Status};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Journal {
     pub result: ResultBlock,
+    /// Selected before the first image claim. A restarted sequence keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_builder: Option<String>,
     /// The command of the current seq.
     pub op: Op,
     /// The stack repository at the current create's admission.

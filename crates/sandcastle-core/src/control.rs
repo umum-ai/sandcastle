@@ -116,7 +116,21 @@ pub async fn reach(reached: Reached<'_>, config: &Config) -> Vec<String> {
         }
     }
     for (id, source) in &config.build_secrets {
-        if let Err(e) = secrets.reach_build(source).await {
+        let (mut images, mut assets) = (false, false);
+        for service in config.services.values() {
+            if !service.build.secrets.contains(id) {
+                continue;
+            }
+            match service.build.output {
+                crate::config::Output::Image => images = true,
+                crate::config::Output::Assets => assets = true,
+            }
+        }
+        if (images || !assets)
+            && let Err(e) = secrets.reach_build(source).await
+        {
+            problems.push(format!("build_secrets.{id}: {e:#}"));
+        } else if assets && let Err(e) = secrets.reach_assets(source).await {
             problems.push(format!("build_secrets.{id}: {e:#}"));
         }
     }

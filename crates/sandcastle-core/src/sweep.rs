@@ -327,7 +327,7 @@ pub async fn sweep(s: &Sweeper<'_>, done: &mut Vec<String>) -> Result<bool, Stor
     let live = Live::read(s.store)?;
     let mut images = ImageSweep {
         store: s.store,
-        images: s.images,
+        repository: String::new(),
         listed: None,
     };
     let mut owed = false;

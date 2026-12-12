@@ -158,9 +158,9 @@ impl Run<'_> {
         read: &[std::path::PathBuf],
     ) -> anyhow::Result<ApplyRequest> {
         let mut inputs = bundle.inputs.clone();
-        // The bundle keeps the digest; only the request holds the reference.
+        // Only released bundles need a repository supplied by the adapter.
         for image in inputs.images.values_mut() {
-            *image = self.c.builder.reference(image);
+            *image = self.c.builder.pinned(image);
         }
         inputs.assets.clone_from(assets);
         let secrets = read_env_secrets(&*self.c.secrets, &bundle.env_secrets).await?;
@@ -235,6 +235,9 @@ impl Run<'_> {
             (pending.bundle.clone(), bundle, true)
         };
         let request = self.request(&bundle, &resolved.path, assets, read).await?;
+        for image in request.inputs.images.values() {
+            self.c.builder.prepare(image).await?;
+        }
         // The request's directory, which the import commands name, stays
         // under this run's work directory until a destroy removes the
         // staging's.

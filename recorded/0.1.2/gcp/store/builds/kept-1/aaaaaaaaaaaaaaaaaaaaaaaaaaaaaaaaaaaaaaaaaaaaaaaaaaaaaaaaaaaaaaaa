@@ -1,0 +1,1 @@
+{"state":"claimed","execution":"ended","owner":"gcp_cloud_build projects/p/locations/europe-west1 projects/p/serviceAccounts/b@p.iam.gserviceaccount.com source europe-west1-docker.pkg.dev/p/sc-images","dispatched":true,"attempt":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","from":{"name":"kept","seq":1},"output":"image"}

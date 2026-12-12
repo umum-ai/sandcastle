@@ -45,6 +45,7 @@ pub async fn scenario() -> Files {
     w.settled().await;
     stagings(&w).await;
     roots(&w).await;
+    super::unfinished(&*store, &*w.serve.ops.builder);
     stored_on(&w.stand.google, BUCKETS)
 }
 

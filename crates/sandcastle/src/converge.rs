@@ -69,7 +69,8 @@ impl Args {
         }
         hard_timeout.context("missing local staging hard timeout")?;
         let local = Local::load(&settings)?;
-        let (builder, iac, binaries) = (local.buildx(), local.tofu(&settings), local.binaries()?);
+        let (builder, iac, binaries) =
+            (local.builders()?, local.tofu(&settings), local.binaries()?);
         let executor = LocalExecutor {
             launcher: local.launcher.clone(),
             exe: std::env::current_exe().context("the path of this binary")?,
@@ -83,7 +84,7 @@ impl Args {
             secrets: local.env_secrets(),
             states: local.states(),
             registry: Arc::new(local.oci_registry()),
-            builder: Arc::new(builder),
+            builder,
             jobs: Arc::new(DockerJobs {
                 launcher: local.launcher.clone(),
                 binary: "docker".into(),

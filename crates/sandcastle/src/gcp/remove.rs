@@ -31,7 +31,7 @@ pub async fn remove(
         store: &*store,
         images: &world.images(gcp),
         registry: &world.assets(gcp),
-        builder: &world.builder(gcp),
+        builder: &*world.builders(&settings)?,
         executor: &world.executor(gcp, store.clone(), None),
         me: &execution,
         faults: &world.faults,

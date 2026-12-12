@@ -166,7 +166,7 @@ async fn the_import_reads_a_relative_env_file_beside_the_settings() {
     std::fs::set_permissions(data.join(GITHUB_APP_ID), owner).unwrap();
     app_key(&data).unwrap();
     let local = format!("data: {}, env_file: staging.env", data.display());
-    let text = SETTINGS
+    let text = format!("{SETTINGS}\nbuilder: {{provider: buildx}}")
         .replace("{instance}", "t")
         .replace("data: /nonexistent", &local);
     let settings = dir.path().join("settings.yaml");

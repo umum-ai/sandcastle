@@ -30,6 +30,7 @@ use crate::{
 /// The fake GitHub of the demo repositories and the control repository
 /// holding [`CONFIG`], the App installed: its router, served, and its URL.
 pub async fn github(
+    routes: Router,
     dir: &Path,
     mint_down: Arc<AtomicBool>,
     forbidden: Arc<AtomicBool>,
@@ -65,25 +66,27 @@ pub async fn github(
     let installation = installation("http://127.0.0.1:1/github/webhook".into());
     // the App's JWTs are signed on the system's clock (HttpGitHub's)
     let fake = router_with_app(repos, Some(app), Some(installation), Arc::new(SystemClock));
-    let fake = fake.layer(from_fn(move |request: Request, next: Next| {
-        let down = mint_down.load(Ordering::SeqCst)
-            && request.method() == Method::POST
-            && request.uri().path().starts_with("/app/installations/")
-            && request.uri().path().ends_with("/access_tokens");
-        let forbid = forbidden.load(Ordering::SeqCst)
-            && request.uri().path().contains("/tarball/")
-            && request.headers().contains_key("authorization");
-        async move {
-            if down {
-                return (StatusCode::SERVICE_UNAVAILABLE, "unavailable").into_response();
+    let fake = fake
+        .merge(routes)
+        .layer(from_fn(move |request: Request, next: Next| {
+            let down = mint_down.load(Ordering::SeqCst)
+                && request.method() == Method::POST
+                && request.uri().path().starts_with("/app/installations/")
+                && request.uri().path().ends_with("/access_tokens");
+            let forbid = forbidden.load(Ordering::SeqCst)
+                && request.uri().path().contains("/tarball/")
+                && request.headers().contains_key("authorization");
+            async move {
+                if down {
+                    return (StatusCode::SERVICE_UNAVAILABLE, "unavailable").into_response();
+                }
+                if forbid {
+                    let message = r#"{"message": "Resource not accessible by integration"}"#;
+                    return (StatusCode::FORBIDDEN, message).into_response();
+                }
+                next.run(request).await
             }
-            if forbid {
-                let message = r#"{"message": "Resource not accessible by integration"}"#;
-                return (StatusCode::FORBIDDEN, message).into_response();
-            }
-            next.run(request).await
-        }
-    }));
+        }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let served = fake.clone();
