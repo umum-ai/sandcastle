@@ -4,11 +4,11 @@
 //! the Store on Cloud Storage, GitHub as the App (its secrets read from the
 //! files Cloud Run mounts, `cloud.gcp.secrets`, the layout of
 //! `sandcastle-local`'s secret area), executions on the converge job
-//! (`CloudRun`, which mints each one's GitHub token), builds on Cloud Build
+//! (`CloudRun`, which mints each one's GitHub token), builds on Cloud Build or GitHub Actions
 //! and the state locks on the state bucket. Each is a process of its own
 //! identity ([`Process`]), kept alive by its record in the Store.
-//! `converge` ([`converge()`]) is one execution of the job: it reads GitHub
-//! only with the token it was given, never as the App; `remove`
+//! `converge` ([`converge()`]) reads sources with its scoped read token.
+//! Optional workflow dispatch uses a separate credential. `remove`
 //! ([`remove()`]) is another, the remover a pass launches when a removal is
 //! owed (a pass here only judges: the service identity may not remove
 //! images). [`root_plan()`], [`root_apply()`] and [`drift_run()`] are the executions of the
@@ -126,12 +126,14 @@ impl World {
         ))
     }
 
-    /// The Builder on Cloud Build of `gcp`.
-    fn builder(&self, gcp: &GcpCloud) -> CloudBuild {
+    /// The image and asset builder for this instance.
+    fn builder(&self, gcp: &GcpCloud, github: &str) -> CloudBuild {
         CloudBuild {
+            image_builder: gcp.image_builder.clone(),
+            github: github.into(),
+            registry: self.images(gcp),
             base: self.apis.build.clone(),
             parent: format!("projects/{}/locations/{}", gcp.project, gcp.region),
-            images: gcp.images_repository.clone(),
             builder: format!(
                 "projects/{}/serviceAccounts/{}",
                 gcp.project, gcp.builder_account
@@ -292,6 +294,7 @@ pub fn start(settings: Settings, world: &World) -> anyhow::Result<Started> {
     let http = Arc::new(app_github(&settings, &secrets)?);
     let process = Arc::new(Process::begin(store.clone(), world.clock.clone())?);
     let executor = Arc::new(world.executor(&gcp, store.clone(), Some(http.clone())));
+    let builder = world.builder(&gcp, &settings.github.url);
     let ops = Ops::new(
         Providers {
             settings: Arc::new(settings),
@@ -299,7 +302,7 @@ pub fn start(settings: Settings, world: &World) -> anyhow::Result<Started> {
             github: http.clone(),
             executor: executor.clone(),
             images: Arc::new(world.images(&gcp)),
-            builder: Arc::new(world.builder(&gcp)),
+            builder: Arc::new(builder),
             registry: Arc::new(world.assets(&gcp)),
             state: Arc::new(world.state(&gcp)),
             clock: world.clock.clone(),

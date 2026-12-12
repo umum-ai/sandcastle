@@ -180,6 +180,13 @@ impl Drop for Serve {
 impl Stand {
     /// The stand, `config` approved; executions run `converge`.
     pub async fn new(config: &str) -> Arc<Self> {
+        Self::configured(config, |_, _, _| {}).await
+    }
+
+    pub async fn configured(
+        config: &str,
+        configure: impl FnOnce(&mut Settings, &Arc<Google>, &Router),
+    ) -> Arc<Self> {
         let dir = tempfile::tempdir().unwrap();
         let secrets = dir.path().join("secrets");
         std::fs::create_dir_all(&secrets).unwrap();
@@ -219,8 +226,10 @@ impl Stand {
         let (removed_tell, removed) = mpsc::unbounded_channel();
         let (rooted_tell, rooted) = mpsc::unbounded_channel();
         let (migrated_tell, migrated) = mpsc::unbounded_channel();
+        let mut settings = settings(&secrets, &url);
+        configure(&mut settings, &google, &fake);
         let stand = Arc::new(Self {
-            settings: settings(&secrets, &url),
+            settings,
             roots_tofu: Arc::new(RootsTofu::new(google.clone())),
             dir,
             google,

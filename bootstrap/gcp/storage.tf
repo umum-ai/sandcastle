@@ -8,7 +8,7 @@ locals {
     store = "${var.prefix}-store-${local.number}"
     # the stagings' IaC states
     state = "${var.prefix}-state-${local.number}"
-    # the stagings' build contexts, staged for Cloud Build
+    # the stagings' build contexts, staged for the builder
     source = "${var.prefix}-source-${local.number}"
   }
 }

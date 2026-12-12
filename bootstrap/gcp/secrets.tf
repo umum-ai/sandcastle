@@ -29,6 +29,7 @@ locals {
     store_bucket       = google_storage_bucket.bucket["store"].name
     state_bucket       = google_storage_bucket.bucket["state"].name
     images_repository  = "${local.registry}/${google_artifact_registry_repository.images.repository_id}"
+    image_builder      = { for k, v in var.image_builder : k => v if k != "repository_id" }
     source_bucket      = google_storage_bucket.bucket["source"].name
     instance           = var.prefix
     converge_job       = local.converge_job

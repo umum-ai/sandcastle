@@ -1,4 +1,5 @@
-//! The `Builder` on Cloud Build (API v1), of images and asset bundles.
+//! GCP builds on Cloud Build (API v1) with optional GitHub Actions for
+//! images. Both use the same staging, secret and publication boundaries.
 //!
 //! A build's context is staged as a gzipped tar in the source bucket, built by
 //! the builder identity with one `docker build` step for `linux/amd64`,
@@ -24,6 +25,7 @@
 //! the metadata of a secret) are asked again after a fault that may pass
 //! ([`sandcastle_core::again`]); what makes or removes something is sent once.
 
+mod actions;
 mod body;
 mod secrets;
 mod token;
@@ -38,7 +40,7 @@ use sandcastle_core::{
     answer::whole,
     builds::{Unpublished, Unread},
     clock::Clock,
-    config::Output,
+    config::{ImageBuilder, Output},
     ops::POLL,
     process::ToolFailed,
     providers::{Attempt, BuildLog, BuildRequest, Builder, Registry, Result},
@@ -72,12 +74,13 @@ const PACKAGE_TAG: &str = "assets-";
 const RUNNING: [&str; 3] = ["PENDING", "QUEUED", "WORKING"];
 
 pub struct CloudBuild {
+    pub image_builder: ImageBuilder,
+    pub github: String,
+    pub registry: crate::images::ArtifactImages,
     /// Cloud Build's API ([`crate::Endpoints::build`]).
     pub base: String,
     /// `projects/{project}/locations/{region}`.
     pub parent: String,
-    /// The Artifact Registry repository of the images (`images_repository`).
-    pub images: String,
     /// The builder identity: `projects/{project}/serviceAccounts/{email}`.
     pub builder: String,
     /// The Store of the source bucket, where contexts are staged.
@@ -355,23 +358,34 @@ impl Builder for CloudBuild {
         let generation = self.source.put(&key, &bytes, 0)?;
         let built = match self.mint(request).await {
             Ok(token) => {
-                let ended = match self.create(request, generation, token.as_deref()).await {
-                    Ok(Ok(id)) => match self.poll(&id).await {
-                        Ok(build) => Ok(build),
+                let result = if request.output == Output::Image
+                    && let ImageBuilder::GithubActions(actions) = &self.image_builder
+                {
+                    let result = self
+                        .workflow(actions, request, generation, token.as_deref())
+                        .await;
+                    if matches!(&result, Err(e) if e.is::<Unread>()) {
+                        return result;
+                    }
+                    result
+                } else {
+                    let ended = match self.create(request, generation, token.as_deref()).await {
+                        Ok(Ok(id)) => match self.poll(&id).await {
+                            Ok(build) => Ok(build),
+                            Err(e) => return Err(unknown(&request.attempt, e)),
+                        },
+                        Ok(Err(refused)) => Err(refused),
                         Err(e) => return Err(unknown(&request.attempt, e)),
-                    },
-                    // refused: no build exists to need its inputs
-                    Ok(Err(refused)) => Err(refused),
-                    Err(e) => return Err(unknown(&request.attempt, e)),
+                    };
+                    match ended {
+                        Ok(build) => self.ended(request, build).await,
+                        Err(e) => Err(e),
+                    }
                 };
                 if let Some(version) = token {
-                    // one left behind dies with the next mint ([`token`])
                     let _ = self.destroy(&version).await;
                 }
-                match ended {
-                    Ok(build) => self.ended(request, build).await,
-                    Err(e) => Err(e),
-                }
+                result
             }
             Err(e) => Err(e),
         };
@@ -384,6 +398,9 @@ impl Builder for CloudBuild {
     /// in a list at once (when is not documented): a list with none is asked
     /// for once more after [`POLL`].
     async fn find(&self, attempt: &str) -> Result<Attempt> {
+        if attempt.starts_with(actions::PREFIX) {
+            return self.find_workflow(attempt).await;
+        }
         let mut found = self.tagged(attempt).await?;
         if found.is_none() {
             self.clock.sleep(POLL).await;
@@ -417,8 +434,20 @@ impl Builder for CloudBuild {
         })
     }
 
+    fn attempt_prefix(&self, output: Output) -> &'static str {
+        match (&self.image_builder, output) {
+            (ImageBuilder::GithubActions(_), Output::Image) => actions::PREFIX,
+            _ => "",
+        }
+    }
+
     async fn version(&self) -> Result<String> {
-        Ok(VERSION.into())
+        Ok(match &self.image_builder {
+            ImageBuilder::CloudBuild => VERSION.into(),
+            ImageBuilder::GithubActions(a) => {
+                format!("{VERSION} + github-actions 1 {}@{}", a.repo, a.branch)
+            }
+        })
     }
 
     fn publishes(&self) -> bool {
@@ -426,10 +455,10 @@ impl Builder for CloudBuild {
     }
 
     fn tag(&self, attempt: &str) -> String {
-        format!("{}/build:{attempt}", self.images)
+        format!("{}/build:{attempt}", self.registry.images)
     }
 
     fn reference(&self, digest: &str) -> String {
-        format!("{}/build@{digest}", self.images)
+        format!("{}/build@{digest}", self.registry.images)
     }
 }

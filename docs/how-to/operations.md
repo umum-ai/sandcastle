@@ -290,12 +290,13 @@ Set a project budget alert yourself. Sandcastle does not set one. Lower
 [`limits.ttl` and `limits.stagings`](../reference/configuration.md) and
 design idle staging services to scale to zero.
 
-| Google Cloud resource | What drives usage |
+| Resource | What drives usage |
 |---|---|
 | `serve` | Active requests, including open MCP streams. The service scales between zero and one instance. |
 | Reconcile job | Scheduled runs every 5 minutes and additional passes for root operations. |
 | Converge and roots jobs | Execution time, up to 1 hour per converge task and 6 hours per roots task. Cleanup also uses the converge job. |
-| Cloud Build | Image and asset builds. |
+| Cloud Build | Asset builds and, by default, image builds. |
+| GitHub Actions | Image builds when [configured](github-actions.md). |
 | Your stack | Services, databases and traffic until successful destruction. Check failed and blocked stagings first. |
 | Artifact Registry | Staging images and assets, plus instance images. Remove obsolete instance images from `<prefix>-instance` after upgrading and draining old jobs. |
 | Buckets | States, records, logs and saved plans. Staging states go with their stagings. Records and logs can accumulate. |

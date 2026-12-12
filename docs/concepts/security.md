@@ -100,6 +100,10 @@ following grants in mind when choosing a project and adding permissions.
 | Runtime | Runs applications and migrations. The bootstrap gives it no project permissions. |
 | Roots | Plans, applies and checks drift. It can read the Store, write its run records, and manage state and backend locks under the listed `root_states` prefixes. It cannot change approvals or Sandcastle's root locks, read the App key or access staging state. |
 
+With [GitHub Actions enabled](../how-to/github-actions.md), the deployer
+also reads the dispatch token. The trusted workflow can assume the builder
+identity. Protect its repository, branch, logs and layer cache.
+
 Grant extra rights for staging resources to the deployer and rights for
 long-lived infrastructure to the roots account. Review what the identities
 can do together. For example, the deployer can mint a builder token and so
@@ -141,7 +145,8 @@ the instance access only to the sources it needs.
   `sensitive = true` and inspect what tools log.
 - `build_secrets` supplies BuildKit secret mounts. A Dockerfile can copy
   the data into an image or print it. The local adapter removes literal
-  secret values from build output. Google Cloud uses Cloud Build's logs.
+  secret values from build output. Google Cloud builds log to Cloud
+  Build or the [configured GitHub Actions repository](../how-to/github-actions.md).
   Never rely on masking. On Google Cloud, `builder-access-token` requests
   a short-lived builder credential for a build.
 - `read_state` supplies local copies of outputs, including sensitive ones.

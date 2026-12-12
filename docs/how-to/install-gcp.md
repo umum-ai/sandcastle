@@ -112,6 +112,9 @@ approvers    = "alice bob"
 env_secrets  = ["demo-secret"]
 ```
 
+The default builder is Cloud Build. To run image builds on GitHub
+instead, follow [Build service images with GitHub Actions](github-actions.md).
+
 For your own stack, omit `env_secrets` if unused. Grant only the
 `build_secrets`, `read_state` and `root_states` you need. See
 `bootstrap/gcp/variables.tf` for their formats. Unless you configure a

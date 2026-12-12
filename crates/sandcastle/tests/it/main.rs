@@ -28,6 +28,7 @@ mod gcp_build_secrets;
 mod gcp_build_secrets_reach;
 mod gcp_build_token;
 mod gcp_builds;
+mod gcp_github_actions;
 mod gcp_grace;
 mod gcp_import;
 mod gcp_installations;

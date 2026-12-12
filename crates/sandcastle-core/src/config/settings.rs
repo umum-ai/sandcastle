@@ -83,10 +83,35 @@ impl Settings {
     ///
     /// When the settings have no `cloud.gcp`.
     pub fn gcp(&self) -> anyhow::Result<&GcpCloud> {
-        self.cloud
+        let gcp = self
+            .cloud
             .gcp
             .as_ref()
-            .context("the instance settings have no cloud.gcp")
+            .context("the instance settings have no cloud.gcp")?;
+        if let ImageBuilder::GithubActions(actions) = &gcp.image_builder {
+            let part = |s: &str| {
+                !matches!(s, "" | "." | "..")
+                    && s.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            };
+            anyhow::ensure!(
+                actions
+                    .repo
+                    .split_once('/')
+                    .is_some_and(|(owner, repo)| part(owner) && part(repo))
+                    && actions.branch.split('/').all(part),
+                "image_builder needs an owner/repo and branch"
+            );
+            let token = &actions.token_secret;
+            anyhow::ensure!(
+                super::secret_name(token)
+                    && !gcp.env_secrets.contains(token)
+                    && !gcp.build_secrets.contains(token)
+                    && gcp.build_token_secret.as_ref() != Some(token),
+                "image_builder.token_secret must name a dedicated Secret Manager secret"
+            );
+        }
+        Ok(gcp)
     }
 }
 /// The project, region and resources in `cloud.gcp`, populated from
@@ -106,8 +131,10 @@ pub struct GcpCloud {
     pub state_bucket: String,
     /// The Artifact Registry repository of the stagings' images.
     pub images_repository: String,
-    /// The bucket the stagings' build contexts are staged in for Cloud
-    /// Build.
+    /// Selects the image builder. Asset bundles always use Cloud Build.
+    #[serde(default)]
+    pub image_builder: ImageBuilder,
+    /// The bucket where the builders read pinned source archives.
     pub source_bucket: String,
     /// The value of the label `sandcastle-instance` on what the instance
     /// makes: the bootstrap's prefix.
@@ -154,4 +181,21 @@ pub struct GcpCloud {
     /// to `serve` and the deployer, and nothing more.
     #[serde(default)]
     pub read_state: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ImageBuilder {
+    #[default]
+    CloudBuild,
+    GithubActions(Actions),
+}
+
+/// The trusted workflow repository and its separate dispatch credential.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Actions {
+    pub repo: String,
+    pub branch: String,
+    pub token_secret: String,
 }

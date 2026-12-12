@@ -132,7 +132,7 @@ resource "google_storage_bucket_iam_member" "deployer_source" {
   member = google_service_account.deployer.member
 }
 
-# Reads the instance settings: no other secret, never the App key.
+# Reads the instance settings. The optional dispatch grant is in github_actions.tf.
 resource "google_secret_manager_secret_iam_member" "deployer_settings" {
   secret_id = google_secret_manager_secret.secret["settings"].id
   role      = "roles/secretmanager.secretAccessor"
@@ -239,7 +239,7 @@ resource "google_artifact_registry_repository_iam_member" "deployer_images" {
   member     = google_service_account.deployer.member
 }
 
-# --- builder (Cloud Build) ---
+# --- builder (Cloud Build and optional GitHub Actions) ---
 
 # Pushes the stagings' images.
 resource "google_artifact_registry_repository_iam_member" "builder" {

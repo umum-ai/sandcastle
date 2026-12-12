@@ -1,5 +1,5 @@
 //! The Google Cloud adapter runs executions and migrations on Cloud Run,
-//! builds on Cloud Build and stores images and asset bundles in Artifact
+//! builds on Cloud Build or GitHub Actions and stores artifacts in Artifact
 //! Registry. It uses Cloud Storage for the Store, state and locks, Cloud
 //! Logging for migration output, and Secret Manager for secrets.
 //!

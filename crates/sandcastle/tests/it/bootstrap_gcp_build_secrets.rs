@@ -66,7 +66,7 @@ fn bootstrap_gcp_build_secrets_grants() {
         ]
     );
     // the deployer: the settings and env secrets (bootstrap_gcp_env_secrets), the
-    // build secrets' metadata and the token secret's versions
+    // build secrets' metadata, dispatch credential and token secret versions
     let deployer = grants_to(&blocks, "deployer", SECRET_IAM);
     for expected in [
         grant("each.value", VIEWER, Some(NAMED)),
@@ -82,9 +82,9 @@ fn bootstrap_gcp_build_secrets_grants() {
             "{expected:?}"
         );
     }
-    assert_eq!(deployer.len(), 4, "{deployer:?}");
+    assert_eq!(deployer.len(), 5, "{deployer:?}");
     // the deployer acts as builder and runtime and mints the builder's token
-    // on the builder alone; no other identity holds a grant on an account
+    // on the builder alone. The workflow grant is checked separately.
     assert_eq!(
         grants_to(&blocks, "deployer", ACCOUNT_IAM),
         [

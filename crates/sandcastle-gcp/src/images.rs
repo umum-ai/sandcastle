@@ -191,3 +191,41 @@ impl Images for ArtifactImages {
         }
     }
 }
+
+impl ArtifactImages {
+    /// Resolve the exact attempt tag, without listing unrelated stagings.
+    pub(crate) async fn digest(&self, attempt: &str) -> Result<Option<String>> {
+        use sandcastle_core::{
+            again::{heard, read},
+            answer::whole,
+        };
+        anyhow::ensure!(segment(attempt), "invalid image attempt");
+        let path = format!("{}/tags/{attempt}", self.package);
+        let url = format!("{}/v1/{path}", self.base.trim_end_matches('/'));
+        read(
+            &format!("reading Artifact Registry tag {attempt}"),
+            || async {
+                let token = heard(self.credentials.token()).await??;
+                let answer = whole(reqwest::Client::new().get(&url).bearer_auth(token)).await?;
+                if answer.status == StatusCode::NOT_FOUND {
+                    return Ok(None);
+                }
+                anyhow::ensure!(answer.status.is_success(), "GET {url}: {}", answer.status);
+                let tag: Tag = serde_json::from_slice(&answer.body)?;
+                let prefix = format!("{}/versions/sha256:", self.package);
+                let hex = tag
+                    .version
+                    .strip_prefix(&prefix)
+                    .context("unexpected image version")?;
+                anyhow::ensure!(
+                    tag.name == path
+                        && hex.len() == 64
+                        && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "invalid image tag or digest"
+                );
+                Ok(Some(format!("sha256:{hex}")))
+            },
+        )
+        .await
+    }
+}

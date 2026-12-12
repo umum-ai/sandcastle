@@ -1,0 +1,101 @@
+# Install as .github/workflows/sandcastle.yml in the trusted builder repository.
+name: Sandcastle image
+run-name: sandcastle-${{ inputs.attempt }}
+on:
+  workflow_dispatch:
+    inputs:
+      attempt:
+        required: true
+        type: string
+      generation:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/layers
+          key: sandcastle-layers-${{ github.run_id }}
+          restore-keys: sandcastle-layers-
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.SANDCASTLE_PROVIDER }}
+          service_account: ${{ vars.SANDCASTLE_BUILDER }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Build the pinned context
+        shell: python
+        env:
+          ATTEMPT: ${{ inputs.attempt }}
+          GENERATION: ${{ inputs.generation }}
+          SOURCE: ${{ vars.SANDCASTLE_SOURCE }}
+        run: |
+          import json, os, pathlib, re, secrets, shutil, subprocess, tarfile, tempfile
+
+          def run(*args, **kwargs):
+              return subprocess.run(args, check=True, **kwargs)
+
+          attempt = os.environ["ATTEMPT"]
+          generation = os.environ["GENERATION"]
+          if not re.fullmatch(r"gha-[0-9a-f]{32}", attempt) or not generation.isdigit():
+              raise ValueError("Invalid attempt or generation")
+          source = f"gs://{os.environ['SOURCE']}/contexts/{attempt}"
+          layers = pathlib.Path(os.environ["RUNNER_TEMP"]) / "layers"
+          with tempfile.TemporaryDirectory() as folder:
+              work = pathlib.Path(folder)
+              run("gcloud", "storage", "cp", f"{source}.json#{generation}", work / "build.json")
+              spec = json.loads((work / "build.json").read_bytes())
+              archive = work / "context.tgz"
+              run("gcloud", "storage", "cp", f"{source}.tgz#{spec['generation']}", archive)
+              context = work / "src"
+              context.mkdir()
+              with tarfile.open(archive) as tar:
+                  tar.extractall(context, filter="data")
+              dockerfile = (context / spec["dockerfile"]).resolve(strict=True)
+              if not dockerfile.is_relative_to(context) or not dockerfile.is_file():
+                  raise ValueError("Dockerfile must be a file inside the context")
+              tag = spec["tag"]
+              host = tag.split("/")[0]
+              if not re.fullmatch(r"[a-z0-9-]+-docker\.pkg\.dev", host) or not tag.endswith("/build:" + attempt):
+                  raise ValueError("Unexpected image destination")
+              args = ["docker", "buildx", "build", "--platform", "linux/amd64", "--push",
+                      "--provenance=false", "--sbom=false", "--file", dockerfile,
+                      "--label", "sandcastle-instance=" + spec["instance"], "--tag", tag]
+              if spec["target"] is not None:
+                  args.extend(["--target", spec["target"]])
+              for key, value in spec["args"].items():
+                  args.extend(["--build-arg", f"{key}={value}"])
+              fetched = {}
+              for key, secret in spec["secrets"].items():
+                  name, version = secret["name"], secret["version"]
+                  if (name, version) not in fetched:
+                      path = work / f"secret-{len(fetched)}"
+                      run("gcloud", "secrets", "versions", "access", version, "--secret", name,
+                          "--project", spec["project"], "--out-file", path)
+                      fetched[name, version] = path
+                  args.extend(["--secret", f"id={key},src={fetched[name, version]}"])
+              if layers.exists():
+                  args.extend(["--cache-from", f"type=local,src={layers}"])
+              args.extend(["--cache-to", f"type=local,dest={work}/layers,mode=max"])
+              token = run("gcloud", "auth", "print-access-token", stdout=subprocess.PIPE).stdout
+              run("docker", "login", "-u", "oauth2accesstoken", "--password-stdin", host, input=token)
+              # Treat output from the service's Dockerfile as plain log text.
+              marker = secrets.token_hex(32)
+              print(f"::stop-commands::{marker}", flush=True)
+              try:
+                  run(*args, ".", cwd=context)
+              finally:
+                  print(f"\n::{marker}::", flush=True)
+              shutil.rmtree(layers, ignore_errors=True)
+              shutil.move(work / "layers", layers)

@@ -244,7 +244,8 @@ impl Run<'_> {
     /// asset bundle: published at the attempt's tag by a builder that
     /// publishes).
     fn fresh_claim(&self, request: &mut BuildRequest) -> anyhow::Result<Entry> {
-        request.attempt = builds::attempt_id()?;
+        let prefix = self.c.builder.attempt_prefix(request.output);
+        request.attempt = format!("{prefix}{}", builds::attempt_id()?);
         if request.output == Output::Assets && self.c.builder.publishes() {
             let destination = self.c.registry.destination(&self.inc(), &request.attempt);
             request.destination = Some(destination);

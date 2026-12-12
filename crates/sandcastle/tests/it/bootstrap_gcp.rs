@@ -89,11 +89,17 @@ pub fn local(blocks: &[Block], key: &str) -> Expression {
 }
 
 /// The IAM grants of the module (`*_iam_member`), each with its kind and
-/// the identity it grants to (the module grants only to its own accounts).
+/// the identity it grants to (the workflow also gets a federated identity).
 pub fn grants(blocks: &[Block]) -> Vec<(String, &str, &Body)> {
     blocks
         .iter()
         .filter(|b| b.identifier.as_str() == "resource" && b.labels[0].as_str().contains("_iam_"))
+        .filter(|b| {
+            !matches!(
+                b.labels[0].as_str(),
+                "google_iam_workload_identity_pool" | "google_iam_workload_identity_pool_provider"
+            )
+        })
         .map(|b| {
             let kind = b.labels[0].as_str();
             assert!(
@@ -101,6 +107,11 @@ pub fn grants(blocks: &[Block]) -> Vec<(String, &str, &Body)> {
                 "{kind}: only _iam_member grants"
             );
             let member = attr(&b.body, "member");
+            if b.labels[1].as_str() == "workflow" {
+                assert_eq!(kind, "google_service_account_iam_member");
+                assert!(member.contains("principal://iam.googleapis.com/"));
+                return ("workflow".into(), kind, &b.body);
+            }
             let identity = member
                 .strip_prefix("google_service_account.")
                 .and_then(|m| m.strip_suffix(".member"))
@@ -125,6 +136,8 @@ fn settings_cloud_gcp_is_gcp_cloud_and_each_key_an_output() {
         // env_secrets, build_secrets and read_state are the lists
         let v = if k.ends_with("_secrets") || k == "read_state" {
             "[]"
+        } else if k == "image_builder" {
+            "{kind: cloud_build}"
         } else {
             "x"
         };
@@ -170,17 +183,19 @@ fn the_converge_identity_never_reads_the_app_key() {
         .iter()
         .filter(|(_, kind, _)| kind.starts_with("google_secret_manager_secret_iam"))
         .collect();
-    let ids: Vec<_> = secrets
+    let mut ids: Vec<_> = secrets
         .iter()
         .map(|(_, _, b)| attr(b, "secret_id"))
         .collect();
+    ids.sort();
     assert_eq!(
         ids,
         [
+            "each.value",
+            "each.value",
+            "each.value.token_secret",
+            "google_secret_manager_secret.build_token.id",
             "google_secret_manager_secret.secret[\"settings\"].id",
-            "each.value",
-            "each.value",
-            "google_secret_manager_secret.build_token.id"
         ]
     );
     for (_, kind, body) in &deployer {
@@ -400,4 +415,42 @@ fn serve_scales_to_zero_with_cpu_only_during_requests() {
     assert_eq!(attr(scaling, "max_instance_count"), "1");
     let resources = nested(serve, &["template", "containers", "resources"]);
     assert_eq!(attr(resources, "cpu_idle"), "true");
+}
+
+#[test]
+fn github_actions_only_grants_the_selected_workflow_the_builder_identity() {
+    let blocks = blocks();
+    let grant = resource(&blocks, "google_service_account_iam_member", "workflow");
+    assert_eq!(attr(grant, "for_each"), "local.actions");
+    assert_eq!(
+        attr(grant, "service_account_id"),
+        "google_service_account.builder.name"
+    );
+    assert_eq!(attr(grant, "role"), "\"roles/iam.workloadIdentityUser\"");
+    let provider = resource(
+        &blocks,
+        "google_iam_workload_identity_pool_provider",
+        "github",
+    );
+    let condition = attr(provider, "attribute_condition");
+    for check in [
+        "assertion.repository_id ==",
+        "assertion.workflow_ref ==",
+        "workflow_dispatch",
+        "sandcastle.yml@refs/heads/",
+    ] {
+        assert!(condition.contains(check), "{condition}");
+    }
+    let token = resource(
+        &blocks,
+        "google_secret_manager_secret_iam_member",
+        "dispatch",
+    );
+    assert_eq!(attr(token, "for_each"), "local.actions");
+    assert_eq!(
+        attr(token, "member"),
+        "google_service_account.deployer.member"
+    );
+    let excluded = attr(nested(token, &["lifecycle", "precondition"]), "condition");
+    assert!(excluded.contains("local.own_secrets, var.env_secrets, var.build_secrets"));
 }

@@ -155,7 +155,20 @@ impl Secrets for SecretManager {
     }
 
     async fn read(&self, name: &str) -> Result<String> {
-        let answer = self.latest(name, ":access").await?;
+        self.value(name, self.latest(name, ":access").await?)
+    }
+}
+
+impl SecretManager {
+    pub(crate) async fn dispatch_token(
+        &self,
+        actions: &sandcastle_core::config::Actions,
+    ) -> Result<String> {
+        let name = &actions.token_secret;
+        self.value(name, self.get(name, ":access").await?)
+    }
+
+    fn value(&self, name: &str, answer: Answer) -> Result<String> {
         if !answer.status.is_success() {
             return Err(self.refused(name, &answer));
         }

@@ -218,7 +218,10 @@ pub(super) fn routes() -> Router<Arc<Google>> {
             delete(drop_repository),
         )
         .route(&format!("{PACKAGE}/tags"), get(list))
-        .route(&format!("{PACKAGE}/tags/{{tag}}"), delete(untag))
+        .route(
+            &format!("{PACKAGE}/tags/{{tag}}"),
+            get(tagged).delete(untag),
+        )
         .route(&format!("{PACKAGE}/versions/{{version}}"), delete(remove))
         .route(
             "/v1/projects/{project}/locations/{location}/operations/{operation}",
@@ -300,6 +303,21 @@ struct Tagged {
     #[serde(flatten)]
     package: PackagePath,
     tag: String,
+}
+
+async fn tagged(State(google): Shared, Path(p): Path<Tagged>, headers: HeaderMap) -> Response {
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    let tag = format!("{}:{}", p.package.image(), p.tag);
+    let state = google.artifacts.state.lock().unwrap();
+    let Some(digest) = state.tags.get(&tag) else {
+        return not_found();
+    };
+    let package = p.package.name();
+    Json(json!({"name":format!("{package}/tags/{}",p.tag),
+        "version":format!("{package}/versions/{digest}")}))
+    .into_response()
 }
 
 async fn untag(State(google): Shared, Path(p): Path<Tagged>, headers: HeaderMap) -> Response {

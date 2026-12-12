@@ -113,7 +113,7 @@ pub async fn import(
     let resolved = binaries(world, &settings, dir)
         .configured(Some(&iac), &runner)
         .await?;
-    let builder = world.builder(&gcp);
+    let builder = world.builder(&gcp, &settings.github.url);
     // as the apply got them: by reference
     for image in inputs.images.values_mut() {
         *image = builder.reference(image);

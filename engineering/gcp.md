@@ -80,6 +80,16 @@ The [deployer](../crates/sandcastle-gcp/src/build.rs) stages the context at
 The builder publishes for `linux/amd64`. The result links to Cloud Build's
 `logUrl`. Reuse depends on the [build index](staging.md).
 
+For [GitHub Actions images](../docs/how-to/github-actions.md), the
+[adapter](../crates/sandcastle-gcp/src/build/actions.rs) prefixes the
+attempt with `gha-` before claiming it. The workflow reads a pinned
+`contexts/<attempt>.json` with build options, secret names and the archive
+generation. The deployer sends only the attempt and JSON generation to
+the dedicated workflow repository. It polls the returned run ID. After
+an interrupted dispatch it looks up the workflow by its unique run name.
+The workflow runs as the builder through Workload Identity Federation.
+Keep the dispatch token out of both secret lists and the GitHub App.
+
 **Secret delivery.** The deployer rechecks metadata before submitting.
 Each [fetch step](../crates/sandcastle-gcp/src/build/secrets.rs) runs as
 the builder and writes one distinct source to a build-local volume.
@@ -105,7 +115,7 @@ and log link. A lookup that sees completion also attempts cleanup.
 
 | Output | How to recover the digest | How to remove it |
 |---|---|---|
-| [Image](../crates/sandcastle-gcp/src/images.rs) | Read `results.images` for `build:<attempt>`. | Remove Sandcastle's tags. Delete the version without force and poll the operation. An absent version or one retained by another tag completes removal. Other errors leave work outstanding. |
+| [Image](../crates/sandcastle-gcp/src/images.rs) | Read `results.images` for Cloud Build or resolve `build:<attempt>` after a successful workflow. | Remove Sandcastle's tags. Delete the version without force and poll the operation. An absent version or one retained by another tag completes removal. Other errors leave work outstanding. |
 | [Assets](../crates/sandcastle-gcp/src/assets.rs) | The build publishes an OCI artifact. Resolve `assets-<incarnation>:<attempt>` and verify manifest and layer digests on pull. | Only this incarnation owns the package. Force deletion of the version with its tags. |
 
 The service has no registry grant. It [schedules removal](cleanup.md) as

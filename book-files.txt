@@ -3,6 +3,7 @@ README.md
 book-files.txt
 book.toml
 bootstrap/gcp/.terraform.lock.hcl
+bootstrap/gcp/github_actions.tf
 bootstrap/gcp/identities.tf
 bootstrap/gcp/logs.tf
 bootstrap/gcp/main.tf
@@ -10,6 +11,7 @@ bootstrap/gcp/outputs.tf
 bootstrap/gcp/read_state.tf
 bootstrap/gcp/roots.tf
 bootstrap/gcp/run.tf
+bootstrap/gcp/sandcastle.yml
 bootstrap/gcp/secrets.tf
 bootstrap/gcp/storage.tf
 bootstrap/gcp/tags.tf
@@ -34,6 +36,7 @@ docs/SUMMARY.md
 docs/concepts/lifecycle.md
 docs/concepts/security.md
 docs/how-to/cloud-adapter.md
+docs/how-to/github-actions.md
 docs/how-to/install-cli.md
 docs/how-to/install-gcp.md
 docs/how-to/install-local.md

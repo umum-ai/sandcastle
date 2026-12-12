@@ -215,7 +215,8 @@ for your staging services.
 | `cloud.gcp.secrets` | required | `/var/lib/sandcastle/secrets` | Directory in the image for the instance's secret files. |
 | `cloud.gcp.store_bucket` | required | `sandcastle-store-123456789012` | Bucket for instance records. |
 | `cloud.gcp.state_bucket` | required | `sandcastle-state-123456789012` | Bucket for staging state. |
-| `cloud.gcp.source_bucket` | required | `sandcastle-source-123456789012` | Bucket for Cloud Build source archives. |
+| `cloud.gcp.image_builder` | `{kind: cloud_build}` | `{kind: github_actions, repo: acme/images, branch: main, token_secret: sandcastle-dispatch}` | Select the image builder for this instance. The [GitHub Actions bootstrap](../how-to/github-actions.md) also requires the numeric repository ID. |
+| `cloud.gcp.source_bucket` | required | `sandcastle-source-123456789012` | Bucket for build source archives and workflow inputs. |
 | `cloud.gcp.images_repository` | required | `europe-west1-docker.pkg.dev/acme-staging/sandcastle-images` | Artifact Registry repository for images and asset bundles. |
 | `cloud.gcp.converge_job` | required | `sandcastle-converge` | Cloud Run job that deploys and destroys stagings. |
 | `cloud.gcp.roots_job` | required | `sandcastle-roots` | Job for long-lived root plans and applies. |

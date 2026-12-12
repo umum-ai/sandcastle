@@ -41,9 +41,17 @@ pub async fn stand_with(token_secret: Option<&str>) -> Stand {
     let clock = Arc::new(ManualClock::new(Duration::from_hours(1)));
     let credentials = Arc::new(Credentials::metadata(&base, clock.clone()));
     let builder = Arc::new(CloudBuild {
+        image_builder: sandcastle_core::config::ImageBuilder::CloudBuild,
+        github: base.clone(),
+        registry: sandcastle_gcp::images::ArtifactImages {
+            base: base.clone(),
+            package: format!("{PARENT}/repositories/images/packages/build"),
+            images: IMAGES.into(),
+            credentials: credentials.clone(),
+            clock: clock.clone(),
+        },
         base: base.clone(),
         parent: PARENT.into(),
-        images: IMAGES.into(),
         builder: BUILDER.into(),
         source: Arc::new(GcsStore::new(&base, "source", credentials.clone())),
         source_bucket: "source".into(),

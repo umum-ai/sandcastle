@@ -156,6 +156,7 @@ fn only_the_service_identity_is_granted_the_link_password() {
             // the adopter's, which none of the instance's own can be, the settings and the token's
             let named = [
                 "each.value",
+                "each.value.token_secret",
                 "google_secret_manager_secret.secret[\"settings\"].id",
                 "google_secret_manager_secret.build_token.id",
             ];

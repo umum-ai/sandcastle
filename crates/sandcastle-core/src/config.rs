@@ -25,7 +25,7 @@ pub use head::{Configs, CurrentConfig, Head, PendingConfig, config_id, file_link
 pub use read_state::state_source;
 pub use roots::{Root, Roots};
 pub use secrets::{BUILDER_ACCESS_TOKEN, PROVIDER_CREDENTIALS, reaches_iac, secret_name};
-pub use settings::{Control, GcpCloud, Settings};
+pub use settings::{Actions, Control, GcpCloud, ImageBuilder, Settings};
 
 mod head;
 mod read_state;

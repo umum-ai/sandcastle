@@ -47,13 +47,13 @@ fn bootstrap_grants_exactly_the_env_secrets() {
     let accessor = "\"roles/secretmanager.secretAccessor\"";
     let viewer = "\"roles/secretmanager.viewer\"";
 
-    // deployer: the settings secret and the named ones, nothing else
+    // Deployer grants include the optional dispatch credential.
     let deployer: Vec<_> = on_secrets
         .iter()
         .filter(|(i, ..)| *i == "deployer")
         .collect();
     // (the build secrets' grants: bootstrap_gcp_build_secrets.rs)
-    assert_eq!(deployer.len(), 4, "{deployer:?}");
+    assert_eq!(deployer.len(), 5, "{deployer:?}");
     assert_eq!(named("deployer", accessor, FOR_EACH_NAMED).len(), 1);
     assert!(deployer.iter().any(|(_, id, role, f)| {
         id == "google_secret_manager_secret.secret[\"settings\"].id"

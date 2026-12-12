@@ -236,6 +236,10 @@ pub trait Builder: Send + Sync {
     fn publishes(&self) -> bool {
         false
     }
+    /// Prefix for routing an attempt back to its builder after a restart.
+    fn attempt_prefix(&self, _output: Output) -> &'static str {
+        ""
+    }
     /// The builder's version, a part of every build key.
     async fn version(&self) -> Result<String>;
     /// The tag the build of `attempt` issues to its image: the sweeper

@@ -11,6 +11,7 @@
 - [Install the CLI](how-to/install-cli.md)
 - [Run Sandcastle on a Linux host](how-to/install-local.md)
 - [Install on Google Cloud](how-to/install-gcp.md)
+- [Build service images with GitHub Actions](how-to/github-actions.md)
 - [Write a staging stack](how-to/stack.md)
 - [Operate an instance](how-to/operations.md)
 - [Manage long-lived infrastructure](how-to/roots.md)
