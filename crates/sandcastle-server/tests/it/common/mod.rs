@@ -144,7 +144,10 @@ impl Harness {
                 .join(format!("state/{name}.tfstate"))
                 .exists()
         );
-        assert!(!self.docker.labelled(name, &self.instance).is_empty());
+        assert_ne!(
+            self.docker.labelled(name, &self.instance),
+            [] as [String; 0]
+        );
         for service in ["hello", "web"] {
             let url = result["urls"][service].as_str().unwrap();
             let sha = result["composition"][service]["sha"].as_str().unwrap();
@@ -165,7 +168,10 @@ impl Harness {
                 .join(format!("state/{name}.tfstate"))
                 .exists()
         );
-        assert!(self.docker.labelled(name, &self.instance).is_empty());
+        assert_eq!(
+            self.docker.labelled(name, &self.instance),
+            [] as [String; 0]
+        );
     }
 
     /// Instance `test` on a Docker double of its own.

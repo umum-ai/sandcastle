@@ -193,7 +193,7 @@ async fn mcp_names_no_approval_tool_and_refuses_a_call_to_one_whatever_the_token
 }
 
 /// Even an approver's token cannot grant trust through MCP.
-pub(super) async fn mcp_refuses_approval(h: &Harness, id: &str) {
+pub async fn mcp_refuses_approval(h: &Harness, id: &str) {
     let approver = common::token_for(common::KEY, APPROVER, common::BASE, 4_000_000_000);
     let before = h.store.dump();
     for token in [&*TOKEN, &approver] {
