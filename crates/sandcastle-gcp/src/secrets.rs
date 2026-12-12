@@ -155,7 +155,7 @@ impl Secrets for SecretManager {
     }
 
     async fn read(&self, name: &str) -> Result<String> {
-        self.value(name, self.latest(name, ":access").await?)
+        self.value(name, &self.latest(name, ":access").await?)
     }
 }
 
@@ -165,12 +165,12 @@ impl SecretManager {
         actions: &sandcastle_core::config::Actions,
     ) -> Result<String> {
         let name = &actions.token_secret;
-        self.value(name, self.get(name, ":access").await?)
+        self.value(name, &self.get(name, ":access").await?)
     }
 
-    fn value(&self, name: &str, answer: Answer) -> Result<String> {
+    fn value(&self, name: &str, answer: &Answer) -> Result<String> {
         if !answer.status.is_success() {
-            return Err(self.refused(name, &answer));
+            return Err(self.refused(name, answer));
         }
         // the body holds the value: no error quotes it
         let Ok(accessed) = serde_json::from_slice::<Accessed>(&answer.body) else {

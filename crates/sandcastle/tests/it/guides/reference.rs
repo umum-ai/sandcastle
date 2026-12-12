@@ -48,6 +48,11 @@ fn keys_of(code: &str, name: &str, at: &str, keys: &mut Keys) {
         .into_iter()
         .find_map(|(open, under)| Some((within(open)?, under)))
         .unwrap_or((kind, "."));
+        // Heap allocation does not introduce a level in the settings file.
+        let inner = inner
+            .strip_prefix("Box<")
+            .and_then(|s| s.strip_suffix('>'))
+            .unwrap_or(inner);
         keys.insert(key.clone(), given);
         if code.contains(&format!("pub struct {inner} {{\n")) {
             keys_of(code, inner, &format!("{key}{under}"), keys);

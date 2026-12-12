@@ -310,8 +310,15 @@ async fn tagged(State(google): Shared, Path(p): Path<Tagged>, headers: HeaderMap
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
     let tag = format!("{}:{}", p.package.image(), p.tag);
-    let state = google.artifacts.state.lock().unwrap();
-    let Some(digest) = state.tags.get(&tag) else {
+    let digest = google
+        .artifacts
+        .state
+        .lock()
+        .unwrap()
+        .tags
+        .get(&tag)
+        .cloned();
+    let Some(digest) = digest else {
         return not_found();
     };
     let package = p.package.name();

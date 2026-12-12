@@ -88,7 +88,7 @@ impl Settings {
         let gcp = self
             .cloud
             .gcp
-            .as_ref()
+            .as_deref()
             .context("the instance settings have no cloud.gcp")?;
         if let ImageBuilder::GithubActions(actions) = &gcp.image_builder {
             let part = |s: &str| {

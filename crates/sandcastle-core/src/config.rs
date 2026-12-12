@@ -142,7 +142,7 @@ pub struct Cloud {
     #[serde(default)]
     pub local: Option<LocalCloud>,
     #[serde(default)]
-    pub gcp: Option<GcpCloud>,
+    pub gcp: Option<Box<GcpCloud>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
