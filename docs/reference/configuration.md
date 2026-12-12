@@ -172,7 +172,7 @@ to `bootstrap/gcp` and apply again. The module generates the settings.
 
 ```yaml
 version: 1
-builder: {provider: buildx}
+builder: {buildx: {}}
 cloud:
   adapter: local
   local:
@@ -217,20 +217,23 @@ control: {repo: acme/infra, path: sandcastle.yaml}
 
 [Set up the selected builder](../how-to/image-builders.md) independently
 of `cloud.adapter`. These settings affect only service images. The operator
-supplies credentials outside YAML. The `previous` list accepts earlier
-builder configurations with the same fields.
+supplies credentials outside YAML. Choose exactly one of `github_actions`,
+`gcp_cloud_build` and `buildx`. Omitting the builder selects GitHub Actions,
+which requires a configured workflow and access. Each entry in `previous`
+uses the same single-key form. Do not nest `previous` lists.
 
 | Key | Default | Example | Meaning |
 |---|---|---|---|
-| `builder` | `{}` | `{provider: buildx}` | Instance image builder settings. |
-| `builder.provider` | `github_actions` | `gcp_cloud_build` | Choose `github_actions`, `gcp_cloud_build` or `buildx`. |
-| `builder.previous` | `[]` | `[{provider: buildx}]` | Connections retained for recovery and removal. |
+| `builder` | `{}` | `{buildx: {}}` | Instance image builder settings. |
+| `builder.buildx` | none | `{}` | Select Buildx on the local Docker daemon. |
+| `builder.previous` | `[]` | `[{buildx: {}}]` | Connections retained for recovery and removal. |
 | `builder.github_actions` | none | `{}` | Required for GitHub Actions. |
 | `builder.github_actions.repository` | required | `acme/image-workflows` | Trusted workflow repository under an organization. |
 | `builder.github_actions.tag` | required | `trusted-v1` | Protected workflow tag without slashes. |
 | `builder.github_actions.commit` | required | `"0123456789abcdef0123456789abcdef01234567"` | Full SHA of the reviewed workflow commit. |
 | `builder.github_actions.package` | required | `previews` | Dedicated lowercase GHCR package under the workflow owner. |
-| `builder.github_actions.credentials` | required | `/srv/sandcastle/actions` | Absolute directory containing `dispatch/dispatch` and `packages/packages`. |
+| `builder.github_actions.dispatch_token_file` | required | `/srv/sandcastle/secrets/dispatch.token` | Absolute path to a file with the fine-grained token for workflow dispatch and status. |
+| `builder.github_actions.ghcr_token_file` | required | `/srv/sandcastle/secrets/ghcr.token` | Absolute path to a file with the classic token for GHCR version lookup and removal. |
 | `builder.github_actions.private` | `false` | `true` | Require a private workflow and package. Needs a Docker consumer. |
 | `builder.github_actions.build_secrets` | `[]` | `[npm-token]` | Permitted source names in the workflow's build secret map. |
 | `builder.gcp_cloud_build` | none | `{}` | Required for Google Cloud Build. |

@@ -88,7 +88,6 @@ async fn serve_on_gcp_settings_approves_a_config_and_signs_in() {
     let settings = format!(
         "version: 1
 builder:
-  provider: gcp_cloud_build
   gcp_cloud_build: {{project: p, region: europe-west1, source_bucket: source, images_repository: europe-west1-docker.pkg.dev/p/images, builder_account: b@p.iam.gserviceaccount.com}}
 cloud:
   adapter: gcp

@@ -12,7 +12,7 @@
 stack_settings() { # serve-port github-url registry [iac-releases]
   cat <<YAML
 version: 1
-builder: {provider: buildx}
+builder: {buildx: {}}
 cloud:
   adapter: local
   local: {instance: $(q "$EPIC_ID"), data: $(q "$STACK_DIR/data"), registry: $(q "$3"), registry_container: $(q "$REGISTRY_NAME"), env_file: $(q "$ENV_SECRETS_FILE"), read_state: [$(q "$SHARED_STATE_FILE")]}

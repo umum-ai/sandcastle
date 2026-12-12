@@ -1,11 +1,8 @@
 # Service images. The existing Cloud Build path also exports assets.
-variable "image_builder" {
-  type    = string
-  default = "github_actions"
-  validation {
-    condition     = contains(["github_actions", "gcp_cloud_build"], var.image_builder)
-    error_message = "image_builder must be github_actions or gcp_cloud_build. Buildx needs a Docker host."
-  }
+variable "gcp_cloud_build" {
+  description = "Set to {} to build service images with the module's Cloud Build resources."
+  type        = object({})
+  default     = null
 }
 
 variable "github_actions" {
@@ -34,9 +31,11 @@ variable "previous_actions" {
 
 locals {
   actions_mount = "/secrets/image-builder"
-  actions = var.github_actions == null ? null : merge(var.github_actions, {
-    credentials = local.actions_mount
-  })
+  action_files = {
+    dispatch_token_file = "${local.actions_mount}/dispatch/dispatch"
+    ghcr_token_file     = "${local.actions_mount}/packages/packages"
+  }
+  actions = var.github_actions == null ? null : merge(var.github_actions, local.action_files)
   google_build = {
     project            = var.project
     region             = var.region
@@ -46,15 +45,16 @@ locals {
     build_secrets      = var.build_secrets
     build_token_secret = local.gcp.build_token_secret
   }
+  previous_builders = concat(
+    [for pin in var.previous_actions : { github_actions = merge(pin, local.action_files) }],
+    var.gcp_cloud_build == null ? [{ gcp_cloud_build = local.google_build }] : [],
+  )
   builder = {
-    provider        = var.image_builder
-    github_actions  = local.actions
-    gcp_cloud_build = local.google_build
-    previous = concat(
-      [for pin in var.previous_actions : { github_actions = merge(pin, { credentials = local.actions_mount }) }],
-      var.image_builder == "gcp_cloud_build" && local.actions != null ? [{ github_actions = local.actions }] : [],
-      var.image_builder == "github_actions" ? [{ provider = "gcp_cloud_build", gcp_cloud_build = local.google_build }] : [],
-    )
+    for key, value in {
+      github_actions  = local.actions
+      gcp_cloud_build = var.gcp_cloud_build == null ? null : local.google_build
+      previous        = local.previous_builders
+    } : key => value if value != null
   }
   action_credentials = {
     for name in ["dispatch", "packages"] : name => "${var.prefix}-actions-${name}"

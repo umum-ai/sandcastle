@@ -49,9 +49,17 @@ pub const LINK_PASSWORD: &str = "link-password";
 ///
 /// When the file cannot be read, may be read by others than its owner, or is empty.
 pub fn secret(data: &Path, name: &str) -> anyhow::Result<Option<String>> {
+    secret_file(&data.join(name))
+}
+
+/// Read a secret at the exact path configured by the operator.
+///
+/// # Errors
+///
+/// As for [`secret`].
+pub fn secret_file(path: &Path) -> anyhow::Result<Option<String>> {
     use std::os::unix::fs::PermissionsExt;
-    let path = data.join(name);
-    let meta = match fs::metadata(&path) {
+    let meta = match fs::metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         meta => meta.with_context(|| format!("reading {}", path.display()))?,
     };
@@ -60,7 +68,7 @@ pub fn secret(data: &Path, name: &str) -> anyhow::Result<Option<String>> {
         "{} may be read by others than its owner",
         path.display()
     );
-    let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let text = text.strip_suffix('\n').unwrap_or(&text);
     ensure!(!text.is_empty(), "{} is empty", path.display());
     Ok(Some(text.to_owned()))

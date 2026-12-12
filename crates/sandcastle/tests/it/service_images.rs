@@ -15,7 +15,7 @@ use sandcastle::{
 use sandcastle_core::{
     config::{
         Settings,
-        builder::{Builders, Provider},
+        builder::{Builders, Buildx},
     },
     faults::Faults,
     process::{Cmd, Launcher, Output},
@@ -37,7 +37,7 @@ use crate::{
 use workflow::{Workflow, actions, reference};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn omitted_provider_requires_actions_access_on_either_host() {
+async fn omitted_builder_requires_actions_access_on_either_host() {
     let stand = Stand::new(CONFIG).await;
     let mut settings = stand.settings.clone();
     let dir = stand.dir.path();
@@ -46,10 +46,12 @@ async fn omitted_provider_requires_actions_access_on_either_host() {
     let path = dir.join("settings.yaml");
     for (extra, expected) in [
         ("", "builder.github_actions"),
-        ("builder: {provider: unknown}", "unknown"),
+        ("builder: {unknown: {}}", "unknown"),
+        ("builder: {provider: buildx}", "provider"),
+        ("builder: {buildx: {unexpected: 1}}", "unexpected"),
         (
-            "builder: {provider: gcp_cloud_build}",
-            "builder.gcp_cloud_build",
+            "builder: {gcp_cloud_build: {project: builds-project}}",
+            "region",
         ),
     ] {
         let text = SETTINGS
@@ -67,7 +69,7 @@ async fn omitted_provider_requires_actions_access_on_either_host() {
             assert!(format!("{error:#}").contains(expected), "{error:#}");
         }
     }
-    settings.builder.provider = Provider::Buildx;
+    settings.builder.buildx = Some(Buildx {});
     assert!(
         gcp::start(settings, &stand.world())
             .err()
@@ -182,8 +184,7 @@ async fn cloud_build_delivers_to_docker_without_hosting_or_deployment_on_google(
         credentials: Arc::new(Credentials::fixed("test-token", h.clock.clone())),
     });
     let builder: Builders = serde_yaml::from_str(
-        "provider: gcp_cloud_build
-gcp_cloud_build:
+        "gcp_cloud_build:
   project: producer
   region: us-east1
   images_repository: us-east1-docker.pkg.dev/producer/staging
@@ -227,7 +228,7 @@ async fn lost_dispatch_and_transient_poll_recover_on_docker_then_switch_and_clea
     );
     let previous = vec![settings];
     let buildx = Builders {
-        provider: Provider::Buildx,
+        buildx: Some(Buildx {}),
         previous,
         ..Builders::default()
     };
@@ -297,7 +298,7 @@ async fn changing_the_default_after_publication_recovers_the_original_attempt() 
     }
     h.executor.kill(&id);
     let switched = Builders {
-        provider: Provider::Buildx,
+        buildx: Some(Buildx {}),
         previous: vec![settings],
         ..Builders::default()
     };
@@ -406,4 +407,22 @@ fn shipped_workflow_keeps_publication_separate_and_bootstrap_scopes_access() {
     let mounts = hcl::format::to_string(template).unwrap();
     assert!(mounts.contains("local.action_credentials"));
     assert!(!mounts.contains("github-app-key"));
+}
+
+#[tokio::test]
+async fn one_key_selects_each_builder_including_previous_connections() {
+    let (mut h, _, clients) = local();
+    let explicit: Builders = serde_yaml::from_str("buildx: {}").unwrap();
+    configure(&mut h, &clients, &explicit);
+    stage(&h, false).await;
+    assert_eq!(h.buildx.builds().len(), 1);
+
+    let mut both = actions(h.data.path());
+    both.buildx = Some(Buildx {});
+    let mut previous = explicit;
+    previous.previous.push(both.clone());
+    for config in [both, previous] {
+        let error = clients.compose(&config).err().expect("ambiguous selection");
+        assert!(error.to_string().contains("exactly one"), "{error}");
+    }
 }

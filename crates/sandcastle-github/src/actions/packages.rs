@@ -27,12 +27,12 @@ impl Packages {
     }
 
     pub(super) async fn metadata(&self) -> Result<Value> {
-        get(&self.api, &self.path(), &(self.credential)("packages")?).await
+        get(&self.api, &self.path(), &(self.credential)()?).await
     }
 
     async fn versions(&self) -> Result<Vec<(u64, Image)>> {
         let mut versions = Vec::new();
-        let token = (self.credential)("packages")?;
+        let token = (self.credential)()?;
         for page in 1.. {
             let path = format!("{}/versions?per_page=100&page={page}", self.path());
             let data = get(&self.api, &path, &token).await?;
@@ -109,12 +109,7 @@ impl Images for Packages {
                 "GHCR version has other tags, retaining {tag}"
             );
             let path = format!("{}/versions/{version}", self.path());
-            let call = request(
-                &self.api,
-                Method::DELETE,
-                &path,
-                &(self.credential)("packages")?,
-            )?;
+            let call = request(&self.api, Method::DELETE, &path, &(self.credential)()?)?;
             let status = call.send().await?.status();
             ensure!(
                 status.is_success() || status == StatusCode::NOT_FOUND,

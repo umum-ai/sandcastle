@@ -233,7 +233,7 @@ SANDCASTLE_GCP_ROOTS_STATE_BUCKET="$(gcp_roots_bucket "$number")"
 own_bucket "$SANDCASTLE_GCP_ROOTS_STATE_BUCKET"
 cat >"$GCP_DIR/stand.tfvars.json" <<JSON
 {"project": $(j "$GCP_PROJECT"), "region": $(j "$GCP_REGION"), "prefix": $(j "$GCP_PREFIX"),
- "image_builder": "gcp_cloud_build",
+ "gcp_cloud_build": {},
  "labels": {$(j "$KEY"): $(j "$EPIC_ID")},
  "github_url": $(j "$github_url"), "github_web": $(j "$github_url"),
  "github_client_id": $(j "$APP_CLIENT_ID"), "github_bot": $(j "$BOT_LOGIN"),

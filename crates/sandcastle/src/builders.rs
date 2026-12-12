@@ -12,14 +12,11 @@ use anyhow::{Context, bail, ensure};
 use async_trait::async_trait;
 use sandcastle_core::{
     clock::Clock,
-    config::{
-        Output,
-        builder::{Builders, Provider},
-    },
+    config::{Output, builder::Builders},
     providers::{Attempt, BuildLog, BuildRequest, Builder, Images, Result, Secrets},
 };
-use sandcastle_github::actions::Workflow;
-use sandcastle_local::secrets::secret;
+use sandcastle_github::actions::{Credential, Workflow};
+use sandcastle_local::secrets::secret_file;
 
 pub use delivery::{Delivery, Direct, DockerPull};
 pub use google::Google;
@@ -51,6 +48,25 @@ pub struct Catalog {
     delivery: Arc<dyn Delivery>,
 }
 
+fn token_file(field: &'static str, file: &str) -> Result<Credential> {
+    let path = Path::new(file);
+    ensure!(
+        path.is_absolute() && path.file_name().is_some(),
+        "builder.github_actions.{field} must be an absolute file path"
+    );
+    let path = path.to_owned();
+    Ok(Arc::new(move || {
+        let token = secret_file(&path)
+            .with_context(|| format!("reading builder.github_actions.{field}"))?
+            .with_context(|| format!("missing builder.github_actions.{field}"))?;
+        ensure!(
+            token.bytes().all(|b| b.is_ascii_graphic()),
+            "builder.github_actions.{field} must contain only the token on one line"
+        );
+        Ok(token)
+    }))
+}
+
 impl Connections {
     /// # Errors
     ///
@@ -80,23 +96,23 @@ impl Connections {
             images,
             delivery: self.delivery.clone(),
         };
-        match settings.provider {
-            Provider::Buildx => {
+        match (
+            &settings.github_actions,
+            &settings.gcp_cloud_build,
+            &settings.buildx,
+        ) {
+            (None, None, Some(_)) => {
                 let buildx = self
                     .buildx
                     .as_ref()
-                    .context("builder.provider buildx requires a local Docker daemon")?;
+                    .context("builder.buildx requires a local Docker daemon")?;
                 Ok(Route {
                     executor: buildx.clone(),
                     repository: None,
                     access: self.secrets.clone(),
                 })
             }
-            Provider::GcpCloudBuild => {
-                let config = settings
-                    .gcp_cloud_build
-                    .as_ref()
-                    .context("builder.gcp_cloud_build is required for Cloud Build")?;
+            (None, Some(config), None) => {
                 self.delivery.check(&config.images_repository, true)?;
                 let google = Google::for_build(config, self.google.as_ref(), self.clock.clone())?;
                 let (build, images) = google.connect(config, &self.instance, self.clock.clone())?;
@@ -109,21 +125,18 @@ impl Connections {
                     executor: Arc::new(build),
                 })
             }
-            Provider::GithubActions => {
-                let config = settings.github_actions.as_ref().context(
-                    "builder.github_actions is required for the default GitHub Actions builder",
-                )?;
-                let dir = config.credentials.clone();
+            (Some(config), None, None) => {
+                ensure!(
+                    config.dispatch_token_file != config.ghcr_token_file,
+                    "builder.github_actions requires separate dispatch_token_file and ghcr_token_file"
+                );
                 let workflow = Arc::new(Workflow {
                     config: config.clone(),
                     instance: self.instance.clone(),
                     api: self.github_api.clone(),
                     clock: self.clock.clone(),
-                    credential: Arc::new(move |name| {
-                        secret(&Path::new(&dir).join(name), name)?.with_context(|| {
-                            format!("missing builder.github_actions credential {name}")
-                        })
-                    }),
+                    dispatch_token: token_file("dispatch_token_file", &config.dispatch_token_file)?,
+                    ghcr_token: token_file("ghcr_token_file", &config.ghcr_token_file)?,
                 });
                 workflow.validate()?;
                 self.delivery
@@ -137,6 +150,10 @@ impl Connections {
                     access: Arc::new(Allowed(config.build_secrets.clone())),
                 })
             }
+            (None, None, None) => {
+                bail!("builder.github_actions is required for the default GitHub Actions builder")
+            }
+            _ => bail!("choose exactly one builder key: github_actions, gcp_cloud_build or buildx"),
         }
     }
 }

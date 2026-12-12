@@ -2,20 +2,15 @@
 
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Provider {
-    #[default]
-    GithubActions,
-    GcpCloudBuild,
-    Buildx,
-}
+/// Local `Buildx` takes no extra settings.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Buildx {}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Builders {
-    #[serde(default)]
-    pub provider: Provider,
+    pub buildx: Option<Buildx>,
     pub github_actions: Option<Actions>,
     pub gcp_cloud_build: Option<GoogleBuild>,
     /// Retain access when rotating repositories or workflow pins.
@@ -32,7 +27,8 @@ pub struct Actions {
     pub commit: String,
     /// A dedicated organization package under the workflow's owner.
     pub package: String,
-    pub credentials: String,
+    pub dispatch_token_file: String,
+    pub ghcr_token_file: String,
     #[serde(default)]
     pub private: bool,
     #[serde(default)]

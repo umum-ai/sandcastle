@@ -95,8 +95,8 @@ resource "google_secret_manager_secret_version" "secret" {
   is_secret_data_base64 = true
   lifecycle {
     precondition {
-      condition     = var.image_builder != "github_actions" || var.github_actions != null
-      error_message = "Set github_actions with the trusted workflow and package, or explicitly select image_builder = \"gcp_cloud_build\"."
+      condition     = (var.github_actions != null) != (var.gcp_cloud_build != null)
+      error_message = "Set github_actions for the default builder or set gcp_cloud_build = {} to select Cloud Build. Choose exactly one."
     }
   }
 }

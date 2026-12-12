@@ -20,17 +20,15 @@ pub fn reference() -> String {
 }
 
 pub fn actions(dir: &Path) -> Builders {
-    for key in ["dispatch", "packages"] {
-        std::fs::create_dir_all(dir.join(key)).unwrap();
-    }
-    write_secret(&dir.join("dispatch"), "dispatch", "dispatch-only");
-    write_secret(&dir.join("packages"), "packages", "package-only");
+    write_secret(dir, "workflow.token", "dispatch-only");
+    write_secret(dir, "ghcr.token", "package-only");
     serde_yaml::from_str(&format!(
         "github_actions:
   repository: operator/images
   tag: trusted-v1
   commit: '{PIN}'
-  credentials: '{}'
+  dispatch_token_file: '{0}/workflow.token'
+  ghcr_token_file: '{0}/ghcr.token'
   package: sandcastle",
         dir.display()
     ))

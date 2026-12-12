@@ -92,7 +92,6 @@ pub fn settings(secrets: &Path, github: &str) -> Settings {
     let text = format!(
         "version: 1
 builder:
-  provider: gcp_cloud_build
   gcp_cloud_build:
     project: {PROJECT}
     region: {REGION}

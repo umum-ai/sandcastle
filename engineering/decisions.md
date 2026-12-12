@@ -199,6 +199,7 @@ and the separate [root policy](#32-root-runs).
 GitHub Actions is the product default for service images, independent
 of Sandcastle hosting and of the stack's deployment target. The operator
 can select Google Cloud Build separately or explicitly use local Docker
-Buildx. Missing access must never select another builder. Google Cloud
-is the current default and only cloud adapter. Local operation remains
-available. Asset exports and builds of Sandcastle itself are separate.
+Buildx. Name the builder once in the instance settings. Missing access
+must never select another builder. Google Cloud is the current default
+and only cloud adapter. Local operation remains available. Asset exports
+and builds of Sandcastle itself are separate.

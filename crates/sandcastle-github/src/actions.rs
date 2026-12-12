@@ -27,14 +27,15 @@ pub use packages::Packages;
 const WORKFLOW: &str = "sandcastle-image.yml";
 
 /// Separate files for dispatch and package management, read on demand.
-pub type Credential = Arc<dyn Fn(&str) -> Result<String> + Send + Sync>;
+pub type Credential = Arc<dyn Fn() -> Result<String> + Send + Sync>;
 
 pub struct Workflow {
     pub config: Actions,
     pub instance: String,
     pub api: String,
     pub clock: Arc<dyn Clock>,
-    pub credential: Credential,
+    pub dispatch_token: Credential,
+    pub ghcr_token: Credential,
 }
 
 fn name(text: &str) -> bool {
@@ -111,10 +112,6 @@ impl Workflow {
             "builder.github_actions.package must be a lowercase GHCR package"
         );
         ensure!(
-            Path::new(&c.credentials).is_absolute(),
-            "builder.github_actions.credentials must be an absolute directory"
-        );
-        ensure!(
             c.build_secrets
                 .iter()
                 .all(|s| sandcastle_core::config::secret_name(s) && s != "builder-access-token"),
@@ -137,7 +134,7 @@ impl Workflow {
             api: self.api.clone(),
             org,
             package: self.config.package.clone(),
-            credential: self.credential.clone(),
+            credential: self.ghcr_token.clone(),
         }
     }
 
@@ -150,7 +147,7 @@ impl Workflow {
     }
 
     async fn read(&self, path: &str) -> Result<Value> {
-        get(&self.api, path, &(self.credential)("dispatch")?).await
+        get(&self.api, path, &(self.dispatch_token)()?).await
     }
 
     async fn dispatch(
@@ -221,14 +218,9 @@ impl Workflow {
         );
         let body = json!({"ref":c.tag, "inputs":{"attempt":r.attempt,"spec":spec}});
         let path = format!("{}/dispatches", self.workflow());
-        let send = request(
-            &self.api,
-            Method::POST,
-            &path,
-            &(self.credential)("dispatch")?,
-        )?
-        .header("Content-Type", "application/json")
-        .body(body.to_string());
+        let send = request(&self.api, Method::POST, &path, &(self.dispatch_token)()?)?
+            .header("Content-Type", "application/json")
+            .body(body.to_string());
         // A lost response is recovered by the unique run-name, never another POST.
         record(None)?;
         let Ok(response) = send.send().await else {

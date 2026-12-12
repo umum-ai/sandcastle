@@ -403,3 +403,47 @@ fn serve_scales_to_zero_with_cpu_only_during_requests() {
     let resources = nested(serve, &["template", "containers", "resources"]);
     assert_eq!(attr(resources, "cpu_idle"), "true");
 }
+
+/// Evaluate the settings object offline. The unselected connection must
+/// be absent at the top level even when retained for old builds.
+#[test]
+fn bootstrap_emits_only_the_selected_image_builder_key() {
+    use hcl::eval::{Context, Evaluate};
+    use serde_json::json;
+
+    let module = blocks();
+    let expression = local(&module, "builder");
+    for (google, key) in [(false, "github_actions"), (true, "gcp_cloud_build")] {
+        let mut context = Context::new();
+        let cloud = google.then(|| json!({}));
+        let actions = (!google).then(|| json!({"repository":"demo/workflows"}));
+        context.declare_var("var", hcl::value!({ gcp_cloud_build = (cloud) }));
+        context.declare_var(
+            "local",
+            hcl::value!({
+                actions=(actions)
+                google_build={project="producer"}
+                previous_builders=[]
+            }),
+        );
+        let result = serde_json::to_value(expression.evaluate(&context).unwrap()).unwrap();
+        assert_eq!(result.as_object().unwrap().len(), 2, "{result}");
+        assert!(result[key].is_object(), "{result}");
+        assert_eq!(result["previous"], json!([]));
+    }
+    let paths = local(&module, "action_files");
+    let mut context = Context::new();
+    context.declare_var(
+        "local",
+        hcl::value!({ actions_mount = "/secrets/image-builder" }),
+    );
+    let result = serde_json::to_value(paths.evaluate(&context).unwrap()).unwrap();
+    assert_eq!(
+        result["dispatch_token_file"],
+        "/secrets/image-builder/dispatch/dispatch"
+    );
+    assert_eq!(
+        result["ghcr_token_file"],
+        "/secrets/image-builder/packages/packages"
+    );
+}

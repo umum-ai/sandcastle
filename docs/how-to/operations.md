@@ -239,7 +239,7 @@ and downgrading are unsupported.
 
 Before restarting, [configure the image builder](image-builders.md).
 To keep existing behavior, select `buildx` on Docker hosts or set
-`image_builder = "gcp_cloud_build"` in the bootstrap. Leave the original
+`gcp_cloud_build = {}` in the bootstrap. Leave the original
 repository in place for old bundles containing only digests. Keep previous
 connections through cleanup. For dispatch errors or a retained tag,
 [check the run and package](image-builders.md#verify-a-change-and-recover).

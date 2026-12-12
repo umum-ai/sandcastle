@@ -1,7 +1,7 @@
 //! Boundaries at which a new default, a new repository or an unreadable
 //! run could otherwise lose the previous publication.
 use super::{Workflow, actions, configure, local, reference, stage};
-use sandcastle_core::{config::builder::Provider, staging::Status};
+use sandcastle_core::staging::Status;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -76,7 +76,6 @@ async fn wrong_pin_missing_credentials_and_incompatible_visibility_never_dispatc
     let workflow = Arc::new(Workflow::default());
     clients.github_api = workflow.serve().await;
     let mut settings = actions(h.data.path());
-    settings.provider = Provider::GithubActions;
     let original = settings.github_actions.as_ref().unwrap().commit.clone();
     settings.github_actions.as_mut().unwrap().commit = "a".repeat(40);
     configure(&mut h, &clients, &settings);
@@ -84,7 +83,7 @@ async fn wrong_pin_missing_credentials_and_incompatible_visibility_never_dispatc
     let failed = h.run("first", 1).await;
     assert!(failed.error.unwrap().message.contains("workflow tag"));
     settings.github_actions.as_mut().unwrap().commit = original;
-    std::fs::remove_file(h.data.path().join("dispatch/dispatch")).unwrap();
+    std::fs::remove_file(h.data.path().join("workflow.token")).unwrap();
     configure(&mut h, &clients, &settings);
     h.create("first", json!({})).await.unwrap();
     let failed = h.run("first", 2).await;
@@ -93,7 +92,7 @@ async fn wrong_pin_missing_credentials_and_incompatible_visibility_never_dispatc
             .error
             .unwrap()
             .message
-            .contains("credential dispatch")
+            .contains("dispatch_token_file")
     );
     settings.github_actions.as_mut().unwrap().private = true;
     clients.delivery = Arc::new(sandcastle::builders::Direct);
@@ -101,4 +100,28 @@ async fn wrong_pin_missing_credentials_and_incompatible_visibility_never_dispatc
     assert!(workflow.inputs().is_empty());
     assert!(docker.calls.lock().unwrap().is_empty());
     assert!(h.buildx.builds().is_empty());
+}
+
+#[tokio::test]
+async fn action_tokens_need_distinct_absolute_paths_and_raw_values() {
+    let (mut h, _, mut clients) = local();
+    let workflow = Arc::new(Workflow::default());
+    clients.github_api = workflow.serve().await;
+    let mut settings = actions(h.data.path());
+    let files = settings.github_actions.as_mut().unwrap();
+    let ghcr = files.ghcr_token_file.clone();
+    files.ghcr_token_file.clone_from(&files.dispatch_token_file);
+    assert!(clients.compose(&settings).is_err());
+    settings.github_actions.as_mut().unwrap().ghcr_token_file = "relative.token".into();
+    assert!(clients.compose(&settings).is_err());
+    std::fs::write(&ghcr, "Bearer secret-value\n").unwrap();
+    settings.github_actions.as_mut().unwrap().ghcr_token_file = ghcr;
+    configure(&mut h, &clients, &settings);
+    h.create("first", json!({})).await.unwrap();
+    let result = h.run("first", 1).await;
+    assert_eq!(result.status, Status::Failed);
+    let error = result.error.unwrap();
+    assert!(error.message.contains("ghcr_token_file"), "{error:?}");
+    assert!(!format!("{error:?}").contains("secret-value"));
+    assert!(workflow.inputs().is_empty());
 }

@@ -131,7 +131,7 @@ The relative `env_file` path starts at the directory containing this file.
 
 ```yaml
 version: 1
-builder: {provider: buildx}
+builder: {buildx: {}}
 cloud:
   adapter: local
   local:

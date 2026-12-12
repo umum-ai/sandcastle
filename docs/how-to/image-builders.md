@@ -23,8 +23,9 @@ For private services on Cloud Run, select Cloud Build.
 
 ## Set up GitHub Actions
 
-Omitting `provider` selects Actions. You still need a trusted workflow
-and access to the package. Missing credentials stop the build.
+Choose one key under `builder` to select the executor and configure it.
+If you omit `builder`, Sandcastle selects GitHub Actions and reports
+the missing `github_actions` settings. It never switches to a paid build.
 For public services use a public workflow repository, standard hosted
 runners and a public package. **Keep private source, inputs and images
 private.** Use a separate private workflow repository and private package
@@ -62,10 +63,19 @@ for private builds. Never put a secret in a build argument.
    [version lookup and removal](https://docs.github.com/en/rest/packages/packages).
    Keep both separate from the GitHub App.
 
-On a Docker host, create the owner-only files
-`/srv/sandcastle/actions/dispatch/dispatch` and
-`/srv/sandcastle/actions/packages/packages` with those respective tokens.
-Set mode `0600`. Replace the example pin with your own.
+On a Docker host, save each token in a separate file owned by the
+Sandcastle account with mode `0600`. Each file contains just the token
+on one line. Leave out the `Bearer` prefix, variable names and quotes.
+Sandcastle reads these files directly and does not use your GitHub CLI login.
+
+| Setting | File contents | Used by Sandcastle to |
+|---|---|---|
+| `dispatch_token_file` | Fine-grained personal access token for the workflow repository | Check the workflow pin, start the build and read its status |
+| `ghcr_token_file` | Classic personal access token for the GHCR package | Find the published digest and delete unused versions |
+
+Put only the absolute paths in YAML. The runner receives neither token.
+It publishes with its own workflow token. Replace the example pin with
+your own.
 
 ```yaml
 builder:
@@ -74,18 +84,19 @@ builder:
     tag: trusted-v1
     commit: "0123456789abcdef0123456789abcdef01234567"
     package: previews
-    credentials: /srv/sandcastle/actions
+    dispatch_token_file: /srv/sandcastle/secrets/dispatch.token
+    ghcr_token_file: /srv/sandcastle/secrets/ghcr.token
     build_secrets: [npm-token]
 ```
 
 Add `private: true` under `github_actions` for private builds.
 
 With the Google Cloud bootstrap, create Secret Manager secrets
-`<prefix>-actions-dispatch` and `<prefix>-actions-packages` with the two
-tokens before applying. Enable their latest versions. The bootstrap
-mounts them only on the converge job, which also runs removal. Set the
-following in your private variables file. Omit `image_builder` to keep
-the default.
+`<prefix>-actions-dispatch` for the fine-grained token and
+`<prefix>-actions-packages` for the classic token before applying.
+Enable their latest versions. The bootstrap mounts them only on the
+converge job, which also runs removal, and writes both paths into
+the settings. Set the following in your private variables file.
 
 ```hcl
 github_actions = {
@@ -98,7 +109,7 @@ github_actions = {
 
 ## Select Google Cloud Build
 
-With the bootstrap, set `image_builder = "gcp_cloud_build"`. The module
+With the bootstrap, set `gcp_cloud_build = {}`. The module
 supplies its build account, source bucket and repository. No Actions
 credentials are required for a fresh installation.
 
@@ -108,7 +119,6 @@ in the instance settings. For example, on a Docker host keep
 
 ```yaml
 builder:
-  provider: gcp_cloud_build
   gcp_cloud_build:
     project: builds-project
     region: europe-west1
@@ -137,7 +147,7 @@ The builder needs no Cloud Run jobs or staging state bucket.
 ## Use local Buildx
 
 On a host with Docker and standalone Buildx installed, use
-`builder: {provider: buildx}`. This path needs neither Actions nor
+`builder: {buildx: {}}`. This path needs neither Actions nor
 Google credentials. Follow the [local example](install-local.md).
 
 ## Verify a change and recover
@@ -152,7 +162,7 @@ old build, bundle or cleanup still needs it. For example, when moving
 to Buildx, put the old `github_actions` mapping under the first list item.
 Keep its credentials and protected tag available. The Google Cloud module
 accepts earlier Actions configurations in `previous_actions`. When switching
-to Cloud Build, leave `github_actions` set until cleanup finishes.
+to Cloud Build, move the old `github_actions` value into that list.
 
 - A missing connection error names the settings to restore. Check the
   protected tag, workflow and package visibility and both token grants.
