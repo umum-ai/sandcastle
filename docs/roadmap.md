@@ -18,3 +18,6 @@ appears here once it is planned.
    - npm
    - Cargo
    - mise
+2. **More cloud providers.** Google Cloud is the first
+   [supported cloud](introduction/backends.md). Support for other
+   providers follows.

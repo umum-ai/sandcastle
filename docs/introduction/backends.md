@@ -21,7 +21,8 @@ The operator chooses the host and the builder separately in the
 | One Linux host with Docker | `local` | A data directory, the Docker daemon and an optional local registry for asset bundles | [Run Sandcastle on one Docker host](../how-to/install-local.md) |
 | Google Cloud | `gcp` | Cloud Run, Cloud Storage, Artifact Registry, Secret Manager and Cloud Scheduler, created by the bootstrap module | [Install Sandcastle on Google Cloud](../how-to/install-gcp.md) |
 
-Google Cloud is the only cloud host. To run the instance elsewhere,
+Google Cloud is the first cloud host. Other providers are on the
+[roadmap](../roadmap.md). To run the instance elsewhere today,
 [add a cloud adapter](../how-to/cloud-adapter.md) in the source.
 
 ## Service image builders
