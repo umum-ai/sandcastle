@@ -7,7 +7,7 @@
 
 /// Each suite: its package and its target, an example of that package, whose
 /// sources are in `examples/<target>/`.
-const SUITES: [(&str, &str); 2] = [("sandcastle-gcp", "contract"), ("sandcastle", "e2e")];
+const SUITES: [(&str, &str); 2] = [("sandcastle-gcp", "contract"), ("sandcastle-cli", "e2e")];
 
 /// One line for each way the members query's answer `metadata` would have the gate run a
 /// suite, or not build it.
@@ -70,7 +70,7 @@ mod tests {
         let e2e = serde_json::json!([target("example", "e2e", false)]);
         serde_json::json!({"packages": [
             {"name": "sandcastle-gcp", "targets": targets},
-            {"name": "sandcastle", "targets": e2e},
+            {"name": "sandcastle-cli", "targets": e2e},
         ]})
         .to_string()
     }

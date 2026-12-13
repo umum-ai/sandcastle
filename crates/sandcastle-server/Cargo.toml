@@ -4,7 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "REST, MCP and GitHub delivery server of Sandcastle"
 
 [dependencies]
 sandcastle-core.workspace = true
@@ -23,13 +27,13 @@ url.workspace = true
 
 [dev-dependencies]
 # The fault-injection points exist in the test builds only.
-sandcastle-core = { workspace = true, features = ["fault-injection"] }
+sandcastle-core = { path = "../sandcastle-core", features = ["fault-injection"] }
 anyhow.workspace = true
 async-trait.workspace = true
 http-body-util.workspace = true
-sandcastle-github.workspace = true
-sandcastle-iac.workspace = true
-sandcastle-local.workspace = true
+sandcastle-github = { path = "../sandcastle-github" }
+sandcastle-iac = { path = "../sandcastle-iac" }
+sandcastle-local = { path = "../sandcastle-local" }
 hcl-rs.workspace = true
 hmac.workspace = true
 tempfile.workspace = true

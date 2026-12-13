@@ -4,7 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Core records, operations and provider traits of Sandcastle"
 
 [dependencies]
 anyhow.workspace = true
@@ -25,7 +29,7 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [features]
 # Only test builds expose the named fault-injection points. The binary
-# stack-up builds (`cargo build -p sandcastle`) never enables it.
+# stack-up builds (`cargo build -p sandcastle-cli`) never enables it.
 fault-injection = []
 
 [dev-dependencies]

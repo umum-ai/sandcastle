@@ -431,7 +431,7 @@ for tool in cargo docker tofu buildx; do
 done
 docker info >/dev/null 2>&1 || { echo "stack-up: Docker is not reachable" >&2; exit 1; }
 
-cargo build --locked -p sandcastle >&2
+cargo build --locked -p sandcastle-cli >&2
 mkdir -p "$STACK_DIR"/{bin,logs,data}
 cp target/debug/sandcastle "$BIN"
 stack_scripts # bin/tools first: the registry is handled through it
