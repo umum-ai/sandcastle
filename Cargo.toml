@@ -11,6 +11,8 @@ rust-version = "1.92"
 license = "Apache-2.0"
 repository = "https://github.com/umum-ai/sandcastle"
 homepage = "https://umum-ai.github.io/sandcastle/"
+keywords = ["staging", "preview", "github", "opentofu", "terraform"]
+categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
 sandcastle-core = { path = "crates/sandcastle-core", version = "=0.1.2" }

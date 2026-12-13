@@ -3,6 +3,7 @@
 //! adopter's documents. What is published, and when, is `xtask`'s own tests' to hold.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_yaml::Value;
@@ -199,9 +200,10 @@ fn the_release_builds_every_target_natively_and_only_its_last_job_publishes() {
 #[test]
 fn the_formula_names_every_binary_of_the_release_with_its_checksum() {
     let dist = tempfile::tempdir().unwrap();
-    let sums: String = (BINARIES.iter().zip('a'..))
-        .map(|(name, c)| format!("{}  {name}\n", c.to_string().repeat(64)))
-        .collect();
+    let mut sums = String::new();
+    for (name, c) in BINARIES.iter().zip('a'..) {
+        writeln!(sums, "{}  {name}", c.to_string().repeat(64)).unwrap();
+    }
     std::fs::write(dist.path().join("SHA256SUMS"), sums).unwrap();
     let out = std::process::Command::new("scripts/publish-brew.sh")
         .current_dir(ROOT)
