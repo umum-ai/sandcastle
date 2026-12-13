@@ -35,7 +35,7 @@ impl Default for World<'_> {
             prek: "",
             test: "",
             lints: "[lints]\nworkspace = true\n",
-            suites: [("sandcastle-gcp", "contract"), ("sandcastle", "e2e")]
+            suites: [("sandcastle-gcp", "contract"), ("sandcastle-cli", "e2e")]
                 .map(|(package, suite)| suite_of(package, suite, "example", false)),
             start: None,
         }
@@ -214,7 +214,7 @@ fn no_test_is_run_where_a_suite_that_reaches_outside_would_be_one() {
     let [contract, e2e] = World::default().suites;
     for suites in [
         [suite_of("sandcastle-gcp", "contract", "test", true), e2e],
-        [contract, suite_of("sandcastle", "e2e", "example", true)],
+        [contract, suite_of("sandcastle-cli", "e2e", "example", true)],
     ] {
         let dir = tempfile::tempdir().unwrap();
         lines(dir.path(), "a/src/lib.rs", 501);

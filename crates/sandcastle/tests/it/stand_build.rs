@@ -1,6 +1,6 @@
 //! Only test builds enable the `sandcastle-core` feature `fault-injection`.
 //! Check Cargo's feature resolution for the binary built by `stack-up`
-//! (`cargo build -p sandcastle`) without compiling or starting it.
+//! (`cargo build -p sandcastle-cli`) without compiling or starting it.
 
 use std::process::Command;
 
@@ -22,7 +22,7 @@ fn features(args: &[&str]) -> String {
 
 #[test]
 fn the_binary_stack_up_builds_has_no_fault_injection_point() {
-    let stand = features(&["-p", "sandcastle", "-e", "no-dev,features"]);
+    let stand = features(&["-p", "sandcastle-cli", "-e", "no-dev,features"]);
     assert!(stand.contains("sandcastle-core v"), "{stand}");
     assert!(!stand.contains("fault-injection"), "{stand}");
     // the tests that stop executions do enable it: the check sees it

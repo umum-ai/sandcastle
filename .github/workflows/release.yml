@@ -48,7 +48,7 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           install_args: rust
-      - run: cargo build --release --locked -p sandcastle --target aarch64-apple-darwin
+      - run: cargo build --release --locked -p sandcastle-cli --target aarch64-apple-darwin
       - run: mkdir dist && cp target/aarch64-apple-darwin/release/sandcastle "$ASSET"
       - name: it answers its version
         run: test "$("$ASSET" --version)" = "sandcastle ${{ needs.check.outputs.version }}"
@@ -143,15 +143,17 @@ jobs:
   publish:
     needs: [check, macos, linux]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: write
       packages: write
+      # crates.io and npm trust this workflow by its OIDC token: no stored registry token
+      id-token: write
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
         with:
-          install_args: rust crane
+          install_args: rust crane node
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -166,3 +168,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - run: cat dist/SHA256SUMS && tar -tzf dist/sandcastle-docs.tar.gz
+      # The package managers follow the published release (engineering/release.md#channels).
+      # A rehearsal packs each one and uploads nothing.
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: crates
+        if: github.ref_type == 'tag'
+      - run: scripts/publish-crates.sh ${{ github.ref_type != 'tag' && '--dry-run' || '' }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates.outputs.token }}
+      - run: scripts/publish-npm.sh dist ${{ github.ref_type != 'tag' && '--dry-run' || '' }}
+      - run: scripts/publish-brew.sh dist ${{ github.ref_type != 'tag' && '--dry-run' || '' }}
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

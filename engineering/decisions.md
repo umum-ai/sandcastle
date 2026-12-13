@@ -212,3 +212,14 @@ Its order is the order of the work. The [changelog](../docs/changelog.md)
 lists what each release changed. A release moves the roadmap items it
 ships to the changelog. GitHub issues track faults and feature requests,
 apart from the planned work. Both pages stay in the handbook.
+
+## 36. Releases and their channels
+
+Tag and publish a release only when the owner asks for that release.
+[Decision 26](#26-initial-release) gave no standing permission.
+
+A release reaches GitHub releases, npm as `@umum-ai/sandcastle`,
+crates.io as `sandcastle-cli` with the crates it depends on, and the
+Homebrew tap `umum-ai/homebrew-tap`. mise installs from the GitHub
+release and needs no registry entry. Publish to npm and crates.io through
+trusted publishing, without a stored registry token. Sign no macOS binary.
