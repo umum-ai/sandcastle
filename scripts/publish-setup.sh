@@ -3,6 +3,7 @@
 # Both registries trust a workflow only for a package that exists. This publishes
 # <version>-dev of every package with the owner's short-lived tokens, then lets
 # .github/workflows/release.yml publish the releases without a stored token.
+# crates.io takes the whole setup from its token. npm leaves two steps to a person.
 # Each part runs when its token is set and can be repeated.
 # usage: NPM_TOKEN=… CARGO_REGISTRY_TOKEN=… publish-setup.sh <dist>
 #        <dist> holds the three binaries of a rehearsal of this commit.
@@ -21,10 +22,14 @@ if [[ -n ${NPM_TOKEN:-} ]]; then
     (umask 077 && echo "//registry.npmjs.org/:_authToken=$NPM_TOKEN" >"$work/npmrc")
     export NPM_CONFIG_USERCONFIG="$work/npmrc"
     SANDCASTLE_VERSION="$version-dev" scripts/publish-npm.sh "$dist"
-    for package in sandcastle sandcastle-darwin-arm64 sandcastle-linux-x64 sandcastle-linux-arm64; do
-        npm trust github "@umum-ai/$package" --file "$workflow" --repository "$repository" --yes ||
-            echo "check https://www.npmjs.com/package/@umum-ai/$package/access: is $workflow trusted there?" >&2
-    done
+    # npm only stages what a token publishes and lets no token change who is trusted.
+    cat <<STEPS
+npm holds the four packages as staged versions. In a session of \`npm login\`, with 2FA:
+  npm stage list                    # then, for each id: npm stage approve <id>
+  for package in sandcastle sandcastle-darwin-arm64 sandcastle-linux-x64 sandcastle-linux-arm64; do
+    npm trust github "@umum-ai/\$package" --file $workflow --repository $repository --allow-publish --yes
+  done
+STEPS
 fi
 
 if [[ -n ${CARGO_REGISTRY_TOKEN:-} ]]; then

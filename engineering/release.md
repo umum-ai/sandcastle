@@ -112,18 +112,24 @@ binaries of a rehearsal of the same commit.
    ```
 
 2. Create the npm organization `umum-ai` and a granular access token
-   with read and write access to its packages. On crates.io create a
-   token with the scopes `publish-new` and `trusted-publishing`.
-   Let both expire within a day.
+   with read and write access to its packages and the two-factor bypass.
+   On crates.io create a token with the scopes `publish-new` and
+   `trusted-publishing`. Let both expire within a day.
 3. Run the setup. Either token alone sets up its own registry.
 
    ```sh
    NPM_TOKEN=<token> CARGO_REGISTRY_TOKEN=<token> scripts/publish-setup.sh dist
    ```
 
-4. Check that every npm package and crate lists `release.yml` of
+   crates.io accepts five new crates at once and then one every ten
+   minutes. Run the setup again at the time its refusal names.
+4. npm only stages what a token publishes, and no token can change a
+   trusted publisher. The script prints the commands for both steps.
+   Run them in a session of `npm login`. Approve each staged version
+   and register `release.yml` for each of the four packages.
+5. Check that every npm package and crate lists `release.yml` of
    `umum-ai/sandcastle` as a trusted publisher. The script names each
-   page it could not configure. Then revoke both tokens.
+   crate page it could not configure. Then revoke both tokens.
 
 Add a package or crate to its publishing script and to the setup, and
 run the setup again before the release that first ships it.
