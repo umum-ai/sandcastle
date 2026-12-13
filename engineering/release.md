@@ -4,8 +4,8 @@ The [workspace version](../Cargo.toml) controls the tag, archive directory
 and current Store recording. The [workflow](../.github/workflows/release.yml)
 rejects a mismatched tag before building. Use a branch for rehearsal.
 **Pushing a matching tag publishes the release.** Check authorization
-before tagging. [Decision 26](decisions.md#26-initial-release) granted
-tag permission only for the original program.
+before tagging. Under [decision 36](decisions.md#36-releases-and-their-channels)
+the owner requests each release.
 
 ## Upgrade checks
 
@@ -74,6 +74,60 @@ under `sandcastle-<version>/`. Check both names of
 Use `crane digest --platform linux/amd64 ghcr.io/umum-ai/sandcastle:<version>`
 for the manifest the Google Cloud bootstrap needs.
 
+## Channels
+
+After the GitHub release, the publish job runs one script per package
+manager. Each skips what its registry already holds, so rerun a failed
+job whole. A rehearsal passes `--dry-run`. It packs and builds every
+crate and npm package, prints the formula and uploads nothing.
+
+| Script | Publishes | Authorized by |
+| --- | --- | --- |
+| [publish-crates.sh](../scripts/publish-crates.sh) | `sandcastle-cli` and the six crates it depends on, in dependency order | crates.io trusted publishing |
+| [publish-npm.sh](../scripts/publish-npm.sh) | One npm package per platform binary and `@umum-ai/sandcastle`, which [runs](../scripts/npm/sandcastle.js) the installed one | npm trusted publishing |
+| [publish-brew.sh](../scripts/publish-brew.sh) | `Formula/sandcastle.rb` in `umum-ai/homebrew-tap`, with the release's addresses and checksums | The repository secret `HOMEBREW_TAP_TOKEN`, a fine-grained token with Contents write on the tap alone |
+
+A published crate or npm version is permanent. Correct a defect in the
+next version. A version with a hyphen goes to the npm tag `dev` and
+never to the tap. A crate must build alone from crates.io. Declare each
+feature it uses instead of relying on another member to enable it.
+The rehearsal catches a missing one.
+
+### Set up the channels
+
+Both registries trust a workflow only for a package that exists.
+[publish-setup.sh](../scripts/publish-setup.sh) creates each package
+once as `<version>-dev` and registers `release.yml` as its trusted
+publisher. The owner supplies short-lived tokens and runs it with the
+binaries of a rehearsal of the same commit.
+
+1. Run a rehearsal and collect its binaries. Replace `<run>` with the
+   run ID that `gh run list` shows.
+
+   ```sh
+   gh workflow run release.yml --ref <branch>
+   gh run list --workflow release.yml --limit 1
+   gh run download <run> --dir rehearsal
+   mkdir dist && find rehearsal -type f -name 'sandcastle-*-*' -exec cp {} dist/ \;
+   ```
+
+2. Create the npm organization `umum-ai` and a granular access token
+   with read and write access to its packages. On crates.io create a
+   token with the scopes `publish-new` and `trusted-publishing`.
+   Let both expire within a day.
+3. Run the setup. Either token alone sets up its own registry.
+
+   ```sh
+   NPM_TOKEN=<token> CARGO_REGISTRY_TOKEN=<token> scripts/publish-setup.sh dist
+   ```
+
+4. Check that every npm package and crate lists `release.yml` of
+   `umum-ai/sandcastle` as a trusted publisher. The script names each
+   page it could not configure. Then revoke both tokens.
+
+Add a package or crate to its publishing script and to the setup, and
+run the setup again before the release that first ships it.
+
 ## Roadmap and changelog
 
 [Decision 35](decisions.md#35-roadmap-changelog-and-issues) separates
@@ -91,7 +145,8 @@ whether to upgrade. Leave internal work out.
 
 ## Start the next version
 
-In the first change after release, bump `workspace.package.version`,
-update the workspace lockfile and point both [shipped skills](../skills/)
+In the first change after release, bump `workspace.package.version` and
+the version of each member under `workspace.dependencies`. Cargo refuses
+to build while they differ. Update the workspace lockfile and point both [shipped skills](../skills/)
 at the new handbook tag. Run `mise run record` for the new version and
 commit its directory. Verify that the released directory did not change.

@@ -18,11 +18,11 @@ RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS build
 COPY --from=plan /src/recipe.json recipe.json
-RUN cargo chef cook --release --locked -p sandcastle --recipe-path recipe.json
+RUN cargo chef cook --release --locked -p sandcastle-cli --recipe-path recipe.json
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY xtask xtask
-RUN cargo build --release --locked -p sandcastle
+RUN cargo build --release --locked -p sandcastle-cli
 
 FROM scratch AS binary
 COPY --from=build /src/target/release/sandcastle /sandcastle

@@ -163,7 +163,8 @@ fn the_release_builds_every_target_natively_and_only_its_last_job_publishes() {
     for (name, job) in jobs.as_mapping().unwrap() {
         let writes = job["permissions"].as_mapping().unwrap().values();
         let writes = writes.filter(|access| *access == "write").count();
-        assert_eq!(writes, if name == "publish" { 2 } else { 0 }, "{name:?}");
+        // the release, the image and the OIDC token crates.io and npm trust
+        assert_eq!(writes, if name == "publish" { 3 } else { 0 }, "{name:?}");
         for step in job["steps"].as_sequence().unwrap() {
             assert_eq!(step["with"]["push"], Value::Null, "{name:?}");
         }
@@ -183,6 +184,44 @@ fn the_release_builds_every_target_natively_and_only_its_last_job_publishes() {
         steps(&release, "publish").iter().filter(publishes).count(),
         1
     );
+    // each package manager follows it, and a rehearsal uploads to none
+    let rehearsed = "${{ github.ref_type != 'tag' && '--dry-run' || '' }}";
+    let channels: Vec<_> = steps(&release, "publish")
+        .iter()
+        .skip_while(|step| !publishes(step))
+        .filter_map(|step| step["run"].as_str()?.strip_prefix("scripts/publish-"))
+        .collect();
+    let expected = ["crates.sh", "npm.sh dist", "brew.sh dist"].map(|c| format!("{c} {rehearsed}"));
+    assert_eq!(channels, expected);
+}
+
+/// The formula gives Homebrew each binary of the release by its checksum.
+#[test]
+fn the_formula_names_every_binary_of_the_release_with_its_checksum() {
+    let dist = tempfile::tempdir().unwrap();
+    let sums: String = (BINARIES.iter().zip('a'..))
+        .map(|(name, c)| format!("{}  {name}\n", c.to_string().repeat(64)))
+        .collect();
+    std::fs::write(dist.path().join("SHA256SUMS"), sums).unwrap();
+    let out = std::process::Command::new("scripts/publish-brew.sh")
+        .current_dir(ROOT)
+        .args([dist.path().to_str().unwrap(), "--dry-run"])
+        .env("SANDCASTLE_VERSION", "1.2.3")
+        .output()
+        .unwrap();
+    let formula = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for (name, c) in BINARIES.iter().zip('a'..) {
+        let url = format!(
+            "url \"https://github.com/umum-ai/sandcastle/releases/download/v1.2.3/{name}\"\n"
+        );
+        let sum = format!("      sha256 \"{}\"\n", c.to_string().repeat(64));
+        assert!(formula.contains(&(url + &sum)), "{formula}");
+    }
 }
 
 #[test]

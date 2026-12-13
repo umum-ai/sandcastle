@@ -4,8 +4,43 @@ Use the CLI to work with an existing instance or to set up a new one. For an
 existing instance, ask the operator for its URL and release version. The same
 binary runs the server on Linux.
 
-A GitHub release is the only way to install today. Homebrew, npm, Cargo
-and mise are on the [roadmap](../roadmap.md).
+## Use a package manager
+
+Run one of these commands. Homebrew, npm and mise install the binary of
+a release for macOS on Apple silicon or for Linux on x86-64 or Arm (64-bit).
+Cargo builds the same version from source and needs Rust 1.92 or later.
+
+```sh
+brew install umum-ai/tap/sandcastle
+```
+
+```sh
+npm install --global @umum-ai/sandcastle
+```
+
+```sh
+cargo install --locked sandcastle-cli
+```
+
+```sh
+mise use --global github:umum-ai/sandcastle
+```
+
+Check the result with `sandcastle --version`. Update with the same tool,
+for example `brew upgrade sandcastle`.
+
+Each command installs the newest release. To match your team's instance,
+name its version. Homebrew offers only the newest one.
+
+```sh
+npm install --global @umum-ai/sandcastle@0.1.2
+cargo install --locked sandcastle-cli@0.1.2
+mise use --global github:umum-ai/sandcastle@0.1.2
+```
+
+npm and Cargo carry the releases after 0.1.1. For an earlier release, for
+another platform's file or to run an instance, download the release as
+described below.
 
 ## Download one release
 

@@ -84,7 +84,7 @@ done
 } >"$S/github-tokens"
 bin="${SANDCASTLE_BIN:-}"
 if [[ -z "$bin" ]]; then
-  cargo build --locked -p sandcastle >&2 || die "could not build sandcastle"
+  cargo build --locked -p sandcastle-cli >&2 || die "could not build sandcastle"
   bin="$ROOT/target/debug/sandcastle"
 fi
 # the approver's CLI runs this copy (gcp_scripts)

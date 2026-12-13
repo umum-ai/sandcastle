@@ -2058,7 +2058,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "sandcastle"
+name = "sandcastle-cli"
 version = "0.1.2"
 dependencies = [
  "anyhow",

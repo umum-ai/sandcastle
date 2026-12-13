@@ -205,7 +205,7 @@ fn ci_stopped_among_its_tests(root: &Path) -> Verdict {
     };
     let packages = [
         package("sandcastle-gcp", "contract"),
-        package("sandcastle", "e2e"),
+        package("sandcastle-cli", "e2e"),
     ];
     let artifact = serde_json::json!({
         "reason": "compiler-artifact",

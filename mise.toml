@@ -12,6 +12,8 @@ jq = "1.8.2"
 prek = "0.6.1"
 # The commit hook `hadolint` runs it from the PATH.
 hadolint = "2.15.1"
+# The release packs and publishes the npm packages (scripts/publish-npm.sh).
+node = "24.24.0"
 
 # The tests while you work, with a filter: `mise run test:unit -- <filter>`. They run through the
 # gate's entry and its budgets: each test killed and failed at TEST_BUDGET_SECONDS (default 20), the whole

@@ -1,10 +1,20 @@
 [package]
-name = "sandcastle"
+# crates.io already has another `sandcastle`; the library and the binary keep the name.
+name = "sandcastle-cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Throwaway staging environments for changes across several GitHub repositories"
+
+[lib]
+name = "sandcastle"
+
+[[bin]]
+name = "sandcastle"
+path = "src/main.rs"
 
 [dependencies]
 async-trait.workspace = true
@@ -28,13 +38,13 @@ url.workspace = true
 [dev-dependencies]
 # The acceptance harness of sandcastle-server (tests/it/common), shared by path:
 # what it uses, and the fault-injection points it arms.
-sandcastle-core = { workspace = true, features = ["fault-injection"] }
+sandcastle-core = { path = "../sandcastle-core", features = ["fault-injection"] }
 # HTTP Basic, on the links to full output
 base64.workspace = true
 # the archive of the documents, unpacked
 flate2.workspace = true
 tar.workspace = true
-sandcastle-gcp = { workspace = true, features = ["double"] }
+sandcastle-gcp = { path = "../sandcastle-gcp", features = ["double"] }
 hcl-rs.workspace = true
 http-body-util.workspace = true
 jsonwebtoken.workspace = true

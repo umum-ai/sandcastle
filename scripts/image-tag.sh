@@ -10,7 +10,7 @@
 # The inputs are the manifests, the lock file, each crate's and xtask's code,
 # the skills, the demo's repositories, the recipe and its workflow. The tests
 # and the examples of the crates and of xtask are none: the recipe builds the
-# product's binary alone (cargo build --release -p sandcastle), which reads no
+# product's binary alone (cargo build --release -p sandcastle-cli), which reads no
 # file of them. A directory of that name inside src is code, so an input.
 # Nor is what the manifest of a crate or of xtask says for them alone: its
 # development dependencies and its targets of examples, tests and benches.
