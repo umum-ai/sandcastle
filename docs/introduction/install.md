@@ -4,6 +4,9 @@ Use the CLI to work with an existing instance or to set up a new one. For an
 existing instance, ask the operator for its URL and release version. The same
 binary runs the server on Linux.
 
+A GitHub release is the only way to install today. Homebrew, npm, Cargo
+and mise are on the [roadmap](../roadmap.md).
+
 ## Download one release
 
 Choose a version on the [releases page](https://github.com/umum-ai/sandcastle/releases).
@@ -56,7 +59,7 @@ The version should match the release tag without its leading `v`. If it
 differs, check `command -v sandcastle` for a previous installation. Include
 the same `PATH` setting in each shell where you use the CLI.
 
-If you already have an instance, [create your first staging](../tutorials/first-staging.md).
+If you already have an instance, continue with the [quick start](quick-start.md).
 
 ## Prepare to run an instance
 
@@ -68,4 +71,4 @@ tar -xzf sandcastle-docs.tar.gz
 ```
 
 Enter the extracted `sandcastle-<version>` directory and follow the guide
-for [one Docker host](install-local.md) or [Google Cloud](install-gcp.md).
+for [one Docker host](../how-to/install-local.md) or [Google Cloud](../how-to/install-gcp.md).

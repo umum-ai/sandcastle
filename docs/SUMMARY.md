@@ -1,6 +1,11 @@
 # Summary
 
-[Start here](index.md)
+# Introduction
+
+- [Overview](index.md)
+- [Install the CLI](introduction/install.md)
+- [Quick start](introduction/quick-start.md)
+- [Supported backends](introduction/backends.md)
 
 # Tutorials
 
@@ -8,7 +13,6 @@
 
 # How-to guides
 
-- [Install the CLI](how-to/install-cli.md)
 - [Run Sandcastle on a Linux host](how-to/install-local.md)
 - [Install on Google Cloud](how-to/install-gcp.md)
 - [Choose a service image builder](how-to/image-builders.md)
@@ -30,3 +34,8 @@
 
 - [The life of a staging](concepts/lifecycle.md)
 - [Security and trust](concepts/security.md)
+
+# Project
+
+- [Roadmap](roadmap.md)
+- [Changelog](changelog.md)

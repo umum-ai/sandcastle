@@ -4,7 +4,7 @@ You will deploy the default branches of your team's services, check what
 actually ran and remove the deployment. This creates real resources. On a
 cloud instance they can cost money until teardown succeeds.
 
-You need the [CLI](../how-to/install-cli.md), your instance URL and a GitHub
+You need the [CLI](../introduction/install.md), your instance URL and a GitHub
 account in the approved config's `allow` list. If you're installing the
 instance, finish the config approval in the [local](../how-to/install-local.md)
 or [Google Cloud](../how-to/install-gcp.md) guide first. Have an approver

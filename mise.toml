@@ -49,5 +49,5 @@ run = "bash scripts/book.sh"
 description = "Build the handbook and check the public prose with the repository's Vale rules"
 run = """
 bash scripts/book.sh &&
-vale --no-global --config=vale.ini README.md docs/SUMMARY.md docs/index.md docs/tutorials docs/how-to docs/reference docs/concepts skills/*/SKILL.md
+vale --no-global --config=vale.ini README.md docs skills/*/SKILL.md
 """

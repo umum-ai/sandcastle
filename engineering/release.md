@@ -67,12 +67,27 @@ before retrying. The final request can succeed even if the reply is lost.
 | Unpublished and a code or workflow fix is needed | Remove the draft and tag after confirming their state. Fix the problem and rehearse again with the same version. |
 | Published | Never replace assets or move the tag. A rerun only verifies the files and image names. Correct defects in the next version. |
 
-Verify anonymously. Follow the [CLI installation](../docs/how-to/install-cli.md)
+Verify anonymously. Follow the [CLI installation](../docs/introduction/install.md)
 to check the checksums and version, and unpack `sandcastle-docs.tar.gz`
 under `sandcastle-<version>/`. Check both names of
 `ghcr.io/umum-ai/sandcastle` on `linux/amd64` and `linux/arm64`.
 Use `crane digest --platform linux/amd64 ghcr.io/umum-ai/sandcastle:<version>`
 for the manifest the Google Cloud bootstrap needs.
+
+## Roadmap and changelog
+
+[Decision 35](decisions.md#35-roadmap-changelog-and-issues) separates
+planned work from released work. The change that completes a
+[roadmap](../docs/roadmap.md) item appends **done** to it and leaves it
+in place. Before implementing an item, make its entry state the outcome
+a user will see.
+
+In the release commit, add the version's section at the top of the
+[changelog](../docs/changelog.md). Move each **done** item there and
+renumber the rest in the same order. Add the user-visible fixes and
+changes that had no roadmap item. Find them in the issues closed and
+pull requests merged since the previous tag. Write for a user choosing
+whether to upgrade. Leave internal work out.
 
 ## Start the next version
 

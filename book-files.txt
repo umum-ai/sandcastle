@@ -38,13 +38,16 @@ docs/concepts/lifecycle.md
 docs/concepts/security.md
 docs/how-to/cloud-adapter.md
 docs/how-to/image-builders.md
-docs/how-to/install-cli.md
 docs/how-to/install-gcp.md
 docs/how-to/install-local.md
 docs/how-to/operations.md
 docs/how-to/roots.md
 docs/how-to/stack.md
+docs/changelog.md
 docs/index.md
+docs/introduction/backends.md
+docs/introduction/install.md
+docs/introduction/quick-start.md
 docs/reference/commands.md
 docs/reference/configuration.md
 docs/reference/errors.md
@@ -52,6 +55,7 @@ docs/reference/mcp.md
 docs/reference/rest.md
 docs/reference/results.md
 docs/reference/sandcastle.yaml
+docs/roadmap.md
 docs/tutorials/first-staging.md
 scripts/book.sh
 skills/adopt-sandcastle/SKILL.md

@@ -203,3 +203,12 @@ Buildx. Name the builder once in the instance settings. Missing access
 must never select another builder. Google Cloud is the current default
 and only cloud adapter. Local operation remains available. Asset exports
 and builds of Sandcastle itself are separate.
+
+## 35. Roadmap, changelog and issues
+
+Work from the documentation to the implementation. The handbook's
+[roadmap](../docs/roadmap.md) is a numbered list of planned changes.
+Its order is the order of the work. The [changelog](../docs/changelog.md)
+lists what each release changed. A release moves the roadmap items it
+ships to the changelog. GitHub issues track faults and feature requests,
+apart from the planned work. Both pages stay in the handbook.
