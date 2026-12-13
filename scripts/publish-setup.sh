@@ -22,10 +22,9 @@ if [[ -n ${NPM_TOKEN:-} ]]; then
     (umask 077 && echo "//registry.npmjs.org/:_authToken=$NPM_TOKEN" >"$work/npmrc")
     export NPM_CONFIG_USERCONFIG="$work/npmrc"
     SANDCASTLE_VERSION="$version-dev" scripts/publish-npm.sh "$dist"
-    # npm only stages what a token publishes and lets no token change who is trusted.
+    # npm lets no token change who is trusted. A new package appears after some minutes.
     cat <<STEPS
-npm holds the four packages as staged versions. In a session of \`npm login\`, with 2FA:
-  npm stage list                    # then, for each id: npm stage approve <id>
+The four packages are published. In a session of \`npm login\`, with 2FA:
   for package in sandcastle sandcastle-darwin-arm64 sandcastle-linux-x64 sandcastle-linux-arm64; do
     npm trust github "@umum-ai/\$package" --file $workflow --repository $repository --allow-publish --yes
   done

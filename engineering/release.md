@@ -123,10 +123,10 @@ binaries of a rehearsal of the same commit.
 
    crates.io accepts five new crates at once and then one every ten
    minutes. Run the setup again at the time its refusal names.
-4. npm only stages what a token publishes, and no token can change a
-   trusted publisher. The script prints the commands for both steps.
-   Run them in a session of `npm login`. Approve each staged version
-   and register `release.yml` for each of the four packages.
+4. No npm token can change a trusted publisher. The script prints the
+   command that registers `release.yml` for each of the four packages.
+   Run it in a session of `npm login`. A new package takes some minutes
+   to appear. Until then a second run of the setup fails with 409.
 5. Check that every npm package and crate lists `release.yml` of
    `umum-ai/sandcastle` as a trusted publisher. The script names each
    crate page it could not configure. Then revoke both tokens.
