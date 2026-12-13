@@ -93,7 +93,9 @@ impl Releases for Gh {
     fn draft(&self, tag: &str) -> Result<(), String> {
         let what = ["release", "create", tag, "--title", tag];
         let how = ["--draft", "--verify-tag", "--generate-notes"];
-        run("gh", what.iter().chain(&how)).map(drop)
+        // a prerelease never becomes the repository's latest release
+        let pre = tag.contains('-').then_some("--prerelease");
+        run("gh", what.iter().chain(&how).chain(&pre)).map(drop)
     }
 
     fn upload(&self, tag: &str, file: &Path) -> Result<(), String> {

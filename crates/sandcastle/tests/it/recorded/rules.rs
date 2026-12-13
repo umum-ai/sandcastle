@@ -131,6 +131,9 @@ fn the_previous_release_is_the_highest_below_and_none_older_is_read() {
     assert_eq!(reads("0.1.0"), ["0.1.0"]);
     assert_eq!(reads("0.11.0"), ["0.10.0", "0.11.0"]);
     assert_eq!(reads("0.10.0"), ["0.2.0", "0.10.0"]);
+    std::fs::create_dir(tree.path().join("0.10.1-dev.2")).unwrap();
+    assert_eq!(reads("0.10.1-dev.2"), ["0.10.0", "0.10.1-dev.2"]);
+    assert_eq!(reads("0.10.1"), ["0.10.0", "0.10.1"]);
 }
 
 /// The previous release's staging is destroyed from its own directory, with

@@ -5,7 +5,7 @@ members = ["crates/*", "xtask"]
 [workspace.package]
 # A release's tag is compared with this version. crates.io needs it again on each
 # member below: scripts/publish-crates.sh fails when they differ.
-version = "0.1.2"
+version = "0.1.2-dev.2"
 edition = "2024"
 rust-version = "1.92"
 license = "Apache-2.0"
@@ -15,12 +15,12 @@ keywords = ["staging", "preview", "github", "opentofu", "terraform"]
 categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
-sandcastle-core = { path = "crates/sandcastle-core", version = "=0.1.2" }
-sandcastle-server = { path = "crates/sandcastle-server", version = "=0.1.2" }
-sandcastle-local = { path = "crates/sandcastle-local", version = "=0.1.2" }
-sandcastle-github = { path = "crates/sandcastle-github", version = "=0.1.2" }
-sandcastle-iac = { path = "crates/sandcastle-iac", version = "=0.1.2" }
-sandcastle-gcp = { path = "crates/sandcastle-gcp", version = "=0.1.2" }
+sandcastle-core = { path = "crates/sandcastle-core", version = "=0.1.2-dev.2" }
+sandcastle-server = { path = "crates/sandcastle-server", version = "=0.1.2-dev.2" }
+sandcastle-local = { path = "crates/sandcastle-local", version = "=0.1.2-dev.2" }
+sandcastle-github = { path = "crates/sandcastle-github", version = "=0.1.2-dev.2" }
+sandcastle-iac = { path = "crates/sandcastle-iac", version = "=0.1.2-dev.2" }
+sandcastle-gcp = { path = "crates/sandcastle-gcp", version = "=0.1.2-dev.2" }
 anyhow = "1"
 async-trait = "0.1"
 # The GitHub App's RSA key pair the stand makes (rustls brings it already).
