@@ -12,7 +12,7 @@ or cloud bootstrap. If you only need to use someone else's instance,
 
 ## Prepare the host
 
-[Install the CLI and unpack the archive](install-cli.md) on the host.
+[Install the CLI and unpack the archive](../introduction/install.md) on the host.
 Run the commands below as the service account from the extracted directory.
 You need a mounted `/proc`, a local Docker daemon, the standalone `buildx`
 executable, OpenTofu, `openssl`, `curl` and a browser that can reach the

@@ -232,7 +232,7 @@ the result. The `unlock` command only handles locks.
 
 ## Upgrade one release at a time
 
-Check the server version and [verify the next release's downloads](install-cli.md).
+Check the server version and [verify the next release's downloads](../introduction/install.md).
 Each release can read the previous release's records and destroy its
 stagings with their original infrastructure binaries. Skipping releases
 and downgrading are unsupported.

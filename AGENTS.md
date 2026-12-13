@@ -6,7 +6,8 @@ for the area you change.
 
 - Before changing behavior, settings or interfaces, check the
   [owner's decisions](engineering/decisions.md) and
-  [open questions](engineering/assumptions.md).
+  [open questions](engineering/assumptions.md). Planned work starts from
+  the first open item of the [roadmap](docs/roadmap.md).
 - For tests and stand fixtures, start with the [test guide](engineering/testing.md).
   For records, packaging and version changes, use the [release guide](engineering/release.md).
 - Keep user instructions in the [handbook](docs/SUMMARY.md) and shipped MCP

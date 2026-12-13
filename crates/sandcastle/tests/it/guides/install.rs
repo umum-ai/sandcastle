@@ -33,7 +33,7 @@ const EXAMPLE: &str = "docs/reference/sandcastle.yaml";
 /// name there.
 #[test]
 fn the_install_guide_downloads_the_assets_of_the_release() {
-    let guide = read("docs/how-to/install-cli.md");
+    let guide = read("docs/introduction/install.md");
     assert!(guide.contains("](https://github.com/umum-ai/sandcastle/releases)"));
     let mut named = BTreeSet::new();
     for (fence, body) in parts(&guide) {

@@ -7,7 +7,7 @@ instead.
 
 ## Before you start
 
-[Install the CLI and unpack the archive](install-cli.md). Work from the
+[Install the CLI and unpack the archive](../introduction/install.md). Work from the
 extracted directory in one shell. You also need `gcloud`, OpenTofu 1.13 or
 later (`tofu`), `crane`, `openssl`, `curl` and a browser on the same machine.
 A human operator handles the six steps below. An agent can prepare the
