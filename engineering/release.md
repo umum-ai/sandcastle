@@ -9,8 +9,8 @@ the owner requests each release.
 
 ## Upgrade checks
 
-Only tagged releases establish baselines; a prerelease's recording is
-never one. Support upgrades one release
+Only tagged releases establish baselines. A prerelease records into its
+release's directory, `recorded/<major.minor.patch>/`, and is never one. Support upgrades one release
 at a time. Keep journal changes additive so an old execution can finish
 during an upgrade and its successor can resume from the recorded bundle.
 

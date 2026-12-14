@@ -23,8 +23,15 @@ use sandcastle_local::store::FsStore;
 
 use crate::stand::ROOT;
 
-/// The version of the code under test.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The release of the code under test: a prerelease (`0.1.2-dev.2`) records
+/// into its release's directory (`0.1.2`) and is never a baseline.
+pub const VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_PATCH"),
+);
 
 /// Files by their paths under a directory.
 pub type Files = BTreeMap<String, Vec<u8>>;
@@ -182,19 +189,11 @@ pub fn records(dir: &Path, adapter: Adapter) -> Files {
 
 /// The versions whose recordings in `tree` the code of `version` reads: its
 /// own and the previous release's, the highest below it, when there is one.
-/// A prerelease (`0.1.2-dev.2`) is no release: it is never the previous one,
-/// and it reads the release before its own (`0.1.1`).
 pub fn read_by(tree: &Path, version: &str) -> Vec<String> {
-    let release = |v: &str| {
-        v.split_once('-')
-            .map_or(v, |(release, _)| release)
-            .to_owned()
-    };
     let number = |v: &str| -> Vec<u64> { v.split('.').map(|n| n.parse().unwrap()).collect() };
     let entries = fs::read_dir(tree).into_iter().flatten();
     let versions = entries.map(|e| e.unwrap().file_name().into_string().unwrap());
-    let released = versions.filter(|v| !v.contains('-'));
-    let before = released.filter(|v| number(v) < number(&release(version)));
+    let before = versions.filter(|v| number(v) < number(version));
     let previous = before.max_by_key(|v| number(v));
     previous.into_iter().chain([version.to_owned()]).collect()
 }
