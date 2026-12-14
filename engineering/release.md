@@ -9,7 +9,8 @@ the owner requests each release.
 
 ## Upgrade checks
 
-Only tagged releases establish baselines. Support upgrades one release
+Only tagged releases establish baselines; a prerelease's recording is
+never one. Support upgrades one release
 at a time. Keep journal changes additive so an old execution can finish
 during an upgrade and its successor can resume from the recorded bundle.
 
@@ -88,8 +89,9 @@ crate and npm package, prints the formula and uploads nothing.
 | [publish-brew.sh](../scripts/publish-brew.sh) | `Formula/sandcastle.rb` in `umum-ai/homebrew-tap`, with the release's addresses and checksums | The repository secret `HOMEBREW_TAP_TOKEN`, a fine-grained token with Contents write on the tap alone |
 
 A published crate or npm version is permanent. Correct a defect in the
-next version. A version with a hyphen goes to the npm tag `dev` and
-never to the tap. A crate must build alone from crates.io. Declare each
+next version. A version with a hyphen is a prerelease: its GitHub
+release is marked so and never becomes the latest, it goes to the npm
+tag `dev`, and it never reaches the tap. A crate must build alone from crates.io. Declare each
 feature it uses instead of relying on another member to enable it.
 The rehearsal catches a missing one.
 

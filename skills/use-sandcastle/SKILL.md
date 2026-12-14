@@ -224,7 +224,7 @@ the operator. With permission, `sandcastle drift-plan` requests a fresh plan
 and `sandcastle drift-plan <run> <root>` reads one root's output.
 
 For equivalent calls and recovery procedures, see the
-[MCP tools](https://github.com/umum-ai/sandcastle/blob/v0.1.2/docs/reference/mcp.md),
-[REST API](https://github.com/umum-ai/sandcastle/blob/v0.1.2/docs/reference/rest.md),
-[CLI](https://github.com/umum-ai/sandcastle/blob/v0.1.2/docs/reference/commands.md)
-and [operations guide](https://github.com/umum-ai/sandcastle/blob/v0.1.2/docs/how-to/operations.md).
+[MCP tools](https://github.com/umum-ai/sandcastle/blob/v0.1.2-dev.2/docs/reference/mcp.md),
+[REST API](https://github.com/umum-ai/sandcastle/blob/v0.1.2-dev.2/docs/reference/rest.md),
+[CLI](https://github.com/umum-ai/sandcastle/blob/v0.1.2-dev.2/docs/reference/commands.md)
+and [operations guide](https://github.com/umum-ai/sandcastle/blob/v0.1.2-dev.2/docs/how-to/operations.md).

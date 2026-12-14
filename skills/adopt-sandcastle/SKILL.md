@@ -85,7 +85,7 @@ A remote module must use a listed GitHub repository and a full commit pin,
 for example `git::https://github.com/acme/modules.git//db?ref=<40 hex digits>`.
 Keep files needed at apply time inside the stack or its modules. Avoid
 symlinks, computed sources and unpinned dependencies. Review the
-[stack contract](https://github.com/umum-ai/sandcastle/blob/v0.1.2/docs/how-to/stack.md)
+[stack contract](https://github.com/umum-ai/sandcastle/blob/v0.1.2-dev.2/docs/how-to/stack.md)
 before opening the PR.
 
 ## Prepare builds and config
@@ -136,7 +136,7 @@ List every stack, service, remote module and long-lived root repository in
 including your account if you will run the smoke test. Omitting `iac` uses
 the shipped OpenTofu. To select another release, set `binary` to `tofu` or
 `terraform` with the exact version. See the
-[configuration reference](https://github.com/umum-ai/sandcastle/blob/v0.1.2/docs/reference/configuration.md)
+[configuration reference](https://github.com/umum-ai/sandcastle/blob/v0.1.2-dev.2/docs/reference/configuration.md)
 for defaults and supported provider credentials.
 
 ### Give each process only the inputs it needs
@@ -219,7 +219,7 @@ After a human approves the selected roots and applies the plan sets,
 Sandcastle fast-forwards the base branch to its merge commit. Branch rules
 must permit that App push. Never merge these PRs manually. If the base
 moves first, report `applied_unmerged` and the new approval ID. See
-[the roots procedure](https://github.com/umum-ai/sandcastle/blob/v0.1.2/docs/how-to/roots.md).
+[the roots procedure](https://github.com/umum-ai/sandcastle/blob/v0.1.2-dev.2/docs/how-to/roots.md).
 
 ## Validate your changes and open pull requests
 
@@ -248,8 +248,8 @@ the control repository's default branch.
 ## Ask the operator for these six decisions and actions
 
 Ask for one step at a time, in order. Skip work already complete. Give the
-operator the [Google Cloud installation](https://github.com/umum-ai/sandcastle/blob/v0.1.2/docs/how-to/install-gcp.md)
-or [local installation](https://github.com/umum-ai/sandcastle/blob/v0.1.2/docs/how-to/install-local.md)
+operator the [Google Cloud installation](https://github.com/umum-ai/sandcastle/blob/v0.1.2-dev.2/docs/how-to/install-gcp.md)
+or [local installation](https://github.com/umum-ai/sandcastle/blob/v0.1.2-dev.2/docs/how-to/install-local.md)
 for the commands. Ask only for confirmations and the nonsecret inputs below.
 
 1. **Set up cloud billing**. For Google Cloud, get the project ID and number,
